@@ -18,11 +18,14 @@ GCC_OPTS   := O0 O1 O2 O3 Os Og
 CLANG_OPTS := O0 O1 O2 O3 Os Oz
 CC_MATRIX  := $(addprefix gcc-,$(GCC_OPTS)) $(addprefix clang-,$(CLANG_OPTS))
 
+LINKERS := gold lld mold
 C_SPECIAL := gcc-O2-fp gcc-O2-nopie gcc-O2-debugframe gcc-O2-debugframe-split \
-	     gcc-O2-debugframe-gz gcc-O2-fp-nocfi gcc-O2-lto clang-O2-lto
-CORNER_SPECIAL := gcc-O2-fp gcc-O2-debugframe gcc-O2-fp-nocfi
+	     gcc-O2-debugframe-gz gcc-O2-fp-nocfi gcc-O2-lto clang-O2-lto \
+	     $(addprefix gcc-O2-,$(LINKERS)) gcc-O2-debugframe-mold
+CORNER_SPECIAL := gcc-O2-fp gcc-O2-debugframe gcc-O2-fp-nocfi gcc-O2-mold
 
-C_NAMES      := $(addprefix c-,$(CC_MATRIX) $(C_SPECIAL)) c-gcc-O2-static
+C_NAMES      := $(addprefix c-,$(CC_MATRIX) $(C_SPECIAL)) c-gcc-O2-static \
+		c-gcc-O2-static-mold
 CORNER_NAMES := $(addprefix corner-,$(CC_MATRIX) $(CORNER_SPECIAL))
 CPP_NAMES    := $(foreach c,gcc clang,$(foreach o,O0 O1 O2 O3 Os,cpp-$(c)-$(o)))
 RUST_NAMES   := rust-debug rust-release rust-opt1 rust-opts rust-lto rust-release-fp
@@ -48,6 +51,12 @@ CFLAGS-gcc-O2-fp-nocfi         := -O2 -g0 $(FP) $(NOCFI)
 CFLAGS-gcc-O2-lto              := -O2 -g -flto
 CFLAGS-clang-O2-lto            := -O2 -g -flto
 LDFLAGS-clang-O2-lto           := -fuse-ld=lld
+# Other linkers: lld and mold map the text with p_vaddr != p_offset, gold
+# puts it in the first segment.
+$(foreach l,$(LINKERS),$(eval CFLAGS-gcc-O2-$(l) := -O2 -g))
+$(foreach l,$(LINKERS),$(eval LDFLAGS-gcc-O2-$(l) := -fuse-ld=$(l)))
+CFLAGS-gcc-O2-debugframe-mold  := -O2 -g $(NOCFI)
+LDFLAGS-gcc-O2-debugframe-mold := -fuse-ld=mold
 
 cc = $(if $(filter clang-%,$(1)),clang,gcc)
 
@@ -71,6 +80,10 @@ $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 
 $(BIN)/c-gcc-O2-static: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -static -pthread -o $@ src/c/workload.c src/c/libwork.c
+
+# Unlike ld.bfd, gold and lld, mold adds .eh_frame_hdr to static executables.
+$(BIN)/c-gcc-O2-static-mold: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g -static -pthread -fuse-ld=mold -o $@ src/c/workload.c src/c/libwork.c
 
 $(BIN)/libplugin-%.so: src/c/plugin.c src/c/work.h | $(BIN)
 	gcc -O2 -g -fPIC -shared -DPLUGIN_$(shell echo $* | tr a-z A-Z) -o $@ $<

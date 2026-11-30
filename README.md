@@ -18,7 +18,7 @@ at the top of each source file for the expected chains.
 | `src/go/` | recursion, closure, interface call, `sort.Slice`, goroutine, deferred call during panic |
 | `src/gocgo/` | Go to C (`asmcgocall` switches to the system stack), C calling back into Go, Go callback from a C pthread |
 
-Build variants (`make`), 55 programs:
+Build variants (`make`), 61 programs:
 
 | Binary | Notes |
 |---|---|
@@ -31,7 +31,10 @@ Build variants (`make`), 55 programs:
 | `c-gcc-O2-debugframe-gz` | as above, `.debug_frame` compressed (`SHF_COMPRESSED`, zlib) |
 | `c-gcc-O2-fp-nocfi` | no CFI at all, frame pointers only |
 | `c-gcc-O2-lto`, `c-clang-O2-lto` | LTO (clang with lld) |
-| `corner-gcc-*`, `corner-clang-*` | the same optimization levels as `c-*`, plus `-fp`, `-debugframe`, `-fp-nocfi` |
+| `c-gcc-O2-{gold,lld,mold}` | other linkers: lld and mold map the text with `p_vaddr != p_offset`, gold puts it in the first segment |
+| `c-gcc-O2-debugframe-mold` | `.debug_frame` only, linked with mold |
+| `c-gcc-O2-static-mold` | static, with `.eh_frame_hdr` (mold adds it, unlike bfd, gold and lld) |
+| `corner-gcc-*`, `corner-clang-*` | the same optimization levels as `c-*`, plus `-fp`, `-debugframe`, `-fp-nocfi`, `-mold` |
 | `cpp-{gcc,clang}-{O0,O1,O2,O3,Os}` | |
 | `rust-debug`, `rust-opt1`, `rust-release`, `rust-opts`, `rust-lto` | opt-level 0, 1, 3, s, and 3 with fat LTO; linked with lld (rustc default) |
 | `rust-release-fp` | `-C force-frame-pointers=yes` |
