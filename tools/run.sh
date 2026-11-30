@@ -26,7 +26,7 @@ DATA=${DATA:-data}
 
 if [ $# -eq 0 ]; then
 	for f in bin/*; do
-		case $f in *.so | *.debug) ;; *) set -- "$@" "${f#bin/}" ;; esac
+		case $f in *.so | *.debug | *.dbg) ;; *) set -- "$@" "${f#bin/}" ;; esac
 	done
 fi
 

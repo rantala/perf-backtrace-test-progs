@@ -5,7 +5,7 @@
 
 The same perf.data is reported twice, with unwind.style=libunwind and
 unwind.style=libdw. Samples are paired by (tid, time) and their user space
-callchains (symbol, dso) are compared frame by frame.
+callchains are compared frame by frame, using the IP for unnamed frames.
 """
 
 import argparse
@@ -55,8 +55,11 @@ def parse(text):
             continue
         m = FRAME_RE.match(line)
         if m and key:
-            if int(m.group(1), 16) < KERNEL_START:
-                frames.append((m.group(2), os.path.basename(m.group(3))))
+            pc, symbol, dso = m.groups()
+            ip = int(pc, 16)
+            if ip < KERNEL_START:
+                unknown_ip = ip if symbol == "[unknown]" else None
+                frames.append((symbol, os.path.basename(dso), unknown_ip))
             continue
         if not line.strip() and key:
             samples[key] = frames
@@ -65,8 +68,8 @@ def parse(text):
 
 
 def fmt(frame):
-    sym, dso = frame
-    return f"{sym} [{dso}]" if sym == "[unknown]" else sym
+    sym, dso, ip = frame
+    return f"{sym} {ip:#x} [{dso}]" if ip is not None else sym
 
 
 def complete(chain):

@@ -33,13 +33,34 @@ Build variants (`make`), 61 programs:
 | `c-gcc-O2-lto`, `c-clang-O2-lto` | LTO (clang with lld) |
 | `c-gcc-O2-{gold,lld,mold}` | other linkers: lld and mold map the text with `p_vaddr != p_offset`, gold puts it in the first segment |
 | `c-gcc-O2-debugframe-mold` | `.debug_frame` only, linked with mold |
-| `c-gcc-O2-static-mold` | static, with `.eh_frame_hdr` (mold adds it, unlike bfd, gold and lld) |
+| `c-gcc-O2-static-mold` | static, with mold's default `.eh_frame_hdr` |
 | `corner-gcc-*`, `corner-clang-*` | the same optimization levels as `c-*`, plus `-fp`, `-debugframe`, `-fp-nocfi`, `-mold` |
 | `cpp-{gcc,clang}-{O0,O1,O2,O3,Os}` | |
 | `rust-debug`, `rust-opt1`, `rust-release`, `rust-opts`, `rust-lto` | opt-level 0, 1, 3, s, and 3 with fat LTO; linked with lld (rustc default) |
 | `rust-release-fp` | `-C force-frame-pointers=yes` |
 | `go`, `go-noopt` | Go has no `.eh_frame`, only (zlib compressed) `.debug_frame`; `-gcflags=all='-N -l'` |
 | `gocgo` | cgo; the C code has `.eh_frame` |
+
+### Additional toolchain cases
+
+`make -j toolchain-cases` builds 24 additional x86-64 programs into `bin/`.
+This target uses GNU binutils with SFrame and `-z nosectionheader` support,
+LLVM with `llvm-mc --large-code-model`, `llvm-objcopy --compress-sections`,
+and lld's 64-bit unwind index support, and mold with native debug-file
+separation. Run `make bin/<program>` to build an individual case.
+
+| Binary | Notes |
+|---|---|
+| `c-gcc-O2-debugframe-{zlib-gnu,zstd}` | legacy `.zdebug_frame` or Zstandard-compressed `.debug_frame` in the executable and shared library |
+| `c-gcc-O2-debugframe-mold-{split,objcopy}` | same mold-linked workload with `.debug_frame` in a native `.dbg` file or an objcopy `.debug` file |
+| `c-gcc-O2-no-eh-frame-hdr` | dynamic PIE and shared library with `.eh_frame` and no index |
+| `c-gcc-O2-sectionless-{bfd,mold}` | C workload and libwork in one executable with no section headers and a `PT_GNU_EH_FRAME` segment |
+| `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |
+| `c-clang-O2-{lld,gas,bbsections}` | Clang's integrated assembler, GNU as, or Clang basic-block sections, all linked with lld |
+| `frame-lld-{near,far}` | identical fixed-length assembly workload with 32-bit or 64-bit `.eh_frame_hdr` table entries |
+| `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
+| `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
+| `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 
 ## Running
 
@@ -58,7 +79,7 @@ record with another perf).
 
 `compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
 `unwind.style=libdw`, pairs samples by (tid, time) and compares the user space
-chains frame by frame:
+chains frame by frame. Unnamed frames are compared by instruction pointer.
 
 - `same`: identical chains
 - `lu<dw` / `dw<lu`: one chain is a strict prefix of the other (that unwinder stopped early)

@@ -10,6 +10,10 @@
 
 BIN := bin
 GO ?= $(shell command -v go || echo /usr/local/go/bin/go)
+OBJCOPY ?= objcopy
+LLVM_MC ?= llvm-mc
+LLVM_OBJCOPY ?= llvm-objcopy
+LD_LLD ?= ld.lld
 
 NOCFI := -fno-asynchronous-unwind-tables -fno-unwind-tables
 FP    := -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer
@@ -33,7 +37,22 @@ GO_NAMES     := go go-noopt gocgo
 
 ALL := $(addprefix $(BIN)/,$(C_NAMES) $(CORNER_NAMES) $(CPP_NAMES) $(RUST_NAMES) $(GO_NAMES))
 
+SECTIONLESS := $(addprefix $(BIN)/c-gcc-O2-sectionless-,bfd mold)
+STATIC_HDR := $(addprefix $(BIN)/c-gcc-O2-static-hdr-,bfd gold lld)
+MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
+MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
+ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
+TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
+	c-gcc-O2-debugframe-zstd c-gcc-O2-no-eh-frame-hdr c-gcc-O2-static-pie \
+	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
+	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
+	splitstack-gcc-control splitstack-gcc) \
+	$(SECTIONLESS) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
+	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF)
+
 all: $(ALL)
+
+toolchain-cases: $(TOOLCHAIN_CASES)
 
 # Flags by variant, without the program prefix.
 $(foreach o,$(GCC_OPTS),$(eval CFLAGS-gcc-$(o) := -$(o) -g))
@@ -58,12 +77,24 @@ $(foreach l,$(LINKERS),$(eval LDFLAGS-gcc-O2-$(l) := -fuse-ld=$(l)))
 CFLAGS-gcc-O2-debugframe-mold  := -O2 -g $(NOCFI)
 LDFLAGS-gcc-O2-debugframe-mold := -fuse-ld=mold
 
+CFLAGS-gcc-O2-debugframe-zlib-gnu := -O2 -g $(NOCFI)
+CFLAGS-gcc-O2-debugframe-zstd     := -O2 -g $(NOCFI)
+COMPRESS-gcc-O2-debugframe-zlib-gnu := $(OBJCOPY) --compress-debug-sections=zlib-gnu
+# Force compression even in the DSO, where the compressed section is larger.
+COMPRESS-gcc-O2-debugframe-zstd := $(LLVM_OBJCOPY) --compress-sections=.debug_frame=zstd
+CFLAGS-gcc-O2-no-eh-frame-hdr := -O2 -g
+LDFLAGS-gcc-O2-no-eh-frame-hdr := -Wl,--no-eh-frame-hdr
+CFLAGS-clang-O2-lld        := -O2 -g
+CFLAGS-clang-O2-gas        := -O2 -g -fno-integrated-as
+CFLAGS-clang-O2-bbsections := -O2 -g -fbasic-block-sections=all
+$(foreach v,lld gas bbsections,$(eval LDFLAGS-clang-O2-$(v) := -fuse-ld=lld))
+
 cc = $(if $(filter clang-%,$(1)),clang,gcc)
 
 # Move the debug sections (including .debug_frame) of $(1) to $(1).debug.
 define split_debug
-	objcopy --only-keep-debug $(1) $(1).debug
-	objcopy --strip-debug --add-gnu-debuglink=$(1).debug $(1)
+	$(OBJCOPY) --only-keep-debug $(1) $(1).debug
+	$(OBJCOPY) --strip-debug --add-gnu-debuglink=$(1).debug $(1)
 endef
 
 $(BIN):
@@ -71,19 +102,68 @@ $(BIN):
 
 $(BIN)/libwork-%.so: src/c/libwork.c src/c/work.h | $(BIN)
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -fPIC -shared -Wl,-soname,libwork-$*.so -o $@ $<
+	$(if $(COMPRESS-$*),$(COMPRESS-$*) $@)
 	$(if $(SPLIT-$*),$(call split_debug,$@))
 
 $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -pthread -o $@ $< \
 		-L$(BIN) -l:libwork-$*.so -Wl,-rpath,'$$ORIGIN'
+	$(if $(COMPRESS-$*),$(COMPRESS-$*) $@)
 	$(if $(SPLIT-$*),$(call split_debug,$@))
 
 $(BIN)/c-gcc-O2-static: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -static -pthread -o $@ src/c/workload.c src/c/libwork.c
 
-# Unlike ld.bfd, gold and lld, mold adds .eh_frame_hdr to static executables.
+# mold emits .eh_frame_hdr by default for -static.
 $(BIN)/c-gcc-O2-static-mold: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -static -pthread -fuse-ld=mold -o $@ src/c/workload.c src/c/libwork.c
+
+$(STATIC_HDR): $(BIN)/c-gcc-O2-static-hdr-%: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g -static -pthread -fuse-ld=$* -Wl,--eh-frame-hdr -o $@ $(filter %.c,$^)
+
+$(BIN)/c-gcc-O2-static-pie: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g -static-pie -pthread -o $@ $(filter %.c,$^)
+
+$(SECTIONLESS): $(BIN)/c-gcc-O2-sectionless-%: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g -pthread -fuse-ld=$* -Wl,-z,nosectionheader -o $@ $(filter %.c,$^)
+
+# Keep the native and objcopy debuglink cases on the same mold-linked workload.
+$(MOLD_SPLIT) $(MOLD_SPLIT).dbg &: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g $(NOCFI) -pthread -fuse-ld=mold -Wl,--separate-debug-file,--no-detach \
+		-o $(MOLD_SPLIT) $(filter %.c,$^)
+
+$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug &: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g $(NOCFI) -pthread -fuse-ld=mold -o $(MOLD_OBJCOPY) $(filter %.c,$^)
+	$(call split_debug,$(MOLD_OBJCOPY))
+
+build/frame:
+	mkdir -p $@
+
+build/frame/large.o: src/c/frame.s | build/frame
+	$(LLVM_MC) -triple=x86_64-linux-gnu -filetype=obj --large-code-model -o $@ $<
+
+$(BIN)/frame-lld-near: TEXT_BASE := 0x401000
+$(BIN)/frame-lld-far: TEXT_BASE := 0x100401000
+$(BIN)/frame-lld-near $(BIN)/frame-lld-far: build/frame/large.o src/c/frame.lds | $(BIN)
+	$(LD_LLD) --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) -T src/c/frame.lds -o $@ $<
+
+build/frame/sframe-mixed.o: src/c/frame.s | build/frame
+	$(AS) --gsframe -o $@ $<
+
+build/frame/sframe-only.o: src/c/frame.s | build/frame
+	$(AS) --gsframe --defsym SFRAME_ONLY=1 -o $@ $<
+
+$(BIN)/frame-sframe-%: build/frame/sframe-%.o | $(BIN)
+	$(LD) --eh-frame-hdr -o $@ $<
+
+$(BIN)/splitstack-gcc: SPLIT_STACK := -fsplit-stack
+$(BIN)/splitstack-gcc $(BIN)/splitstack-gcc-control: src/c/splitstack.c | $(BIN)
+	gcc -O2 -g -fuse-ld=bfd $(SPLIT_STACK) -o $@ $<
+
+$(BIN)/icf-clang-control: ICF_FLAGS := -fuse-ld=lld
+$(filter-out $(BIN)/icf-clang-control,$(ICF)): ICF_FLAGS = -fuse-ld=$* -Wl,--icf=all
+$(ICF): $(BIN)/icf-clang-%: src/c/icf.c | $(BIN)
+	clang -O2 -g -ffunction-sections $(ICF_FLAGS) -o $@ $<
 
 $(BIN)/libplugin-%.so: src/c/plugin.c src/c/work.h | $(BIN)
 	gcc -O2 -g -fPIC -shared -DPLUGIN_$(shell echo $* | tr a-z A-Z) -o $@ $<
@@ -122,5 +202,5 @@ $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all clean
+.PHONY: all toolchain-cases clean
 .SECONDARY:
