@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+/*
+ * C workload. Every scenario ends in spin(), a hot loop, so nearly all
+ * samples have a known, deep user space call chain:
+ *
+ *   recursion:  main > scenario_recursion > recurse x20 > spin
+ *   qsort:      main > scenario_qsort > qsort (libc) > cmp_spin > spin
+ *   shlib:      main > scenario_shlib > lib_outer > lib_inner (libwork.so) > shlib_cb > spin
+ *   signal:     main > scenario_signal > raise (libc) > [signal frame] > sig_handler > spin
+ *   alloca:     main > scenario_alloca > alloca_frame > spin
+ *   thread:     start_thread (libc) > thread_fn > recurse x10 > spin
+ */
+#include <alloca.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include "work.h"
+
+#define NOINLINE __attribute__((noinline))
+
+static volatile unsigned long sink;
+static unsigned long iters = 2000000;
+
+NOINLINE unsigned long spin(unsigned long n)
+{
+	unsigned long s = 0;
+
+	for (unsigned long i = 0; i < n; i++)
+		s += i ^ (s >> 3);
+	sink = s;
+	return s;
+}
+
+NOINLINE unsigned long recurse(int depth, unsigned long n)
+{
+	if (depth == 0)
+		return spin(n);
+	return recurse(depth - 1, n) + (unsigned long)depth;	/* not a tail call */
+}
+
+NOINLINE void scenario_recursion(void)
+{
+	sink = recurse(20, iters);
+}
+
+static NOINLINE int cmp_spin(const void *a, const void *b)
+{
+	spin(iters / 64);
+	return *(const int *)a - *(const int *)b;
+}
+
+NOINLINE void scenario_qsort(void)
+{
+	int v[16];
+
+	for (int i = 0; i < 16; i++)
+		v[i] = (i * 7919) % 16;
+	qsort(v, 16, sizeof(v[0]), cmp_spin);
+}
+
+static NOINLINE unsigned long shlib_cb(unsigned long n)
+{
+	return spin(n);
+}
+
+NOINLINE void scenario_shlib(void)
+{
+	sink = lib_outer(shlib_cb, iters);
+}
+
+static NOINLINE void sig_handler(int sig)
+{
+	sink = spin(iters) + (unsigned long)sig;
+}
+
+NOINLINE void scenario_signal(void)
+{
+	raise(SIGUSR1);
+	sink++;
+}
+
+NOINLINE unsigned long alloca_frame(size_t sz, unsigned long n)
+{
+	char *buf = alloca(sz);		/* dynamic stack adjustment */
+
+	memset(buf, 1, sz);
+	return spin(n) + (unsigned long)buf[sz - 1];
+}
+
+NOINLINE void scenario_alloca(void)
+{
+	sink = alloca_frame(512 + (sink & 255), iters);
+}
+
+static NOINLINE void *thread_fn(void *arg)
+{
+	(void)arg;
+	sink = recurse(10, iters);
+	return NULL;
+}
+
+NOINLINE void scenario_thread(void)
+{
+	pthread_t t;
+
+	pthread_create(&t, NULL, thread_fn, NULL);
+	pthread_join(t, NULL);
+}
+
+int main(int argc, char **argv)
+{
+	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+
+	signal(SIGUSR1, sig_handler);
+	for (int r = 0; r < rounds; r++) {
+		scenario_recursion();
+		scenario_qsort();
+		scenario_shlib();
+		scenario_signal();
+		scenario_alloca();
+		scenario_thread();
+	}
+	return 0;
+}

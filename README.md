@@ -1,0 +1,125 @@
+# perf DWARF backtrace test programs
+
+Small programs in several languages with known call chains, used to compare
+perf's two DWARF unwinders, libunwind and libdw, on the same `perf.data`.
+
+## Programs
+
+Every workload cycles through scenarios that end in a hot `spin()` loop, so
+nearly every sample has a deep, known user space call chain. See the comment
+at the top of each source file for the expected chains.
+
+| Source | Scenarios |
+|---|---|
+| `src/c/workload.c` + `libwork.c` | recursion, `qsort()` callback through libc, calls across a shared library and back, signal handler, `alloca()` frame, pthread |
+| `src/cpp/workload.cpp` | template recursion, `std::function` lambda, virtual call, `std::sort` comparator, destructor running during exception unwinding, `std::thread` |
+| `src/rust/` | recursion, generics, closures, `dyn` trait call, `sort_by`, iterator adapters, `Drop` during panic unwinding, `std::thread` |
+| `src/go/` | recursion, closure, interface call, `sort.Slice`, goroutine, deferred call during panic |
+
+Build variants (`make`):
+
+| Binary | Notes |
+|---|---|
+| `c-gcc-O0`, `c-gcc-O2`, `c-clang-O2` | `.eh_frame` CFI, PIE |
+| `c-gcc-O2-fp` | frame pointers in addition to CFI |
+| `c-gcc-O2-nopie` | ET_EXEC |
+| `c-gcc-O2-static` | static; gcc does not emit `.eh_frame_hdr` for `-static` |
+| `c-gcc-O2-debugframe` | no `.eh_frame` for the program code, CFI only in `.debug_frame` |
+| `c-gcc-O2-fp-nocfi` | no CFI at all, frame pointers only |
+| `cpp-gcc-O2`, `cpp-clang-O2` | |
+| `rust-release` | release with debug info, linked with lld (rustc default) |
+| `go` | Go has no `.eh_frame`, only `.debug_frame` |
+
+## Running
+
+```
+make
+PERF=/path/to/perf tools/run.sh            # all programs
+PERF=/path/to/perf tools/run.sh go c-gcc-O2 # some programs
+tools/compare.py --perf /path/to/perf data/*.data   # re-compare existing data
+```
+
+perf must be built with both libdw and libunwind (`LIBUNWIND=1`). Set
+`LD_LIBRARY_PATH` for a libunwind outside the system paths. `run.sh` records
+`cycles:u` with `--call-graph dwarf,65528` (override with `EVENT`, `STACK`,
+`FREQ`, `ROUNDS`).
+
+`compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
+`unwind.style=libdw`, pairs samples by (tid, time) and compares the user space
+chains frame by frame:
+
+- `same`: identical chains
+- `lu<dw` / `dw<lu`: one chain is a strict prefix of the other (that unwinder stopped early)
+- `diverge`: the chains differ at some frame
+- `complete`: the outermost frame is a stack root (`_start`, `clone3`, `start_thread`, `runtime.goexit`, ...)
+
+followed by the most common difference patterns per program with an example.
+
+## Findings (2026-11-30)
+
+perf from `tommi/perf-libunwind-fixes` (v7.4-rc5 + libunwind fixes), libunwind
+git 869ef603 with `--enable-debug-frame`, elfutils from Ubuntu 24.04, x86_64.
+
+```
+program        samples   same  lu<dw  dw<lu  complete lu/dw
+c-* (6 other builds)    100%                99.7-100% both
+c-gcc-O2-fp-nocfi  3621  29.0%  71.0%   0.0%   28.7%/ 99.7%
+c-gcc-O2-static    2176   7.6%  92.4%   0.0%   13.4%/ 99.7%
+cpp-gcc/clang-O2   2270   100%                99.8%/ 99.8%
+go                 1399  99.4%   0.0%   0.6%   96.6%/ 96.6%
+rust-release       3742  23.6%   0.0%  76.3%   99.7%/ 23.4%
+```
+
+With CFI in `.eh_frame` or `.debug_frame`, both unwinders agree exactly for
+C, C++ (including samples during exception unwinding) and Go. The differences:
+
+1. **libdw, lld-linked binaries (rust-release)**: libdw fails with
+   "address range overlaps an existing module" and returns an empty chain for
+   76% of the samples. `__report_module()` in `util/unwind-libdw.c` passes
+   `map__start() - map__pgoff()` of the sampled map as the module load bias.
+   That is only right when `p_vaddr == p_offset` for the segment; with lld the
+   text segment has `p_vaddr - p_offset == 0x1000`, so the module is reported
+   at the wrong base and a later report from another segment overlaps it.
+   The load bias is the lowest `start - pgoff` among the dso's maps (the
+   kernel maps the whole image at offset 0 first).
+
+2. **libunwind, no `.eh_frame_hdr` (c-gcc-O2-static)**: perf's libunwind
+   `find_proc_info()` only uses the `.eh_frame_hdr` search table or
+   `.debug_frame`, so a binary with only `.eh_frame` (static gcc binaries)
+   gets no CFI and libunwind stops after the sampled frame. libdw parses
+   `.eh_frame` directly.
+
+3. **libunwind frame pointer fallback (c-gcc-O2-fp-nocfi)**: libunwind stops
+   after one frame pointer step. This is a libunwind regression from
+   ffede97b ("Refactored x86_64/Gstep.c"): `_try_rbp_frame_walk()` sets
+   `loc[RSP] = DWARF_MEM_LOC(c, cur_rbp + 16)` instead of `DWARF_VAL_LOC`,
+   loading the CFA from memory, so the next step rejects the real frame
+   pointer as being below the CFA. With that changed to `DWARF_VAL_LOC`,
+   `same` goes from 29% to 93%.
+
+4. **libunwind, dso without any unwind info (remaining 7% of c-gcc-O2-fp-nocfi)**:
+   perf's `__libunwind__find_proc_info()` returns `-EINVAL` when a dso has
+   neither `.eh_frame_hdr` nor `.debug_frame` (here `libwork.so` built
+   without CFI). libunwind only uses its frame pointer fallback for
+   `-UNW_ENOINFO`, so the step fails instead.
+
+5. **libunwind, Go thread root**: after `runtime.clone.abi0` libunwind adds
+   one bogus `[unknown] [anon]` frame (8 samples); libdw stops.
+
+Not unwinder differences: `[unknown]` frames in C++ are the `std::thread`
+trampoline in the distro `libstdc++` without symbols, and appear with both
+unwinders.
+
+## Status of the findings
+
+- 1 (libdw base for lld): fixed by "perf unwind-libdw: Fix module base for
+  lld-linked binaries"; rust-release is now 100% the same.
+- 3 (libunwind rbp walk): fixed by "x86_64: fix the CFA after an %rbp frame
+  walk fallback step" in libunwind, with a new x64-test-rbp-fallback test.
+- 4 (-EINVAL vs -UNW_ENOINFO): fixed by "perf unwind-libunwind: Return
+  -UNW_ENOINFO when no unwind info is found". With both 3 and 4,
+  c-gcc-O2-fp-nocfi is 100% the same.
+- 2 (no .eh_frame_hdr) is open. Since fix 4, libunwind applies its fallback
+  heuristics there, so c-gcc-O2-static now shows partial, sometimes frame
+  skipping chains (20% "diverge") instead of stopping at the sampled frame.
+- 5 (Go thread root) is open.
