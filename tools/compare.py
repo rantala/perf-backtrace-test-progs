@@ -140,7 +140,7 @@ def main():
         )
 
     hdr = (
-        f"{'program':22} {'samples':>7} {'same':>6} {'lu<dw':>6} {'dw<lu':>6} {'diverge':>7}"
+        f"{'program':26} {'samples':>7} {'same':>6} {'lu<dw':>6} {'dw<lu':>6} {'diverge':>7}"
         f" {'complete lu/dw':>15} {'[unknown] lu/dw':>16} {'avg depth lu/dw':>16}"
         f" {'script s lu/dw':>15}"
     )
@@ -153,7 +153,7 @@ def main():
             return f"{100 * v / n:5.1f}%"
 
         print(
-            f"{r['name']:22} {r['n']:7} {pct(k['same']):>6} {pct(k['libunwind shorter']):>6}"
+            f"{r['name']:26} {r['n']:7} {pct(k['same']):>6} {pct(k['libunwind shorter']):>6}"
             f" {pct(k['libdw shorter']):>6} {pct(k['diverge']):>7}"
             f" {pct(r['done']['libunwind']):>7}/{pct(r['done']['libdw']):>6}"
             f" {r['unknown']['libunwind']:>8}/{r['unknown']['libdw']:<7}"

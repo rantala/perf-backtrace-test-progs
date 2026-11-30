@@ -9,30 +9,36 @@
 #
 # PERF must be built with both libunwind and libdw support. Set
 # LD_LIBRARY_PATH as needed for a libunwind outside the system paths.
+# RECORD_PERF (default PERF) records, e.g. to report with a sanitizer build
+# of perf only. NORECORD=1 compares the existing data only. DATA (default
+# data) is the directory for the perf.data files.
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 PERF=${PERF:-perf}
+RECORD_PERF=${RECORD_PERF:-$PERF}
 ROUNDS=${ROUNDS:-200}
 FREQ=${FREQ:-997}
 STACK=${STACK:-65528}
 EVENT=${EVENT:-cycles:u}
+DATA=${DATA:-data}
 
 if [ $# -eq 0 ]; then
 	for f in bin/*; do
-		case $f in *.so) ;; *) set -- "$@" "${f#bin/}" ;; esac
+		case $f in *.so | *.debug) ;; *) set -- "$@" "${f#bin/}" ;; esac
 	done
 fi
 
-mkdir -p data
+mkdir -p "$DATA"
 for p in "$@"; do
-	"$PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
-		-o "data/$p.data" -- "bin/$p" "$ROUNDS" 2>/dev/null
+	[ -n "${NORECORD:-}" ] && break
+	"$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
+		-o "$DATA/$p.data" -- "bin/$p" "$ROUNDS" 2>/dev/null
 done
 
 data=()
 for p in "$@"; do
-	data+=("data/$p.data")
+	data+=("$DATA/$p.data")
 done
 ./tools/compare.py --perf "$PERF" "${data[@]}"

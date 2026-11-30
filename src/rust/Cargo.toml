@@ -6,3 +6,16 @@ license = "MIT"
 
 [profile.release]
 debug = true
+
+[profile.opt1]
+inherits = "release"
+opt-level = 1
+
+[profile.opts]
+inherits = "release"
+opt-level = "s"
+
+[profile.lto]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

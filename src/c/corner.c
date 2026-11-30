@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+/*
+ * C corner cases for DWARF unwinding. Every scenario ends in spin() (or in
+ * the vdso), with these chains, innermost last:
+ *
+ *   tailcall:   main > scenario_tailcall > [tail_a, gone after a tail call at -O2+] > tail_b > spin
+ *   coldsplit:  main > scenario_coldsplit > hotcold.cold (gcc -O2+: separate FDE) > spin
+ *   realign:    main > scenario_realign > realign (stack realigned, gcc DRAP CFA expression) > spin
+ *   bigframe:   main > scenario_bigframe > bigframe (96 KiB frame, larger than the stack dump) > spin
+ *   deep:       main > scenario_deep > deep x3000 (more than the dump and max-stack) > spin
+ *   altstack:   main > scenario_altstack > raise > [signal frame] > altstack_handler (on sigaltstack) > spin
+ *   ucontext:   __start_context > coro_fn > coro_inner > spin (own stack, makecontext/swapcontext)
+ *   dlopen:     main > scenario_dlopen > plugin_run (libplugin-a.so or libplugin-b.so, alternately
+ *               loaded at the same address, different CFI) > [plugin_b_inner] > dl_cb > spin
+ *   noreturn:   main > scenario_noreturn > noret_caller (call is its last instruction) > noret_spin > spin
+ *   vdso:       main > scenario_vdso > clock_gettime (libc) > __vdso_clock_gettime ([vdso])
+ *   fork:       main > scenario_fork > fork_child > spin (in a forked child)
+ *   inline:     main > scenario_inline > (inlined inl_a > inl_b) > spin
+ *   smallstack: start_thread > smallstack_fn > recurse x4 > spin (PTHREAD_STACK_MIN stack)
+ */
+#define _GNU_SOURCE
+#include <alloca.h>
+#include <dlfcn.h>
+#include <limits.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include "work.h"
+
+#define NOINLINE __attribute__((noinline))
+
+static volatile unsigned long sink;
+static volatile int rare_flag = 1;
+static unsigned long iters = 2000000;
+
+NOINLINE unsigned long spin(unsigned long n)
+{
+	unsigned long s = 0;
+
+	for (unsigned long i = 0; i < n; i++)
+		s += i ^ (s >> 3);
+	sink = s;
+	return s;
+}
+
+NOINLINE unsigned long recurse(int depth, unsigned long n)
+{
+	if (depth == 0)
+		return spin(n);
+	return recurse(depth - 1, n) + (unsigned long)depth;	/* not a tail call */
+}
+
+/* tailcall */
+
+NOINLINE unsigned long tail_b(unsigned long n)
+{
+	return spin(n) ^ 5;
+}
+
+NOINLINE unsigned long tail_a(unsigned long n)
+{
+	return tail_b(n + 1);		/* sibling call at -O2 */
+}
+
+NOINLINE void scenario_tailcall(void)
+{
+	sink = tail_a(iters);
+}
+
+/* coldsplit */
+
+__attribute__((cold, noinline)) void rare_log(void)
+{
+	sink++;
+}
+
+NOINLINE unsigned long hotcold(unsigned long n, int rare)
+{
+	if (__builtin_expect(rare, 0)) {
+		unsigned long r;
+
+		rare_log();
+		r = spin(n);
+		rare_log();
+		return r;
+	}
+	return n;
+}
+
+NOINLINE void scenario_coldsplit(void)
+{
+	sink = hotcold(iters, rare_flag);
+}
+
+/* realign */
+
+NOINLINE unsigned long realign(unsigned long n, size_t m)
+{
+	char buf[128] __attribute__((aligned(64)));
+	char *p = alloca(m);
+
+	memset(buf, 3, sizeof(buf));
+	memset(p, 4, m);
+	return spin(n) + (unsigned long)buf[(n & 63)] + (unsigned long)p[m - 1];
+}
+
+NOINLINE void scenario_realign(void)
+{
+	sink = realign(iters, 100 + (sink & 127));
+}
+
+/* bigframe */
+
+NOINLINE unsigned long bigframe(unsigned long n)
+{
+	volatile char buf[96 * 1024];
+
+	buf[0] = 1;
+	buf[sizeof(buf) - 1] = 2;
+	return spin(n) + buf[0] + buf[sizeof(buf) - 1];
+}
+
+NOINLINE void scenario_bigframe(void)
+{
+	sink = bigframe(iters);
+}
+
+/* deep */
+
+NOINLINE unsigned long deep(int depth, unsigned long n)
+{
+	if (depth == 0)
+		return spin(n);
+	return deep(depth - 1, n) + (unsigned long)depth;
+}
+
+NOINLINE void scenario_deep(void)
+{
+	sink = deep(3000, iters);
+}
+
+/* altstack */
+
+static char altstack_mem[64 * 1024];
+
+static NOINLINE void altstack_handler(int sig)
+{
+	sink = spin(iters) + (unsigned long)sig;
+}
+
+NOINLINE void scenario_altstack(void)
+{
+	raise(SIGUSR2);
+	sink++;
+}
+
+/* ucontext */
+
+static ucontext_t main_ctx, coro_ctx;
+static char coro_stack[64 * 1024];
+
+NOINLINE unsigned long coro_inner(unsigned long n)
+{
+	return spin(n) + 7;
+}
+
+static NOINLINE void coro_fn(void)
+{
+	sink = coro_inner(iters);
+}
+
+NOINLINE void scenario_ucontext(void)
+{
+	getcontext(&coro_ctx);
+	coro_ctx.uc_stack.ss_sp = coro_stack;
+	coro_ctx.uc_stack.ss_size = sizeof(coro_stack);
+	coro_ctx.uc_link = &main_ctx;
+	makecontext(&coro_ctx, coro_fn, 0);
+	swapcontext(&main_ctx, &coro_ctx);
+}
+
+/* dlopen */
+
+static NOINLINE unsigned long dl_cb(unsigned long n)
+{
+	return spin(n);
+}
+
+NOINLINE void scenario_dlopen(int round)
+{
+	const char *name = round & 1 ? "libplugin-b.so" : "libplugin-a.so";
+	unsigned long (*run)(work_cb_t cb, unsigned long n);
+	void *h = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+
+	if (!h) {
+		fprintf(stderr, "dlopen: %s\n", dlerror());
+		exit(1);
+	}
+	run = (unsigned long (*)(work_cb_t, unsigned long))dlsym(h, "plugin_run");
+	sink = run(dl_cb, iters);
+	dlclose(h);
+}
+
+/* noreturn */
+
+static jmp_buf noret_jb;
+
+NOINLINE __attribute__((noreturn)) void noret_spin(unsigned long n)
+{
+	sink = spin(n);
+	longjmp(noret_jb, 1);
+}
+
+NOINLINE void noret_caller(unsigned long n)
+{
+	noret_spin(n);
+}
+
+NOINLINE void scenario_noreturn(void)
+{
+	if (!setjmp(noret_jb))
+		noret_caller(iters);
+}
+
+/* vdso */
+
+NOINLINE void scenario_vdso(void)
+{
+	struct timespec ts;
+
+	for (unsigned long i = 0; i < iters / 16; i++) {
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		sink += (unsigned long)ts.tv_nsec;
+	}
+}
+
+/* fork */
+
+NOINLINE unsigned long fork_child(unsigned long n)
+{
+	return spin(n) + 1;
+}
+
+NOINLINE void scenario_fork(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		sink = fork_child(iters);
+		_exit(0);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+}
+
+/* inline */
+
+static inline __attribute__((always_inline)) unsigned long inl_b(unsigned long n)
+{
+	return spin(n) + 1;
+}
+
+static inline __attribute__((always_inline)) unsigned long inl_a(unsigned long n)
+{
+	return inl_b(n) * 3;
+}
+
+NOINLINE void scenario_inline(void)
+{
+	sink = inl_a(iters);
+}
+
+/* smallstack */
+
+static NOINLINE void *smallstack_fn(void *arg)
+{
+	(void)arg;
+	sink = recurse(4, iters);
+	return NULL;
+}
+
+NOINLINE void scenario_smallstack(void)
+{
+	pthread_attr_t a;
+	pthread_t t;
+
+	pthread_attr_init(&a);
+	pthread_attr_setstacksize(&a, PTHREAD_STACK_MIN);
+	pthread_create(&t, &a, smallstack_fn, NULL);
+	pthread_join(t, NULL);
+	pthread_attr_destroy(&a);
+}
+
+int main(int argc, char **argv)
+{
+	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+	stack_t ss = { .ss_sp = altstack_mem, .ss_size = sizeof(altstack_mem) };
+	struct sigaction sa = { .sa_handler = altstack_handler, .sa_flags = SA_ONSTACK };
+
+	sigaltstack(&ss, NULL);
+	sigaction(SIGUSR2, &sa, NULL);
+	for (int r = 0; r < rounds; r++) {
+		scenario_tailcall();
+		scenario_coldsplit();
+		scenario_realign();
+		scenario_bigframe();
+		scenario_deep();
+		scenario_altstack();
+		scenario_ucontext();
+		scenario_dlopen(r);
+		scenario_noreturn();
+		scenario_vdso();
+		scenario_fork();
+		scenario_inline();
+		scenario_smallstack();
+	}
+	return 0;
+}

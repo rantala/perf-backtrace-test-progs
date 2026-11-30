@@ -10,8 +10,10 @@
  *   exception:  main > scenario_exception > thrower > __cxa_throw > _Unwind_RaiseException
  *               > ... personality/landing pad search; spin in a destructor during unwinding
  *   thread:     std::thread trampoline > thread_fn > Rec<6>::run > ... > spin
+ *   coroutine:  main > scenario_coroutine > coroutine_handle::resume > coro_body (gcc: [clone .actor]) > spin
  */
 #include <algorithm>
+#include <coroutine>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -93,7 +95,7 @@ NOINLINE void scenario_exception()
 	try {
 		thrower(4);
 	} catch (const std::exception &) {
-		sink++;
+		sink = sink + 1;
 	}
 }
 
@@ -103,6 +105,33 @@ NOINLINE void scenario_thread()
 {
 	std::thread t(thread_fn);
 	t.join();
+}
+
+struct Task {
+	struct promise_type {
+		Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+		std::suspend_always initial_suspend() noexcept { return {}; }
+		std::suspend_always final_suspend() noexcept { return {}; }
+		void return_void() {}
+		void unhandled_exception() { std::terminate(); }
+	};
+	std::coroutine_handle<promise_type> h;
+	~Task() { if (h) h.destroy(); }
+};
+
+static NOINLINE Task coro_body(unsigned long n)
+{
+	sink = spin(n);
+	co_await std::suspend_always{};
+	sink = spin(n);
+}
+
+NOINLINE void scenario_coroutine()
+{
+	Task t = coro_body(iters / 2);
+
+	t.h.resume();		/* runs until co_await */
+	t.h.resume();		/* runs to final_suspend */
 }
 
 int main(int argc, char **argv)
@@ -116,6 +145,7 @@ int main(int argc, char **argv)
 		scenario_sort();
 		scenario_exception();
 		scenario_thread();
+		scenario_coroutine();
 	}
 	return 0;
 }

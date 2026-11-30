@@ -12,28 +12,36 @@ at the top of each source file for the expected chains.
 | Source | Scenarios |
 |---|---|
 | `src/c/workload.c` + `libwork.c` | recursion, `qsort()` callback through libc, calls across a shared library and back, signal handler, `alloca()` frame, pthread |
-| `src/cpp/workload.cpp` | template recursion, `std::function` lambda, virtual call, `std::sort` comparator, destructor running during exception unwinding, `std::thread` |
+| `src/c/corner.c` + `plugin.c` | tail call, hot/cold split function (`foo.cold`), stack realignment (gcc DRAP, CFA expressions), 96 KiB frame (larger than the stack dump), 3000 deep recursion, handler on `sigaltstack`, `makecontext`/`swapcontext` coroutine, two plugins `dlopen()`ed alternately at the same address, `noreturn` call as the last instruction, vdso, `fork()`, inlined functions, thread with `PTHREAD_STACK_MIN` stack |
+| `src/cpp/workload.cpp` | template recursion, `std::function` lambda, virtual call, `std::sort` comparator, destructor running during exception unwinding, `std::thread`, C++20 coroutine |
 | `src/rust/` | recursion, generics, closures, `dyn` trait call, `sort_by`, iterator adapters, `Drop` during panic unwinding, `std::thread` |
 | `src/go/` | recursion, closure, interface call, `sort.Slice`, goroutine, deferred call during panic |
+| `src/gocgo/` | Go to C (`asmcgocall` switches to the system stack), C calling back into Go, Go callback from a C pthread |
 
-Build variants (`make`):
+Build variants (`make`), 55 programs:
 
 | Binary | Notes |
 |---|---|
-| `c-gcc-O0`, `c-gcc-O2`, `c-clang-O2` | `.eh_frame` CFI, PIE |
+| `c-gcc-{O0,O1,O2,O3,Os,Og}`, `c-clang-{O0,O1,O2,O3,Os,Oz}` | `.eh_frame` CFI, PIE |
 | `c-gcc-O2-fp` | frame pointers in addition to CFI |
 | `c-gcc-O2-nopie` | ET_EXEC |
 | `c-gcc-O2-static` | static; gcc does not emit `.eh_frame_hdr` for `-static` |
 | `c-gcc-O2-debugframe` | no `.eh_frame` for the program code, CFI only in `.debug_frame` |
+| `c-gcc-O2-debugframe-split` | as above, `.debug_frame` only in a separate file found through `.gnu_debuglink` |
+| `c-gcc-O2-debugframe-gz` | as above, `.debug_frame` compressed (`SHF_COMPRESSED`, zlib) |
 | `c-gcc-O2-fp-nocfi` | no CFI at all, frame pointers only |
-| `cpp-gcc-O2`, `cpp-clang-O2` | |
-| `rust-release` | release with debug info, linked with lld (rustc default) |
-| `go` | Go has no `.eh_frame`, only `.debug_frame` |
+| `c-gcc-O2-lto`, `c-clang-O2-lto` | LTO (clang with lld) |
+| `corner-gcc-*`, `corner-clang-*` | the same optimization levels as `c-*`, plus `-fp`, `-debugframe`, `-fp-nocfi` |
+| `cpp-{gcc,clang}-{O0,O1,O2,O3,Os}` | |
+| `rust-debug`, `rust-opt1`, `rust-release`, `rust-opts`, `rust-lto` | opt-level 0, 1, 3, s, and 3 with fat LTO; linked with lld (rustc default) |
+| `rust-release-fp` | `-C force-frame-pointers=yes` |
+| `go`, `go-noopt` | Go has no `.eh_frame`, only (zlib compressed) `.debug_frame`; `-gcflags=all='-N -l'` |
+| `gocgo` | cgo; the C code has `.eh_frame` |
 
 ## Running
 
 ```
-make
+make -j
 PERF=/path/to/perf tools/run.sh            # all programs
 PERF=/path/to/perf tools/run.sh go c-gcc-O2 # some programs
 tools/compare.py --perf /path/to/perf data/*.data   # re-compare existing data
@@ -42,7 +50,8 @@ tools/compare.py --perf /path/to/perf data/*.data   # re-compare existing data
 perf must be built with both libdw and libunwind (`LIBUNWIND=1`). Set
 `LD_LIBRARY_PATH` for a libunwind outside the system paths. `run.sh` records
 `cycles:u` with `--call-graph dwarf,65528` (override with `EVENT`, `STACK`,
-`FREQ`, `ROUNDS`).
+`FREQ`, `ROUNDS`, `DATA` for the output directory, and `RECORD_PERF` to
+record with another perf).
 
 `compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
 `unwind.style=libdw`, pairs samples by (tid, time) and compares the user space
@@ -54,6 +63,25 @@ chains frame by frame:
 - `complete`: the outermost frame is a stack root (`_start`, `clone3`, `start_thread`, `runtime.goexit`, ...)
 
 followed by the most common difference patterns per program with an example.
+
+### Memory checking
+
+`tools/memcheck.py` runs `perf script` with each unwinder over the given
+`perf.data` files, either with a perf built with ASan and UBSan, or under
+valgrind memcheck (`--valgrind`), and lists the distinct reports (kind and top
+frames) with the runs they appeared in:
+
+```
+# perf and libunwind with -fsanitize=address,undefined; ASan enables
+# perf's reference count checking (REFCNT_CHECKING) as well.
+make -C tools/perf O=/tmp/perf-asan DEBUG=1 LIBUNWIND=1 LIBUNWIND_DIR=/tmp/lu-asan \
+	EXTRA_CFLAGS='-fno-omit-frame-pointer -fsanitize=address,undefined'
+LD_LIBRARY_PATH=/tmp/lu-asan/lib tools/memcheck.py --perf /tmp/perf-asan/perf data/*.data
+
+# valgrind is slow; record a smaller set first
+ROUNDS=3 DATA=data-small PERF=/path/to/perf tools/run.sh
+tools/memcheck.py --valgrind --perf /path/to/perf data-small/*.data
+```
 
 ## Findings (2026-11-30)
 
