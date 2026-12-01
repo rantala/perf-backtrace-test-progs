@@ -16,6 +16,9 @@
  *   noreturn:   main > scenario_noreturn > noret_caller (call is its last instruction) > noret_spin > spin
  *   vdso:       main > scenario_vdso > clock_gettime (libc) > __vdso_clock_gettime ([vdso])
  *   fork:       main > scenario_fork > fork_child > spin (in a forked child)
+ *   fork_exec:  main > exec_child_spin > spin (after fork + execv)
+ *   boundary:   main > scenario_boundary_frame > boundary_frame (65000 B frame near 65528 B dump edge) > spin
+ *   nested_sig: main > scenario_nested_signal > raise > [sigframe] > nested_sig_handler > raise > [sigframe] > altstack_handler > spin
  *   inline:     main > scenario_inline > (inlined inl_a > inl_b) > spin
  *   smallstack: start_thread > smallstack_fn > recurse x4 > spin (PTHREAD_STACK_MIN stack)
  */
@@ -133,6 +136,22 @@ NOINLINE void scenario_bigframe(void)
 	sink = bigframe(iters);
 }
 
+/* boundary_frame: straddles the 65528-byte default perf stack dump boundary */
+
+NOINLINE unsigned long boundary_frame(unsigned long n)
+{
+	volatile char buf[65000];
+
+	buf[0] = 1;
+	buf[sizeof(buf) - 1] = 2;
+	return spin(n) + buf[0] + buf[sizeof(buf) - 1];
+}
+
+NOINLINE void scenario_boundary_frame(void)
+{
+	sink = boundary_frame(iters);
+}
+
 /* deep */
 
 NOINLINE unsigned long deep(int depth, unsigned long n)
@@ -159,6 +178,20 @@ static NOINLINE void altstack_handler(int sig)
 NOINLINE void scenario_altstack(void)
 {
 	raise(SIGUSR2);
+	sink++;
+}
+
+/* nested_signal: SIGUSR1 on main stack raises SIGUSR2 on sigaltstack */
+
+static NOINLINE void nested_sig_handler(int sig)
+{
+	raise(SIGUSR2);
+	sink += (unsigned long)sig;
+}
+
+NOINLINE void scenario_nested_signal(void)
+{
+	raise(SIGUSR1);
 	sink++;
 }
 
@@ -265,6 +298,27 @@ NOINLINE void scenario_fork(void)
 		waitpid(pid, NULL, 0);
 }
 
+/* fork_exec */
+
+NOINLINE unsigned long exec_child_spin(unsigned long n)
+{
+	return spin(n) + 2;
+}
+
+NOINLINE void scenario_fork_exec(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		char *argv[] = { "/proc/self/exe", "--exec-child", NULL };
+
+		execv("/proc/self/exe", argv);
+		_exit(127);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+}
+
 /* inline */
 
 static inline __attribute__((always_inline)) unsigned long inl_b(unsigned long n)
@@ -310,24 +364,35 @@ NOINLINE void scenario_smallstack(void)
 
 int main(int argc, char **argv)
 {
-	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+	int rounds;
 	stack_t ss = { .ss_sp = altstack_mem, .ss_size = sizeof(altstack_mem) };
-	struct sigaction sa = { .sa_handler = altstack_handler, .sa_flags = SA_ONSTACK };
+	struct sigaction sa_alt = { .sa_handler = altstack_handler, .sa_flags = SA_ONSTACK };
+	struct sigaction sa_nested = { .sa_handler = nested_sig_handler };
+
+	if (argc > 1 && strcmp(argv[1], "--exec-child") == 0) {
+		sink = exec_child_spin(iters);
+		return 0;
+	}
+	rounds = argc > 1 ? atoi(argv[1]) : 40;
 
 	sigaltstack(&ss, NULL);
-	sigaction(SIGUSR2, &sa, NULL);
+	sigaction(SIGUSR2, &sa_alt, NULL);
+	sigaction(SIGUSR1, &sa_nested, NULL);
 	for (int r = 0; r < rounds; r++) {
 		scenario_tailcall();
 		scenario_coldsplit();
 		scenario_realign();
 		scenario_bigframe();
+		scenario_boundary_frame();
 		scenario_deep();
 		scenario_altstack();
+		scenario_nested_signal();
 		scenario_ucontext();
 		scenario_dlopen(r);
 		scenario_noreturn();
 		scenario_vdso();
 		scenario_fork();
+		scenario_fork_exec();
 		scenario_inline();
 		scenario_smallstack();
 	}
