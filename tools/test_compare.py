@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 import unittest
 
-from compare import classify, fmt, parse
+from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
@@ -18,6 +18,32 @@ class CompareTest(unittest.TestCase):
         second = parse("123 1.234:\n    401001 spin (/tmp/workload)\n")
         sample = ("123", "1.234")
         self.assertEqual(classify(first[sample], second[sample]), ("same", None))
+
+    def test_deleted_dso_and_cpp_symbols_parse(self):
+        text = (
+            "123 1.234:\n"
+            "    401000 foo(int, bar()) (/tmp/libwork.so (deleted))\n"
+            "    401020 [unknown] (/memfd:jit (deleted))\n"
+        )
+        frames = parse(text)[("123", "1.234")]
+        self.assertEqual(
+            frames,
+            [
+                ("foo(int, bar())", "libwork.so (deleted)", None),
+                ("[unknown]", "memfd:jit (deleted)", 0x401020),
+            ],
+        )
+
+    def test_fmt_shows_dso_when_requested(self):
+        frame = ("plugin_run", "libplugin-a.so", None)
+        self.assertEqual(fmt(frame), "plugin_run")
+        self.assertEqual(fmt(frame, show_dso=True), "plugin_run [libplugin-a.so]")
+
+    def test_start_context_is_complete_root(self):
+        frames = parse("123 1.234:\n    401000 spin (/tmp/corner)\n    7f0000 __start_context (/lib/libc.so.6)\n")[
+            ("123", "1.234")
+        ]
+        self.assertTrue(complete(frames))
 
 
 if __name__ == "__main__":

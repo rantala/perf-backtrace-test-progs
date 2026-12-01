@@ -17,13 +17,13 @@ import sys
 import tempfile
 import time
 
-FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.*) \((.*)\)$")
+FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 KERNEL_START = 0xFFFF800000000000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
-    r"^(_start|clone3?|__clone3?|start_thread|runtime\.goexit\S*|"
-    r"runtime\.rt0_go\S*|runtime\.mstart\S*)(\+0x[0-9a-f]+)?$"
+    r"^(_start|clone3?|__clone3?|start_thread|__start_context|"
+    r"runtime\.goexit\S*|runtime\.rt0_go\S*|runtime\.mstart\S*)(\+0x[0-9a-f]+)?$"
 )
 STYLES = ("libunwind", "libdw")
 
@@ -33,15 +33,17 @@ def perf_script(perf, data, style):
         cfg.write(f"[unwind]\n\tstyle = {style}\n")
     env = dict(os.environ, PERF_CONFIG=cfg.name)
     cmd = [perf, "script", "-i", data, "-F", "tid,time,ip,sym,dso"]
-    # Run twice and time the second run, so that cold caches (page cache,
-    # build-id cache) do not penalize whichever style happens to run first.
-    for _ in range(2):
-        start = time.monotonic()
-        out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-        elapsed = time.monotonic() - start
-    os.unlink(cfg.name)
-    if out.returncode:
-        sys.exit(f"perf script ({style}) failed:\n{out.stderr[-2000:]}")
+    try:
+        # Run twice and time the second run, so that cold caches (page cache,
+        # build-id cache) do not penalize whichever style happens to run first.
+        for _ in range(2):
+            start = time.monotonic()
+            out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+            elapsed = time.monotonic() - start
+            if out.returncode:
+                sys.exit(f"perf script ({style}) failed:\n{out.stderr[-2000:]}")
+    finally:
+        os.unlink(cfg.name)
     return parse(out.stdout), elapsed
 
 
@@ -67,9 +69,11 @@ def parse(text):
     return samples
 
 
-def fmt(frame):
+def fmt(frame, show_dso=False):
     sym, dso, ip = frame
-    return f"{sym} {ip:#x} [{dso}]" if ip is not None else sym
+    if ip is not None:
+        return f"{sym} {ip:#x} [{dso}]"
+    return f"{sym} [{dso}]" if show_dso else sym
 
 
 def complete(chain):
@@ -121,7 +125,15 @@ def main():
                 continue
             ctx = fmt(lu[i - 1]) if i else "<sample ip>"
             if kind == "diverge":
-                pat = f"after {ctx}: libunwind {fmt(lu[i])} / libdw {fmt(dw[i])}"
+                same_sym = (
+                    lu[i][0] == dw[i][0]
+                    and lu[i][2] is None
+                    and dw[i][2] is None
+                )
+                pat = (
+                    f"after {ctx}: libunwind {fmt(lu[i], same_sym)}"
+                    f" / libdw {fmt(dw[i], same_sym)}"
+                )
             elif kind == "libunwind shorter":
                 pat = f"after {ctx}: libunwind stops, libdw continues with {fmt(dw[i])}"
             else:
@@ -171,7 +183,7 @@ def main():
     )
 
     for r in rows:
-        if not r["patterns"]:
+        if not r["patterns"] and not r["unpaired"]:
             continue
         print(
             f"\n=== {r['name']}: {r['n'] - r['kinds']['same']} differing samples"
