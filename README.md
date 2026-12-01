@@ -205,6 +205,22 @@ frames, then immediately enters the hot loop. This places a
 report counts recovery of the recursive frame, the split-stack frame,
 and recognized stack roots. The gccgo build links libgo statically.
 
+### Starting programs through the dynamic loader
+
+With `LOADER=1`, `run.sh` starts each program through the loader named by
+its `PT_INTERP` header, as in `/lib64/ld-linux-x86-64.so.2 bin/c-gcc-O2`.
+The kernel then maps only the loader, and the loader maps the program
+like a shared library. This includes non-PIE programs, which the loader
+maps at their link-time address. The recordings are saved as
+`data/<program>.ldso.data`. Static programs are skipped.
+
+```sh
+PERF=/path/to/perf LOADER=1 tools/run.sh c-gcc-O2 c-gcc-O2-nopie corner-gcc-O2
+```
+
+The `corner` fork-and-exec case detects the loader start (`AT_BASE` is 0)
+and starts its child through the loader too.
+
 ### pthread cancellation and C++ exceptions
 
 `make bin/pthread-cancel` builds a C++ workload that runs the same RAII

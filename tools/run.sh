@@ -13,6 +13,7 @@
 # of perf only. NORECORD=1 compares the existing data only. DATA (default
 # data) is the directory for the perf.data files.
 # SCENARIO records and checks one named case in each listed program.
+# LOADER=1 starts each program through its PT_INTERP dynamic loader.
 
 set -euo pipefail
 
@@ -25,6 +26,7 @@ STACK=${STACK:-65528}
 EVENT=${EVENT:-cycles:u}
 DATA=${DATA:-data}
 SCENARIO=${SCENARIO:-}
+LOADER=${LOADER:-}
 compare_args=()
 
 if [ -n "$SCENARIO" ]; then
@@ -56,6 +58,28 @@ if [ $# -eq 0 ]; then
 	done
 fi
 
+interp() {
+	readelf -l "bin/$1" 2>/dev/null |
+		sed -n 's/.*Requesting program interpreter: \(.*\)]$/\1/p'
+}
+
+if [ -n "$LOADER" ]; then
+	programs=()
+	for p in "$@"; do
+		if [ -n "$(interp "$p")" ]; then
+			programs+=("$p")
+		else
+			echo "Skipping $p: no program interpreter" >&2
+		fi
+	done
+	set -- "${programs[@]}"
+	if [ "$#" -eq 0 ]; then
+		echo "No programs to start through a loader" >&2
+		exit 2
+	fi
+fi
+suffix=${SCENARIO:+.$SCENARIO}${LOADER:+.ldso}
+
 mkdir -p "$DATA"
 for p in "$@"; do
 	if [ "$p" = jitmove ]; then
@@ -64,6 +88,9 @@ for p in "$@"; do
 	fi
 	[ -n "${NORECORD:-}" ] && break
 	workload=("bin/$p" "$ROUNDS")
+	if [ -n "$LOADER" ]; then
+		workload=("$(interp "$p")" "${workload[@]}")
+	fi
 	case $p in
 		audit-plt)
 			audit=(env -u LD_BIND_NOW "LD_AUDIT=$PWD/bin/libaudit-plt.so")
@@ -81,7 +108,7 @@ for p in "$@"; do
 			;;
 	esac
 	err=$(mktemp)
-	name=$p${SCENARIO:+.$SCENARIO}
+	name=$p$suffix
 	if ! "$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
 		-o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
 		cat "$err" >&2
@@ -93,6 +120,6 @@ done
 
 data=()
 for p in "$@"; do
-	data+=("$DATA/$p${SCENARIO:+.$SCENARIO}.data")
+	data+=("$DATA/$p$suffix.data")
 done
 ./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${data[@]}"

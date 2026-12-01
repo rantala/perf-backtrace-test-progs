@@ -25,6 +25,7 @@
 #define _GNU_SOURCE
 #include <alloca.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
@@ -331,8 +333,11 @@ NOINLINE void scenario_fork_exec(void)
 
 	if (pid == 0) {
 		char *argv[] = { "/proc/self/exe", "--exec-child", NULL };
+		/* Started as ld.so <program>: run the loader again with the program. */
+		char *loader_argv[] = { "/proc/self/exe", program_invocation_name,
+					"--exec-child", NULL };
 
-		execv("/proc/self/exe", argv);
+		execv("/proc/self/exe", getauxval(AT_BASE) ? argv : loader_argv);
 		_exit(127);
 	}
 	if (pid > 0)
