@@ -58,6 +58,9 @@ LANDMARK_SCENARIOS = {
     "pthread_throw": ("cancel_spin", "CancelGuard::~CancelGuard", "throw_with_guard", "throw_worker"),
     "audit_lazy": ("audit_plt_spin", "la_x86_64_gnu_pltenter", "audit_call", "main"),
     "audit_eager": ("audit_target", "audit_call", "main"),
+    "fault_ill": ("fault_spin", "fault_handler", "fault_ill_target", "fault_caller", "main"),
+    "fault_segv": ("fault_spin", "fault_handler", "fault_segv_target", "fault_caller", "main"),
+    "fault_trap": ("fault_spin", "fault_handler", "fault_trap_target", "fault_caller", "main"),
     "pac_leaf": ("pac_leaf", "pac_spin", "lib_inner", "lib_outer", "pac_cross_dso", "main"),
 }
 

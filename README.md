@@ -239,6 +239,30 @@ PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
 PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
 ```
 
+### Faults at a function's first instruction
+
+`make bin/fault-entry` builds an x86-64 program whose target functions
+fault at their first instruction. The signal handler spins and then
+resumes the target. The interrupted frame's IP is the function's entry
+address. An unwinder must look up that frame's CFI at the IP itself
+because the frame above it is a signal frame. Each target directly follows
+a neighbor whose last instruction runs with a 4 KiB frame, so a lookup at
+IP - 1 reports the neighbor and reads the return address from the wrong
+slot.
+
+```sh
+make bin/fault-entry
+PERF=/path/to/perf SCENARIO=fault_ill tools/run.sh fault-entry
+PERF=/path/to/perf SCENARIO=fault_segv tools/run.sh fault-entry
+PERF=/path/to/perf SCENARIO=fault_trap tools/run.sh fault-entry
+```
+
+`fault_ill` executes `ud2` and `fault_segv` loads from address 0. The
+`fault_trap` control executes `int3`, after which the kernel reports the
+address of the following instruction. For samples in `fault_spin`, the
+report counts recovery of the handler, the target, its caller, and
+`main`.
+
 ### AArch64 pointer authentication
 
 Three AArch64 programs run the chain `main > pac_cross_dso > lib_outer >

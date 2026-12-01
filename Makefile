@@ -290,6 +290,9 @@ $(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit
 $(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)
 	gcc -O2 -g -fasynchronous-unwind-tables -o $@ $^
 
+$(BIN)/fault-entry: src/fault/workload.c src/fault/targets.s | $(BIN)
+	gcc -O2 -g -o $@ $^
+
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml

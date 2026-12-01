@@ -42,6 +42,7 @@ if [ -n "$SCENARIO" ]; then
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \
 			audit-plt:audit_lazy | audit-plt:audit_eager | \
+			fault-entry:fault_ill | fault-entry:fault_segv | fault-entry:fault_trap | \
 			pac-aarch64-control:pac_leaf | pac-aarch64-exe:pac_leaf | pac-aarch64-dso:pac_leaf) ;;
 			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
 		esac
