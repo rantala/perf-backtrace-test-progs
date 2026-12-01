@@ -287,6 +287,9 @@ $(BIN)/libaudit-plt.so: src/audit/audit.c | $(BIN)
 $(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit-plt.so | $(BIN)
 	gcc -O2 -g -fplt -Wl,-z,lazy -o $@ $< -L$(BIN) -laudit-target -Wl,-rpath,'$$ORIGIN'
 
+$(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)
+	gcc -O2 -g -fasynchronous-unwind-tables -o $@ $^
+
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml

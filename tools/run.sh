@@ -51,12 +51,16 @@ fi
 
 if [ $# -eq 0 ]; then
 	for f in bin/*; do
-		case $f in *.so | *.debug | *.dbg) ;; *) set -- "$@" "${f#bin/}" ;; esac
+		case $f in *.so | *.debug | *.dbg | bin/jitmove) ;; *) set -- "$@" "${f#bin/}" ;; esac
 	done
 fi
 
 mkdir -p "$DATA"
 for p in "$@"; do
+	if [ "$p" = jitmove ]; then
+		echo "Use tools/run-jitmove.sh for the JIT relocation workload" >&2
+		exit 2
+	fi
 	[ -n "${NORECORD:-}" ] && break
 	workload=("bin/$p" "$ROUNDS")
 	case $p in

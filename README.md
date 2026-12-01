@@ -282,6 +282,24 @@ links that path to a file in its recording directory and removes the link
 after the injection. For samples in `py_hot`, the report counts recovery of each
 Python frame and `py_bridge` in the raw and the injected recording.
 
+### Moved JIT code
+
+`make bin/jitmove` builds an x86-64 program that writes its own jitdump for
+one function, `jitmove_spin`, with `.eh_frame` unwind information. It runs
+the function, copies it to a new address, emits `JIT_CODE_MOVE`, unmaps
+the old copy, and runs it again. Run it with `tools/run-jitmove.sh`:
+
+```sh
+make bin/jitmove
+PERF=/path/to/perf tools/run-jitmove.sh
+```
+
+`tools/check_jitmove.py` reads the two address ranges printed by the
+workload. Each sample in either range must resolve to `jitmove_spin` in
+the same generated ELF file. Otherwise the check exits nonzero. It also
+reports how often each unwinder recovers `jitmove_caller` before and after
+the move.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

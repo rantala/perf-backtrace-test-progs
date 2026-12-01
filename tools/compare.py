@@ -62,7 +62,7 @@ LANDMARK_SCENARIOS = {
 }
 
 
-def perf_script(perf, data, style=None):
+def perf_script(perf, data, style=None, *, keep_ip=False):
     cmd = [perf, "script", "--ns", "-i", data, "-F", "tid,time,ip,sym,dso"]
     env = os.environ.copy()
     config = (
@@ -85,10 +85,10 @@ def perf_script(perf, data, style=None):
             if out.returncode:
                 report = style or "sample IPs"
                 raise RuntimeError(f"perf script ({report}) failed:\n{out.stderr[-2000:]}")
-    return parse(out.stdout), elapsed
+    return parse(out.stdout, keep_ip=keep_ip), elapsed
 
 
-def parse(text):
+def parse(text, *, keep_ip=False):
     samples = {}
     occurrences = collections.Counter()
     frames = None
@@ -107,8 +107,8 @@ def parse(text):
             pc, symbol, dso = m.groups()
             ip = int(pc, 16)
             if ip < KERNEL_START:
-                unknown_ip = ip if symbol == "[unknown]" else None
-                frames.append((symbol, os.path.basename(dso), unknown_ip))
+                address = ip if keep_ip or symbol == "[unknown]" else None
+                frames.append((symbol, os.path.basename(dso), address))
             continue
         if not line.strip():
             frames = None

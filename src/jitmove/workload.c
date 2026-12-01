@@ -1,0 +1,208 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com> */
+
+/* Emit a jitdump for one x86-64 function that runs at two addresses. */
+
+#define _GNU_SOURCE
+#include <elf.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+enum {
+	JIT_CODE_LOAD = 0,
+	JIT_CODE_MOVE = 1,
+	JIT_CODE_CLOSE = 3,
+	JIT_CODE_UNWINDING_INFO = 4,
+};
+
+struct jit_header {
+	uint32_t magic, version, size, elf_machine, reserved, pid;
+	uint64_t timestamp, flags;
+};
+
+struct record_header {
+	uint32_t type, size;
+	uint64_t timestamp;
+};
+
+struct unwind_record {
+	struct record_header header;
+	uint64_t data_size, header_size, mapped_size;
+};
+
+struct load_record {
+	struct record_header header;
+	uint32_t pid, tid;
+	uint64_t vma, address, code_size, code_index;
+};
+
+struct move_record {
+	struct record_header header;
+	uint32_t pid, tid;
+	uint64_t vma, old_address, new_address, code_size, code_index;
+};
+
+_Static_assert(sizeof(struct jit_header) == 40, "jitdump header layout");
+_Static_assert(sizeof(struct unwind_record) == 40, "jitdump unwind layout");
+_Static_assert(sizeof(struct load_record) == 56, "jitdump load layout");
+_Static_assert(sizeof(struct move_record) == 64, "jitdump move layout");
+
+extern const char jitmove_image[], jitmove_code_end[];
+extern const char jitmove_eh_frame[], jitmove_eh_frame_hdr[], jitmove_image_end[];
+
+static const char name[] = "jitmove_spin";
+static const uint64_t code_index = 1;
+typedef void (*jit_func)(uint64_t);
+
+static void die(const char *operation)
+{
+	perror(operation);
+	exit(EXIT_FAILURE);
+}
+
+static uint64_t timestamp(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now))
+		die("clock_gettime");
+	return (uint64_t) now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static void emit(FILE *dump, const void *data, size_t size)
+{
+	if (fwrite(data, 1, size, dump) != size)
+		die("write jitdump");
+}
+
+static void *map_image(const void *image, size_t size)
+{
+	void *mapping = mmap(NULL, size, PROT_READ | PROT_WRITE,
+			     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (mapping == MAP_FAILED)
+		die("mmap JIT code");
+	memcpy(mapping, image, size);
+	if (mprotect(mapping, size, PROT_READ | PROT_EXEC))
+		die("mprotect JIT code");
+	return mapping;
+}
+
+__attribute__((noinline))
+static void jitmove_caller(jit_func code, unsigned long rounds)
+{
+	for (unsigned long i = 0; i < rounds; i++)
+		code(8000000);
+}
+
+static void run_phase(const char *phase, jit_func code, size_t code_size,
+		      unsigned long rounds)
+{
+	uintptr_t start = (uintptr_t) code;
+
+	printf("%s %#" PRIxPTR " %#" PRIxPTR "\n", phase, start, start + code_size);
+	jitmove_caller(code, rounds);
+}
+
+int main(int argc, char **argv)
+{
+	unsigned long rounds = 200;
+
+	if (argc > 2)
+		goto usage;
+	if (argc == 2) {
+		char *end;
+
+		errno = 0;
+		rounds = strtoul(argv[1], &end, 10);
+		if (errno || *end || !rounds || argv[1][0] < '0' || argv[1][0] > '9')
+			goto usage;
+	}
+
+	uint32_t pid = getpid(), tid = gettid();
+	size_t code_size = (uintptr_t) jitmove_code_end - (uintptr_t) jitmove_image;
+	size_t image_size = (uintptr_t) jitmove_image_end - (uintptr_t) jitmove_image;
+	size_t unwind_size = (uintptr_t) jitmove_image_end - (uintptr_t) jitmove_eh_frame;
+	size_t header_size = (uintptr_t) jitmove_image_end - (uintptr_t) jitmove_eh_frame_hdr;
+	char filename[32];
+
+	snprintf(filename, sizeof(filename), "jit-%" PRIu32 ".dump", pid);
+	FILE *dump = fopen(filename, "w+bx");
+	if (!dump)
+		die(filename);
+
+	struct jit_header header = {
+		.magic = 0x4a695444,
+		.version = 1,
+		.size = sizeof(header),
+		.elf_machine = EM_X86_64,
+		.pid = pid,
+		.timestamp = timestamp(),
+	};
+	emit(dump, &header, sizeof(header));
+	if (fflush(dump))
+		die("flush jitdump");
+	/* The executable file mapping tells perf inject where to find the dump. */
+	void *marker = mmap(NULL, sizeof(header), PROT_READ | PROT_EXEC,
+			    MAP_PRIVATE, fileno(dump), 0);
+	if (marker == MAP_FAILED)
+		die("mmap jitdump marker");
+
+	void *old_code = map_image(jitmove_image, image_size);
+	struct unwind_record unwind = {
+		.header = { JIT_CODE_UNWINDING_INFO, sizeof(unwind) + unwind_size, timestamp() },
+		.data_size = unwind_size,
+		.header_size = header_size,
+		.mapped_size = unwind_size,
+	};
+	emit(dump, &unwind, sizeof(unwind));
+	/* perf's genelf.c reads .eh_frame followed by .eh_frame_hdr. */
+	emit(dump, jitmove_eh_frame, unwind_size);
+
+	struct load_record load = {
+		.header = { JIT_CODE_LOAD, sizeof(load) + sizeof(name) + code_size, timestamp() },
+		.pid = pid,
+		.tid = tid,
+		.vma = (uintptr_t) old_code,
+		.address = (uintptr_t) old_code,
+		.code_size = code_size,
+		.code_index = code_index,
+	};
+	emit(dump, &load, sizeof(load));
+	emit(dump, name, sizeof(name));
+	emit(dump, old_code, code_size);
+	run_phase("before", (jit_func) old_code, code_size, rounds);
+
+	void *new_code = map_image(old_code, image_size);
+	struct move_record move = {
+		.header = { JIT_CODE_MOVE, sizeof(move), timestamp() },
+		.pid = pid,
+		.tid = tid,
+		.vma = (uintptr_t) new_code,
+		.old_address = (uintptr_t) old_code,
+		.new_address = (uintptr_t) new_code,
+		.code_size = code_size,
+		.code_index = code_index,
+	};
+	emit(dump, &move, sizeof(move));
+	if (munmap(old_code, image_size))
+		die("munmap old JIT code");
+	run_phase("after", (jit_func) new_code, code_size, rounds);
+
+	struct record_header close = { JIT_CODE_CLOSE, sizeof(close), timestamp() };
+	emit(dump, &close, sizeof(close));
+	if (fclose(dump))
+		die("close jitdump");
+	return EXIT_SUCCESS;
+
+usage:
+	fprintf(stderr, "Usage: %s [positive-rounds-per-address]\n", argv[0]);
+	return EXIT_FAILURE;
+}
