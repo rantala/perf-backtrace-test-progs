@@ -275,6 +275,15 @@ $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 $(BIN)/pthread-cancel: src/cancel/workload.cpp | $(BIN)
 	g++ -std=c++20 -O2 -g -pthread -o $@ $<
 
+$(BIN)/libaudit-target.so: src/audit/target.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -o $@ $<
+
+$(BIN)/libaudit-plt.so: src/audit/audit.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -o $@ $<
+
+$(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit-plt.so | $(BIN)
+	gcc -O2 -g -fplt -Wl,-z,lazy -o $@ $< -L$(BIN) -laudit-target -Wl,-rpath,'$$ORIGIN'
+
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml

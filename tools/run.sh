@@ -40,7 +40,8 @@ if [ -n "$SCENARIO" ]; then
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
-			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw) ;;
+			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \
+			audit-plt:audit_lazy | audit-plt:audit_eager) ;;
 			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
 		esac
 	done
@@ -58,6 +59,13 @@ for p in "$@"; do
 	[ -n "${NORECORD:-}" ] && break
 	workload=("bin/$p" "$ROUNDS")
 	case $p in
+		audit-plt)
+			audit=(env -u LD_BIND_NOW "LD_AUDIT=$PWD/bin/libaudit-plt.so")
+			if [ "$SCENARIO" = audit_eager ]; then
+				audit+=(LD_BIND_NOW=1)
+			fi
+			workload=("${audit[@]}" "${workload[@]}")
+			;;
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;

@@ -55,6 +55,8 @@ LANDMARK_SCENARIOS = {
     "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
     "pthread_cancel": ("cancel_spin", "CancelGuard::~CancelGuard", "cancel_worker"),
     "pthread_throw": ("cancel_spin", "CancelGuard::~CancelGuard", "throw_with_guard", "throw_worker"),
+    "audit_lazy": ("audit_plt_spin", "la_x86_64_gnu_pltenter", "audit_call", "main"),
+    "audit_eager": ("audit_target", "audit_call", "main"),
 }
 
 

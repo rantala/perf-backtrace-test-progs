@@ -222,6 +222,23 @@ For samples in `cancel_spin`, the report counts recovery of
 `CancelGuard::~CancelGuard` and of the thread function past the
 unwinder's landing pad.
 
+### Lazy binding through an audit module
+
+`make bin/audit-plt` builds a program that calls `audit_target()` in a
+shared library through the PLT, plus the glibc audit module
+`libaudit-plt.so`. With lazy binding, every call goes through the dynamic
+loader's profiling trampoline (`_dl_runtime_profile`), and the module's
+`la_x86_64_gnu_pltenter` hook spins before the target is called. With
+`LD_BIND_NOW=1`, the same call reaches `audit_target()` directly. The
+runner loads the module with `LD_AUDIT` and sets `LD_BIND_NOW` for
+`audit_eager`. The audit hook is x86-64 specific.
+
+```sh
+make bin/audit-plt
+PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
+PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
+```
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given
