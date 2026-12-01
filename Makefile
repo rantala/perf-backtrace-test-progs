@@ -197,10 +197,11 @@ $(BIN)/go-noopt: src/go/main.go src/go/go.mod | $(BIN)
 	cd src/go && $(GO) build -buildvcs=false -gcflags=all='-N -l' -o ../../$@ .
 
 $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
-	cd src/gocgo && CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .
+	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .
 
 clean:
 	rm -rf $(BIN) build
 
 .PHONY: all toolchain-cases clean
 .SECONDARY:
+.DELETE_ON_ERROR:

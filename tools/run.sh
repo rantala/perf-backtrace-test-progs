@@ -33,8 +33,14 @@ fi
 mkdir -p "$DATA"
 for p in "$@"; do
 	[ -n "${NORECORD:-}" ] && break
-	"$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
-		-o "$DATA/$p.data" -- "bin/$p" "$ROUNDS" 2>/dev/null
+	err=$(mktemp)
+	if ! "$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
+		-o "$DATA/$p.data" -- "bin/$p" "$ROUNDS" 2>"$err"; then
+		cat "$err" >&2
+		rm -f "$err"
+		exit 1
+	fi
+	rm -f "$err"
 done
 
 data=()
