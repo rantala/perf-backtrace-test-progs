@@ -61,6 +61,10 @@ all: $(ALL)
 
 toolchain-cases: $(TOOLCHAIN_CASES)
 
+check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
+	cfi-cycle cfi-edge cfi-edge-debugframe)
+	python3 tools/check_cases.py $(BIN)
+
 # Flags by variant, without the program prefix.
 $(foreach o,$(GCC_OPTS),$(eval CFLAGS-gcc-$(o) := -$(o) -g))
 $(foreach o,$(CLANG_OPTS),$(eval CFLAGS-clang-$(o) := -$(o) -g))
@@ -253,6 +257,6 @@ $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases clean
+.PHONY: all toolchain-cases check-cases clean
 .SECONDARY:
 .DELETE_ON_ERROR:

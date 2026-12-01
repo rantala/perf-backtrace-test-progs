@@ -19,6 +19,8 @@ cfi_self_cycle:
 	# Stack is 16-byte aligned for spin(); every unwind step loops here.
 	.cfi_def_cfa %rsp, 0
 	.cfi_offset %rip, 0
+	# Keep both the saved PC and saved PC - 1 inside the same row.
+	nop
 .Lcycle_pc:
 	call spin
 	addq $8, %rsp

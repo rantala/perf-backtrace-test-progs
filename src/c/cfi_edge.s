@@ -96,6 +96,7 @@ cfi_reg_ra:
 	call spin
 	popq %rbx
 	.cfi_restore %rbx
+	.cfi_restore %rip
 	.cfi_adjust_cfa_offset -8
 	ret
 .cfi_endproc
@@ -167,19 +168,23 @@ cfi_val_expr:
 	# DW_CFA_expression (0x10) for %rbx (reg 3), len=2:
 	#   DW_OP_breg6 (-8) [0x76, 0x78]  -> address of saved %rbx
 	.cfi_escape 0x10, 0x03, 0x02, 0x76, 0x78
-	# DW_CFA_val_expression (0x16) for %r12 (reg 12), len=4:
-	#   DW_OP_breg6 (0) [0x76, 0x00], DW_OP_lit0 [0x30], DW_OP_plus [0x22]
-	# (computes a value directly without dereferencing)
+	# DW_CFA_val_expression (0x16) for %r12 (reg 12), len=3:
+	#   DW_OP_breg6 (-24) [0x76, 0x68], DW_OP_deref [0x06]
+	# The expression yields the saved value, so the unwinder must use it as-is.
 	pushq %r12
 	subq $8, %rsp
-	.cfi_escape 0x16, 0x0c, 0x04, 0x76, 0x00, 0x30, 0x22
+	.cfi_escape 0x16, 0x0c, 0x03, 0x76, 0x68, 0x06
+	movq %rbp, %r12
 	call spin
 	addq $8, %rsp
 	popq %r12
+	.cfi_restore %r12
 	addq $8, %rsp
 	popq %rbx
+	.cfi_restore %rbx
 	popq %rbp
 	.cfi_def_cfa %rsp, 8
+	.cfi_restore %rbp
 	ret
 .cfi_endproc
 .size cfi_val_expr, .-cfi_val_expr

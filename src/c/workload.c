@@ -36,9 +36,15 @@ NOINLINE unsigned long spin(unsigned long n)
 
 NOINLINE unsigned long recurse(int depth, unsigned long n)
 {
+	unsigned long result;
+
 	if (depth == 0)
 		return spin(n);
-	return recurse(depth - 1, n) + (unsigned long)depth;	/* not a tail call */
+
+	/* Keep the compiler from turning recursion into an accumulation loop. */
+	result = recurse(depth - 1, n);
+	__asm__ volatile("" : "+r" (result));
+	return result + (unsigned long)depth;
 }
 
 NOINLINE void scenario_recursion(void)

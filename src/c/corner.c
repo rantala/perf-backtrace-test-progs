@@ -8,7 +8,7 @@
  *   coldsplit:  main > scenario_coldsplit > hotcold.cold (gcc -O2+: separate FDE) > spin
  *   realign:    main > scenario_realign > realign (stack realigned, gcc DRAP CFA expression) > spin
  *   bigframe:   main > scenario_bigframe > bigframe (96 KiB frame, larger than the stack dump) > spin
- *   deep:       main > scenario_deep > deep x3000 (more than the dump and max-stack) > spin
+ *   deep:       main > scenario_deep > deep x3000 (exceeds perf's default max-stack) > spin
  *   altstack:   main > scenario_altstack > raise > [signal frame] > altstack_handler (on sigaltstack) > spin
  *   ucontext:   __start_context > coro_fn > coro_inner > spin (own stack, makecontext/swapcontext)
  *   dlopen:     main > scenario_dlopen > plugin_run (libplugin-a.so or libplugin-b.so, alternately
@@ -56,9 +56,15 @@ NOINLINE unsigned long spin(unsigned long n)
 
 NOINLINE unsigned long recurse(int depth, unsigned long n)
 {
+	unsigned long result;
+
 	if (depth == 0)
 		return spin(n);
-	return recurse(depth - 1, n) + (unsigned long)depth;	/* not a tail call */
+
+	/* Keep the compiler from turning recursion into an accumulation loop. */
+	result = recurse(depth - 1, n);
+	__asm__ volatile("" : "+r" (result));
+	return result + (unsigned long)depth;
 }
 
 /* tailcall */
@@ -125,10 +131,15 @@ NOINLINE void scenario_realign(void)
 NOINLINE unsigned long bigframe(unsigned long n)
 {
 	volatile char buf[96 * 1024];
+	unsigned long result;
 
 	buf[0] = 1;
 	buf[sizeof(buf) - 1] = 2;
-	return spin(n) + buf[0] + buf[sizeof(buf) - 1];
+	result = spin(n);
+
+	/* Keep the whole array on the stack, including the unused middle. */
+	__asm__ volatile("" : : "m" (buf));
+	return result + buf[0] + buf[sizeof(buf) - 1];
 }
 
 NOINLINE void scenario_bigframe(void)
@@ -136,15 +147,19 @@ NOINLINE void scenario_bigframe(void)
 	sink = bigframe(iters);
 }
 
-/* boundary_frame: straddles the 65528-byte default perf stack dump boundary */
+/* boundary_frame: close to the 65528-byte default perf stack dump boundary */
 
 NOINLINE unsigned long boundary_frame(unsigned long n)
 {
 	volatile char buf[65000];
+	unsigned long result;
 
 	buf[0] = 1;
 	buf[sizeof(buf) - 1] = 2;
-	return spin(n) + buf[0] + buf[sizeof(buf) - 1];
+	result = spin(n);
+
+	__asm__ volatile("" : : "m" (buf));
+	return result + buf[0] + buf[sizeof(buf) - 1];
 }
 
 NOINLINE void scenario_boundary_frame(void)
@@ -156,9 +171,14 @@ NOINLINE void scenario_boundary_frame(void)
 
 NOINLINE unsigned long deep(int depth, unsigned long n)
 {
+	unsigned long result;
+
 	if (depth == 0)
 		return spin(n);
-	return deep(depth - 1, n) + (unsigned long)depth;
+
+	result = deep(depth - 1, n);
+	__asm__ volatile("" : "+r" (result));
+	return result + (unsigned long)depth;
 }
 
 NOINLINE void scenario_deep(void)

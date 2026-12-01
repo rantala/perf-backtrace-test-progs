@@ -70,6 +70,11 @@ individual case.
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 
+`make check-cases` builds representative GCC and Clang `-O2` fixtures
+and uses `objdump` and `readelf` to check that recursion, stack-frame sizes,
+and selected hand-written CFI rules survive in the resulting binaries.
+It needs no perf sampling permissions.
+
 ## Running
 
 ```
