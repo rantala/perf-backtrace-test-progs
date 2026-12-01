@@ -14,6 +14,7 @@
 #include <alloca.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "work.h"
@@ -104,16 +105,21 @@ static NOINLINE void *thread_fn(void *arg)
 NOINLINE void scenario_thread(void)
 {
 	pthread_t t;
+	int err = pthread_create(&t, NULL, thread_fn, NULL);
 
-	pthread_create(&t, NULL, thread_fn, NULL);
+	if (err) {
+		fprintf(stderr, "pthread_create: %s\n", strerror(err));
+		exit(1);
+	}
 	pthread_join(t, NULL);
 }
 
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+	struct sigaction sa = { .sa_handler = sig_handler };
 
-	signal(SIGUSR1, sig_handler);
+	sigaction(SIGUSR1, &sa, NULL);
 	for (int r = 0; r < rounds; r++) {
 		scenario_recursion();
 		scenario_qsort();

@@ -205,6 +205,10 @@ NOINLINE void scenario_dlopen(int round)
 		exit(1);
 	}
 	run = (unsigned long (*)(work_cb_t, unsigned long))dlsym(h, "plugin_run");
+	if (!run) {
+		fprintf(stderr, "dlsym: %s\n", dlerror());
+		exit(1);
+	}
 	sink = run(dl_cb, iters);
 	dlclose(h);
 }
@@ -291,10 +295,15 @@ NOINLINE void scenario_smallstack(void)
 {
 	pthread_attr_t a;
 	pthread_t t;
+	int err;
 
 	pthread_attr_init(&a);
 	pthread_attr_setstacksize(&a, PTHREAD_STACK_MIN);
-	pthread_create(&t, &a, smallstack_fn, NULL);
+	err = pthread_create(&t, &a, smallstack_fn, NULL);
+	if (err) {
+		fprintf(stderr, "pthread_create: %s\n", strerror(err));
+		exit(1);
+	}
 	pthread_join(t, NULL);
 	pthread_attr_destroy(&a);
 }

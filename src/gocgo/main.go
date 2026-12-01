@@ -14,6 +14,9 @@ package main
 
 /*
 #include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 extern unsigned long goCallback(unsigned long n);
 
@@ -43,8 +46,12 @@ static void *c_thread_fn(void *arg)
 static void c_thread(unsigned long n)
 {
 	pthread_t t;
+	int err = pthread_create(&t, 0, c_thread_fn, (void *)n);
 
-	pthread_create(&t, 0, c_thread_fn, (void *)n);
+	if (err) {
+		fprintf(stderr, "pthread_create: %s\n", strerror(err));
+		exit(1);
+	}
 	pthread_join(t, 0);
 }
 */
