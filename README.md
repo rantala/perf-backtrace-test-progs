@@ -239,6 +239,28 @@ PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
 PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
 ```
 
+### AArch64 pointer authentication
+
+Three AArch64 programs run the chain `main > pac_cross_dso > lib_outer >
+lib_inner > pac_spin > pac_leaf`. The short leaf function runs often
+enough to be sampled in its signing and return sequences.
+
+| Binary | Notes |
+|---|---|
+| `pac-aarch64-control` | no return address signing |
+| `pac-aarch64-exe` | executable built with `-mbranch-protection=pac-ret+leaf`, unsigned `libpac-unsigned.so` |
+| `pac-aarch64-dso` | unsigned executable, `libpac-signed.so` built with `-mbranch-protection=pac-ret+leaf` |
+
+Signed code carries `DW_CFA_AARCH64_negate_ra_state` in its CFI. The
+signed variants exit with an error on CPUs without address authentication.
+`AARCH64_CC` selects the compiler, for example `aarch64-linux-gnu-gcc`
+for building on another host. Record on an AArch64 machine:
+
+```sh
+make bin/pac-aarch64-control bin/pac-aarch64-exe bin/pac-aarch64-dso
+PERF=/path/to/perf SCENARIO=pac_leaf tools/run.sh pac-aarch64-control pac-aarch64-exe pac-aarch64-dso
+```
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

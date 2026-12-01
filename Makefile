@@ -14,6 +14,7 @@ GCCGO ?= gccgo
 GCCGO_LINKER ?= gold
 OCAMLOPT ?= ocamlopt
 MUSL_CC ?= musl-gcc
+AARCH64_CC ?= gcc
 OBJCOPY ?= objcopy
 STRIP ?= strip
 XZ ?= xz
@@ -50,6 +51,8 @@ MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
 MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
+PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
+PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
 	c-gcc-O2-stripped c-gcc-O2-minidebuginfo \
@@ -289,6 +292,20 @@ $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml
 	$(OCAMLOPT) -g -ccopt -O2 -ccopt "-o build/ocaml/callback.o" -c src/ocaml/callback.c
 	$(OCAMLOPT) -g -o $@ build/ocaml/workload.cmx build/ocaml/callback.o
+
+$(BIN)/libpac-unsigned.so $(BIN)/pac-aarch64-control $(BIN)/pac-aarch64-dso: PAC_FLAGS := -mbranch-protection=none
+$(BIN)/libpac-signed.so $(BIN)/pac-aarch64-exe: PAC_FLAGS := -mbranch-protection=pac-ret+leaf
+$(BIN)/pac-aarch64-exe $(BIN)/pac-aarch64-dso: PAC_CHECK := -DPAC_REQUIRED
+
+$(PAC_LIBS): src/c/libwork.c src/c/work.h | $(BIN)
+	$(AARCH64_CC) -O2 -g $(PAC_FLAGS) -fPIC -shared -Wl,-soname,$(@F) -o $@ $<
+
+$(PAC_PROGRAMS): src/aarch64/pac.c src/c/work.h | $(BIN)
+	$(AARCH64_CC) -O2 -g $(PAC_FLAGS) $(PAC_CHECK) -o $@ $< \
+		-L$(BIN) -l:$(notdir $(filter %.so,$^)) -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/pac-aarch64-control $(BIN)/pac-aarch64-exe: $(BIN)/libpac-unsigned.so
+$(BIN)/pac-aarch64-dso: $(BIN)/libpac-signed.so
 
 clean:
 	rm -rf $(BIN) build

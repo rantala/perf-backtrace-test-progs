@@ -41,7 +41,8 @@ if [ -n "$SCENARIO" ]; then
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \
-			audit-plt:audit_lazy | audit-plt:audit_eager) ;;
+			audit-plt:audit_lazy | audit-plt:audit_eager | \
+			pac-aarch64-control:pac_leaf | pac-aarch64-exe:pac_leaf | pac-aarch64-dso:pac_leaf) ;;
 			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
 		esac
 	done
@@ -69,6 +70,7 @@ for p in "$@"; do
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;
+		pac-aarch64-*) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;
