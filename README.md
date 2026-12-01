@@ -483,3 +483,51 @@ LD_LIBRARY_PATH=/tmp/lu-asan/lib tools/memcheck.py --perf /tmp/perf-asan/perf da
 ROUNDS=3 DATA=data-small PERF=/path/to/perf tools/run.sh
 tools/memcheck.py --valgrind --perf /path/to/perf data-small/*.data
 ```
+
+## TODO
+
+Further fixtures and tools that could be added.
+
+Programs and toolchains:
+
+- A stale binary: record, rebuild the program with different code, then
+  report with and without the build-ID cache.
+- CFI only in separate debug information served by a local
+  `debuginfod -F` server.
+- A UPX-packed program, which unpacks itself into anonymous memory.
+  Endpoint security software may kill and quarantine packed executables.
+- 32-bit `corner` variants, which need 32-bit builds of the `dlopen()`
+  plugins.
+- AArch64 functions that keep SVE vectors on the stack. Their CFA
+  expressions depend on the vector length register (`VG`).
+- AArch64 shadow call stack (`clang -fsanitize=shadow-call-stack`). The
+  CFI reads the return address through `x18`, from memory outside the
+  recorded stack dump.
+- RISC-V and 32-bit Arm builds of the C workload.
+- BOLT-optimized binaries (`llvm-bolt`, linked with `--emit-relocs`),
+  whose functions are reordered and split with rewritten CFI.
+
+JIT compilers and runtimes:
+
+- jitdump cases: two functions loaded at the same address at different
+  times, `JIT_CODE_DEBUG_INFO` line records, and code without unwind
+  information.
+- Other runtimes that write jitdump files: wasmtime
+  (`--profile=jitdump`), .NET (`DOTNET_PerfMapEnabled`), Julia, and the
+  Erlang JIT (`+JPperf true`, frame pointers only).
+- Haskell (GHC), whose code runs on its own stack, and Swift async
+  functions.
+
+Recording modes and tools:
+
+- Run the branch check with the Intel LBR call stack
+  (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS
+  (`cycles:upp`).
+- Compare with kernel deferred user callchains (`--call-graph fp,defer`)
+  on the `-fp` builds, and with SFrame once the kernel unwinds it.
+- Scale tests for the reporting time: a generated program with about
+  100,000 functions, 1000 threads, and heavy `dlopen()`/`dlclose()`
+  churn.
+- Saved baselines: an expected summary per program and scenario that new
+  runs are compared against.
+- Run `make check-cases`, which needs no perf permissions, in CI.
