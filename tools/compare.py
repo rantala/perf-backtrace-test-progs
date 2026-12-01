@@ -61,6 +61,11 @@ LANDMARK_SCENARIOS = {
     "fault_ill": ("fault_spin", "fault_handler", "fault_ill_target", "fault_caller", "main"),
     "fault_segv": ("fault_spin", "fault_handler", "fault_segv_target", "fault_caller", "main"),
     "fault_trap": ("fault_spin", "fault_handler", "fault_trap_target", "fault_caller", "main"),
+    # Report two sampled leaves of the same chain separately.
+    "skid": (
+        ("skid_leaf", "skid_loop", "skid_outer", "main"),
+        ("skid_loop", "skid_outer", "main"),
+    ),
     "pac_leaf": ("pac_leaf", "pac_spin", "lib_inner", "lib_outer", "pac_cross_dso", "main"),
 }
 
@@ -176,6 +181,11 @@ def landmark_function(frame):
     if not match and dso.startswith("jitted-"):
         match = PYTHON_FRAME_RE.match(symbol)
     return match[1] if match else symbol
+
+
+def landmark_chains(scenario):
+    chains = LANDMARK_SCENARIOS[scenario]
+    return chains if isinstance(chains[0], tuple) else (chains,)
 
 
 def report_landmarks(name, reports, sampled, expected):
@@ -308,10 +318,9 @@ def main():
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
             else:
-                if not report_landmarks(
-                    name, reports, sampled, LANDMARK_SCENARIOS[args.scenario]
-                ):
-                    checks_ok = False
+                for expected in landmark_chains(args.scenario):
+                    if not report_landmarks(name, reports, sampled, expected):
+                        checks_ok = False
         if len(reports) < len(STYLES):
             continue
         (lu_s, lu_t), (dw_s, dw_t) = reports.values()

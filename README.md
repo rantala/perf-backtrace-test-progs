@@ -255,6 +255,27 @@ PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
 PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
 ```
 
+### Precise sampling
+
+`make bin/skid` builds a loop that calls a leaf function with a 4 KiB
+frame every few cycles. The stack pointer moves by more than 4 KiB at
+each call and return. A precise event reports the IP of the sampled
+instruction. If the captured user registers and stack come from the later
+interrupt instead, the unwinder applies the CFA rule for the sampled
+instruction to a stack pointer from another function. Record the same
+program with an ordinary and a precise event and compare the reports.
+`TAG` keeps both recordings:
+
+```sh
+make bin/skid
+PERF=/path/to/perf SCENARIO=skid tools/run.sh skid
+PERF=/path/to/perf SCENARIO=skid EVENT=cycles:pp TAG=pp tools/run.sh skid
+```
+
+On AMD, `cycles:pp` uses IBS, which cannot exclude the kernel, so leave
+out `:u`. Use `cycles:upp` for PEBS on Intel. The scenario report counts
+recovery of the callers for samples in `skid_leaf` and in `skid_loop`.
+
 ### Faults at a function's first instruction
 
 `make bin/fault-entry` builds an x86-64 program whose target functions
