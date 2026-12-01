@@ -117,6 +117,34 @@ SCENARIO=signal_entry PERF=/path/to/perf tools/run.sh cfi-edge
 tools/compare.py --perf /path/to/perf --scenario signal_entry data/cfi-edge.signal_entry.data
 ```
 
+### V8 JIT unwind metadata
+
+`tools/run-v8.sh` uses Node.js to generate three optimized JavaScript frames
+(`v8Outer > v8Inner > v8Spin`) with inlining disabled. It records once on
+the monotonic clock used by V8's jitdump, then runs `perf inject --jit`
+to supply the generated code and unwind metadata to offline reporting.
+Node.js must expose `--perf-prof` and `--perf-prof-unwinding-info`.
+
+```sh
+PERF=/path/to/perf tools/run-v8.sh
+# Reopen the two recordings printed by the runner.
+tools/compare.py --perf /path/to/perf --v8 data/v8.XXXXXX/{v8.raw,v8.jit}.data
+```
+
+Set `NODE` to select the Node.js executable, or use the same `DATA`,
+`ROUNDS`, `FREQ`, `STACK`, `EVENT`, and `RECORD_PERF` overrides as for
+`run.sh`. `RECORD_PERF` also performs the injection. Each invocation
+prints its own directory under `DATA` containing both recordings, the
+jitdump, and the generated ELF files. Keep this directory at its original
+path so perf can reopen the generated files.
+
+The V8 summary pairs samples in injected `v8Spin` with the raw recording
+and shows their mean raw depth. It counts recovery of `v8Inner` and
+`v8Outer` in order for each unwinder. Differences in caller recovery
+are results from the fixture. The command exits nonzero if the injected
+report contains no samples in `v8Spin`, the raw report lacks matching
+samples, or perf fails.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

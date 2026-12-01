@@ -10,6 +10,47 @@ from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_v8_reports_caller_recovery_for_the_same_jit_samples(self):
+        stub = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+injected = "v8.jit.data" in sys.argv
+libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
+print("123 1.234567890:")
+if injected:
+    print("    401000 LazyCompile:*v8Spin /tmp/workload.js:3 (/tmp/jitted-123-1.so)")
+    if libunwind:
+        print("    401100 LazyCompile:*v8Inner /tmp/workload.js:10 (/tmp/jitted-123-2.so)")
+        print("    401200 LazyCompile:*v8Outer /tmp/workload.js:14 (/tmp/jitted-123-3.so)")
+else:
+    print("    401000 [unknown] ([anon])")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            perf.write_text(stub)
+            perf.chmod(0o755)
+            cmd = [
+                sys.executable,
+                str(Path(__file__).with_name("compare.py")),
+                "--perf",
+                str(perf),
+                "--v8",
+                "v8.raw.data",
+                "v8.jit.data",
+            ]
+            out = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("V8: 1 sample(s) in v8Spin", out.stdout)
+            self.assertIn("libunwind: raw depth 1.0, inner 1/1, outer 1/1", out.stdout)
+            self.assertIn("libdw: raw depth 1.0, inner 0/1, outer 0/1", out.stdout)
+
+            perf.write_text(stub.replace("*v8Spin ", "*other "))
+            out = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+            self.assertIn("no samples in injected v8Spin", out.stdout)
+
     def test_preserves_samples_with_the_same_tid_and_time(self):
         samples = parse(
             "123 1.234:\n    401000 first (/tmp/workload)\n\n"

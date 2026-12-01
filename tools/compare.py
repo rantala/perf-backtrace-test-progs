@@ -20,6 +20,7 @@ import time
 
 FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
+V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
 KERNEL_START = 0xFFFF800000000000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
@@ -125,12 +126,51 @@ def check_scenario(name, style, samples, keys, expected):
     return matched == len(keys)
 
 
+def v8_function(frame):
+    match = V8_FRAME_RE.match(frame[0])
+    return match[1] if match and frame[1].startswith("jitted-") else None
+
+
+def report_v8(raw, injected):
+    # Identify the same hot samples in both files by their injected symbols.
+    keys = {
+        key
+        for samples, _ in injected.values()
+        for key, chain in samples.items()
+        if chain and v8_function(chain[0]) == "v8Spin"
+    }
+    if not keys:
+        print("V8: no samples in injected v8Spin")
+        return False
+
+    count = len(keys)
+    print(f"V8: {count} sample(s) in v8Spin")
+    paired = True
+    expected = ("v8Spin", "v8Inner", "v8Outer")
+    for style, (samples, _) in injected.items():
+        raw_samples, _ = raw.get(style, ({}, 0))
+        depths = [len(raw_samples[key]) for key in keys if key in raw_samples]
+        mean = f"{sum(depths) / len(depths):.1f}" if depths else "n/a"
+        inner = outer = 0
+        for key in keys:
+            names = tuple(map(v8_function, samples.get(key, [])[:3]))
+            inner += names[:2] == expected[:2]
+            outer += names == expected
+        print(f"  {style}: raw depth {mean}, inner {inner}/{count}, outer {outer}/{count}")
+        if len(depths) != count:
+            print(f"    {count - len(depths)} sample(s) missing from the raw report")
+            paired = False
+    return paired
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--perf", default="perf")
-    ap.add_argument(
+    checks = ap.add_mutually_exclusive_group()
+    checks.add_argument(
         "--scenario", choices=SCENARIOS, help="check the expected CFI scenario chain"
     )
+    checks.add_argument("--v8", action="store_true", help="compare a raw and injected V8 profile")
     ap.add_argument(
         "--examples", type=int, default=1, help="example chains per pattern"
     )
@@ -139,9 +179,12 @@ def main():
     )
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
+    if args.v8 and len(args.data) != 2:
+        ap.error("--v8 requires two files in order: raw recording, injected recording")
 
     rows = []
-    scenario_ok = True
+    v8_reports = []
+    checks_ok = True
     for data in args.data:
         name = os.path.basename(data).removesuffix(".data")
         reports = {}
@@ -149,10 +192,12 @@ def main():
             try:
                 reports[style] = perf_script(args.perf, data, style)
             except RuntimeError as err:
-                if not args.scenario:
+                if not (args.scenario or args.v8):
                     sys.exit(str(err))
                 print(f"{name}: {err}", file=sys.stderr)
-                scenario_ok = False
+                checks_ok = False
+        if args.v8:
+            v8_reports.append(reports)
         if args.scenario:
             expected = SCENARIOS[args.scenario]
             # Either backend can identify a sample whose other chain is empty.
@@ -166,7 +211,7 @@ def main():
             )
             for style, (samples, _) in reports.items():
                 if not check_scenario(name, style, samples, scenario_keys, expected):
-                    scenario_ok = False
+                    checks_ok = False
         if len(reports) < len(STYLES):
             continue
         (lu_s, lu_t), (dw_s, dw_t) = reports.values()
@@ -217,6 +262,8 @@ def main():
             )
         )
 
+    if args.v8 and not report_v8(*v8_reports):
+        checks_ok = False
     if not rows:
         sys.exit(1)
 
@@ -261,7 +308,7 @@ def main():
             for lu, dw in ex[: args.examples]:
                 print(f"         libunwind: {' < '.join(map(fmt, lu)) or '<empty>'}")
                 print(f"         libdw:     {' < '.join(map(fmt, dw)) or '<empty>'}")
-    if not scenario_ok:
+    if not checks_ok:
         sys.exit(1)
 
 
