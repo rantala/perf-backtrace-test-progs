@@ -23,6 +23,7 @@ FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
 OCAML_FRAME_RE = re.compile(r"^(?:caml)?Workload(?:\.|__)([a-z_]+)(?:_\d+)?$")
+GO_FRAME_RE = re.compile(r"^(main\.(?:spin|stackGrow))(?:\.(?:constprop|isra)\.\d+)?$")
 KERNEL_START = 0xFFFF800000000000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
@@ -45,6 +46,7 @@ LANDMARK_SCENARIOS = {
     "ocaml_callback": ("ocaml_spin", "callback_body", "ocaml_call_back", "scenario_callback"),
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
     "c_pthread": ("spin", "thread_fn"),
+    "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
 }
 
 
@@ -144,7 +146,7 @@ def check_scenario(name, style, samples, keys, expected):
 
 
 def landmark_function(frame):
-    match = OCAML_FRAME_RE.match(frame[0])
+    match = OCAML_FRAME_RE.match(frame[0]) or GO_FRAME_RE.match(frame[0])
     return match[1] if match else frame[0]
 
 

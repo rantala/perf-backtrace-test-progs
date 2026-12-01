@@ -8,15 +8,18 @@
 //	interface:  main.main > scenarioInterface > (*impl).work > spin
 //	sort:       main.main > scenarioSort > sort.Slice internals > comparator > spin
 //	goroutine:  runtime.goexit > main.scenarioGoroutine.func1 > recurse x8 > spin
-//	stackgrow:  runtime.goexit > main.scenarioStackGrow.func1 > stackGrow x32 (triggers runtime.morestack) > spin
+//	stackgrow:  runtime.goexit > main.scenarioStackGrow.func1 > stackGrow x33 > spin (gc)
+//	            ... > stackGrow > __morestack > stackGrow > spin (gccgo)
 //	defer:      main.main > scenarioPanic > panicker > runtime panic machinery > deferred func > spin
 package main
 
 import (
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"sync"
+	"unsafe"
 )
 
 var sink uint64
@@ -86,15 +89,30 @@ func scenarioGoroutine(n uint64) {
 	wg.Wait()
 }
 
+const stackFrameSize = 1024
+
+// Keep the full array live on the stack under both compilers.
+//
 //go:noinline
-func stackGrow(depth int, n uint64) uint64 {
-	var buf [512]byte
-	buf[0] = byte(depth)
-	buf[len(buf)-1] = 1
-	if depth == 0 {
-		return spin(n) + uint64(buf[0]) + uint64(buf[len(buf)-1])
+func writeStackByte(buf *[stackFrameSize]byte, offset int) {
+	buf[offset] = byte(offset)
+}
+
+//go:noinline
+func stackGrow(depth int, n uint64, parent *[stackFrameSize]byte, seekSplit bool) (uint64, bool) {
+	var buf [stackFrameSize]byte
+	offset := depth & (len(buf) - 1)
+	writeStackByte(&buf, offset)
+
+	// Compare live addresses at the same point in time. Adjacent frames
+	// descend by about one array, including space for saved registers.
+	crossed := seekSplit && parent != nil &&
+		uintptr(unsafe.Pointer(parent))-uintptr(unsafe.Pointer(&buf)) > 2*stackFrameSize
+	if depth == 0 || crossed {
+		return spin(n) + uint64(buf[offset]), crossed
 	}
-	return stackGrow(depth-1, n) + uint64(buf[0]) + uint64(buf[len(buf)-1])
+	result, crossed := stackGrow(depth-1, n, &buf, seekSplit)
+	return result + uint64(buf[offset]), crossed
 }
 
 //go:noinline
@@ -102,7 +120,17 @@ func scenarioStackGrow(n uint64) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
-		sink = stackGrow(32, n)
+		depth, seekSplit := 32, runtime.Compiler == "gccgo"
+		if seekSplit {
+			// Allow for a multi-MiB initial segment. Sample at its
+			// boundary so the split frame is close to the sampled SP.
+			depth = 8192
+		}
+		result, crossed := stackGrow(depth, n, nil, seekSplit)
+		if seekSplit && !crossed {
+			panic("gccgo stack growth did not reach a split segment")
+		}
+		sink = result
 		wg.Done()
 	}()
 	wg.Wait()
@@ -128,8 +156,17 @@ func main() {
 	if len(os.Args) > 1 {
 		rounds, _ = strconv.Atoi(os.Args[1])
 	}
+	stackOnly := len(os.Args) == 3 && os.Args[2] == "go_stackgrow"
+	if len(os.Args) > 2 && !stackOnly {
+		os.Stderr.WriteString("Usage: " + os.Args[0] + " [rounds [go_stackgrow]]\n")
+		os.Exit(2)
+	}
 	n := uint64(2000000)
 	for r := 0; r < rounds; r++ {
+		if stackOnly {
+			scenarioStackGrow(n)
+			continue
+		}
 		scenarioRecursion(n)
 		scenarioClosure(n)
 		scenarioInterface(n)

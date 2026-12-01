@@ -10,6 +10,8 @@
 
 BIN := bin
 GO ?= $(shell command -v go || echo /usr/local/go/bin/go)
+GCCGO ?= gccgo
+GCCGO_LINKER ?= gold
 OCAMLOPT ?= ocamlopt
 MUSL_CC ?= musl-gcc
 OBJCOPY ?= objcopy
@@ -263,6 +265,9 @@ $(BIN)/go: src/go/main.go src/go/go.mod | $(BIN)
 
 $(BIN)/go-noopt: src/go/main.go src/go/go.mod | $(BIN)
 	cd src/go && $(GO) build -buildvcs=false -gcflags=all='-N -l' -o ../../$@ .
+
+$(BIN)/go-gccgo: src/go/main.go | $(BIN)
+	$(GCCGO) -O2 -g -fsplit-stack -static-libgo -fuse-ld=$(GCCGO_LINKER) -o $@ $<
 
 $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .

@@ -10,6 +10,43 @@ from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_gccgo_reports_an_optimized_stack_growth_frame_and_segment_boundary(self):
+        stub = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+if "--hide-call-graph" in sys.argv:
+    print("123 1.234567890:    401000 main.spin (/tmp/go-gccgo)")
+    sys.exit(0)
+libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
+print("123 1.234567890:")
+print("    401000 main.spin (/tmp/go-gccgo)")
+print("    401100 main.stackGrow.constprop.0 (/tmp/go-gccgo)")
+if libunwind:
+    print("    401200 __morestack (/tmp/go-gccgo)")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            perf.write_text(stub)
+            perf.chmod(0o755)
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("compare.py")),
+                    "--perf",
+                    str(perf),
+                    "--scenario",
+                    "go_stackgrow",
+                    "go-gccgo.go_stackgrow.data",
+                ],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("libunwind: main.stackGrow 1/1, __morestack 1/1", out.stdout)
+        self.assertIn("libdw: main.stackGrow 1/1, __morestack 0/1", out.stdout)
+
     def test_c_signal_reports_recovery_beyond_signal_handler(self):
         stub = """#!/usr/bin/env python3
 import os

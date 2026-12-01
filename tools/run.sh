@@ -39,7 +39,8 @@ if [ -n "$SCENARIO" ]; then
 			cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | \
-			c-musl-O2:c_signal | c-musl-O2:c_pthread) ;;
+			c-musl-O2:c_signal | c-musl-O2:c_pthread | \
+			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow) ;;
 			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
 		esac
 	done

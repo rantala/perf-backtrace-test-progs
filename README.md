@@ -185,6 +185,26 @@ runtime frames. A chain that stops at a stack switch contributes to the
 counts up to that point. With no scenario selected, the workload runs
 both cases and gets the standard comparison report.
 
+### Go stack growth with gc and gccgo
+
+Build the same Go source with the standard Go compiler and gccgo. The
+optional `go-gccgo` target uses an x86-64 Linux gccgo toolchain that
+supports `-fsplit-stack`. Set `GCCGO` to select the compiler and
+`GCCGO_LINKER` to select a split-stack-aware linker. The default is gold.
+
+```sh
+make bin/go bin/go-gccgo
+PERF=/path/to/perf SCENARIO=go_stackgrow tools/run.sh go go-gccgo
+```
+
+Both fixtures retain a 1 KiB array in each recursive frame. The gc
+workload recurses through 33 frames, causing its stack to grow by copying.
+The gccgo workload runs until it detects an address gap between adjacent
+frames, then immediately enters the hot loop. This places a
+`__morestack` frame close to the sampled stack pointer. The scenario
+report counts recovery of the recursive frame, the split-stack frame,
+and recognized stack roots. The gccgo build links libgo statically.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given
