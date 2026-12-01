@@ -30,6 +30,8 @@ ROOT_RE = re.compile(
     r"^(_start|clone3?|__clone3?|start_thread|__start_context|"
     r"runtime\.goexit\S*|runtime\.rt0_go\S*|runtime\.mstart\S*)(\+0x[0-9a-f]+)?$"
 )
+MUSL_START_RE = re.compile(r"start(?:\+0x[0-9a-f]+)?$")
+MUSL_DSO_RE = re.compile(r"(?:libc\.so|ld-musl-[\w-]+\.so\.1)$")
 STYLES = ("libunwind", "libdw")
 SCENARIOS = {
     "signal_entry": (
@@ -111,7 +113,13 @@ def fmt(frame, show_dso=False):
 
 
 def complete(chain):
-    return bool(chain) and ROOT_RE.match(chain[-1][0]) is not None
+    if not chain:
+        return False
+    symbol, dso, _ = chain[-1]
+    return ROOT_RE.fullmatch(symbol) is not None or (
+        MUSL_START_RE.fullmatch(symbol) is not None
+        and MUSL_DSO_RE.fullmatch(dso) is not None
+    )
 
 
 def classify(lu, dw):

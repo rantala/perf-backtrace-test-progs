@@ -10,6 +10,14 @@ from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_musl_start_is_a_root_only_in_the_c_library(self):
+        samples = parse(
+            "123 1.234:\n    401000 start (/usr/lib/x86_64-linux-musl/libc.so)\n\n"
+            "123 1.235:\n    401000 start+0x1 (/lib/ld-musl-x86_64.so.1)\n\n"
+            "123 1.236:\n    401000 start (/tmp/workload)\n"
+        )
+        self.assertEqual(list(map(complete, samples.values())), [True, True, False])
+
     def test_gccgo_reports_an_optimized_stack_growth_frame_and_segment_boundary(self):
         stub = """#!/usr/bin/env python3
 import os
