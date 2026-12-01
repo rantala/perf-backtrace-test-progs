@@ -228,6 +228,34 @@ signal frame, the interrupted `main.preemptSpin`. The handler runs on a
 separate signal stack, so the recorded stack dump does not include the
 interrupted goroutine's stack.
 
+### Code without a backing file
+
+`make bin/nofile` builds a program whose callers run from memory that perf
+cannot read after the recording. The sampled `nofile_spin` is in the
+file-backed `libnofile.so`, so every sample has a known leaf.
+
+| Scenario | Callers of `nofile_spin` |
+|---|---|
+| `nofile_file` | program text mapped from the file (control) |
+| `nofile_remap_mremap` | the program text replaced with an anonymous copy by `mremap()` |
+| `nofile_remap_fixed` | the program text replaced with an anonymous copy by `mmap(MAP_FIXED)` |
+| `nofile_memfd_dso` | a function in a library `dlopen()`ed from a memfd |
+| `nofile_memfd_exec` | a child that `fexecve()`s a memfd copy of the program |
+| `nofile_memfd_exec_newid` | the same with a changed GNU build ID in the copy |
+
+```sh
+make bin/nofile
+PERF=/path/to/perf SCENARIO=nofile_remap_fixed tools/run.sh nofile
+```
+
+Programs that move their text to huge pages do the same as the remapping
+cases. The kernel does not report `mremap()` to perf, so perf keeps
+the file mapping for that range. A memfd copy of a program on disk has
+the same build ID as the file, which perf can use. The
+`nofile_memfd_exec_newid` case leaves perf without a file. Without a
+scenario argument, each case runs all its rounds in turn. The
+remapping cases run last.
+
 ### Starting programs through the dynamic loader
 
 With `LOADER=1`, `run.sh` starts each program through the loader named by

@@ -82,6 +82,12 @@ LANDMARK_SCENARIOS = {
         ("skid_leaf", "skid_loop", "skid_outer", "main"),
         ("skid_loop", "skid_outer", "main"),
     ),
+    "nofile_file": ("nofile_spin", "nofile_mid", "nofile_file", "main"),
+    "nofile_remap_mremap": ("nofile_spin", "nofile_mid", "nofile_remap_mremap", "main"),
+    "nofile_remap_fixed": ("nofile_spin", "nofile_mid", "nofile_remap_fixed", "main"),
+    "nofile_memfd_dso": ("nofile_spin", "nofile_cb_call", "nofile_memfd_dso", "main"),
+    "nofile_memfd_exec": ("nofile_spin", "nofile_mid", "nofile_exec_child", "main"),
+    "nofile_memfd_exec_newid": ("nofile_spin", "nofile_mid", "nofile_exec_child", "main"),
     "pac_leaf": ("pac_leaf", "pac_spin", "lib_inner", "lib_outer", "pac_cross_dso", "main"),
 }
 

@@ -293,6 +293,15 @@ $(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit
 $(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)
 	gcc -O2 -g -fasynchronous-unwind-tables -o $@ $^
 
+$(BIN)/libnofile.so: src/nofile/lib.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -o $@ $<
+
+$(BIN)/libnofile-cb.so: src/nofile/callback.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -o $@ $<
+
+$(BIN)/nofile: src/nofile/workload.c $(BIN)/libnofile.so $(BIN)/libnofile-cb.so | $(BIN)
+	gcc -O2 -g -o $@ $< -L$(BIN) -lnofile -Wl,-rpath,'$$ORIGIN'
+
 $(BIN)/skid: src/c/skid.c | $(BIN)
 	gcc -O2 -g -o $@ $<
 

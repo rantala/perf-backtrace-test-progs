@@ -52,6 +52,8 @@ if [ -n "$SCENARIO" ]; then
 			go-preempt:go_preempt | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \
 			audit-plt:audit_lazy | audit-plt:audit_eager | \
+			nofile:nofile_file | nofile:nofile_remap_mremap | nofile:nofile_remap_fixed | \
+			nofile:nofile_memfd_dso | nofile:nofile_memfd_exec | nofile:nofile_memfd_exec_newid | \
 			skid:skid | \
 			fault-entry:fault_ill | fault-entry:fault_segv | fault-entry:fault_trap | \
 			pac-aarch64-control:pac_leaf | pac-aarch64-exe:pac_leaf | pac-aarch64-dso:pac_leaf) ;;
