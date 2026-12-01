@@ -102,6 +102,20 @@ by frame. Unnamed frames are compared by instruction pointer.
 
 followed by the most common difference patterns per program with an example.
 
+### Checking CFI scenarios
+
+Record one scenario with `SCENARIO=signal_entry` or `SCENARIO=reg_ra`.
+The runner accepts `cfi-edge` and `cfi-edge-debugframe` and saves the recording
+as `data/<program>.<scenario>.data`. Each backend must recover the expected
+sequence from `spin` through `main` in every sample in `spin`. A mismatch
+or a backend with zero qualifying samples makes the check exit nonzero.
+
+```sh
+make bin/cfi-edge
+SCENARIO=signal_entry PERF=/path/to/perf tools/run.sh cfi-edge
+tools/compare.py --perf /path/to/perf --scenario signal_entry data/cfi-edge.signal_entry.data
+```
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

@@ -12,6 +12,7 @@
 # RECORD_PERF (default PERF) records, e.g. to report with a sanitizer build
 # of perf only. NORECORD=1 compares the existing data only. DATA (default
 # data) is the directory for the perf.data files.
+# SCENARIO records and checks one named case in cfi-edge or cfi-edge-debugframe.
 
 set -euo pipefail
 
@@ -23,6 +24,22 @@ FREQ=${FREQ:-997}
 STACK=${STACK:-65528}
 EVENT=${EVENT:-cycles:u}
 DATA=${DATA:-data}
+SCENARIO=${SCENARIO:-}
+compare_args=()
+workload_args=("$ROUNDS")
+
+if [ -n "$SCENARIO" ]; then
+	if [ "$#" -ne 1 ] || { [ "$1" != cfi-edge ] && [ "$1" != cfi-edge-debugframe ]; }; then
+		echo "SCENARIO requires one program: cfi-edge or cfi-edge-debugframe" >&2
+		exit 2
+	fi
+	case $SCENARIO in
+		signal_entry | reg_ra) ;;
+		*) echo "Unknown chain check: $SCENARIO" >&2; exit 2 ;;
+	esac
+	compare_args+=(--scenario "$SCENARIO")
+	workload_args+=("$SCENARIO")
+fi
 
 if [ $# -eq 0 ]; then
 	for f in bin/*; do
@@ -34,8 +51,9 @@ mkdir -p "$DATA"
 for p in "$@"; do
 	[ -n "${NORECORD:-}" ] && break
 	err=$(mktemp)
+	name=$p${SCENARIO:+.$SCENARIO}
 	if ! "$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
-		-o "$DATA/$p.data" -- "bin/$p" "$ROUNDS" 2>"$err"; then
+		-o "$DATA/$name.data" -- "bin/$p" "${workload_args[@]}" 2>"$err"; then
 		cat "$err" >&2
 		rm -f "$err"
 		exit 1
@@ -45,6 +63,6 @@ done
 
 data=()
 for p in "$@"; do
-	data+=("$DATA/$p.data")
+	data+=("$DATA/$p${SCENARIO:+.$SCENARIO}.data")
 done
-./tools/compare.py --perf "$PERF" "${data[@]}"
+./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${data[@]}"

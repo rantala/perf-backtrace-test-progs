@@ -10,7 +10,9 @@
  *   val_expr:     main > cfi_val_expr (def_cfa_expression, expression, val_expression) > spin
  *   prologue:     main > cfi_prologue_loop > tiny_leaf (prologue/epilogue/ret transitions)
  */
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static volatile unsigned long sink;
 static unsigned long iters = 2000000;
@@ -33,14 +35,36 @@ extern unsigned long cfi_prologue_loop(unsigned long n);
 
 int main(int argc, char **argv)
 {
+	static const struct {
+		const char *name;
+		unsigned long (*run)(unsigned long);
+		unsigned int multiplier;
+	} scenarios[] = {
+		{ "signal_entry", cfi_signal_caller, 1 },
+		{ "reg_ra", cfi_reg_ra, 1 },
+		{ "remember", cfi_remember_state, 1 },
+		{ "val_expr", cfi_val_expr, 1 },
+		{ "prologue", cfi_prologue_loop, 4 },
+	};
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+	size_t first = 0, end = sizeof(scenarios) / sizeof(scenarios[0]);
 
+	if (argc > 3) {
+		fprintf(stderr, "Usage: %s [rounds [scenario]]\n", argv[0]);
+		return 2;
+	}
+	if (argc == 3) {
+		while (first < end && strcmp(argv[2], scenarios[first].name) != 0)
+			first++;
+		if (first == end) {
+			fprintf(stderr, "Unknown CFI scenario: %s\n", argv[2]);
+			return 2;
+		}
+		end = first + 1;
+	}
 	for (int r = 0; r < rounds; r++) {
-		sink = cfi_signal_caller(iters);
-		sink = cfi_reg_ra(iters);
-		sink = cfi_remember_state(iters);
-		sink = cfi_val_expr(iters);
-		sink = cfi_prologue_loop(iters * 4);
+		for (size_t i = first; i < end; i++)
+			sink = scenarios[i].run(iters * scenarios[i].multiplier);
 	}
 	return 0;
 }

@@ -27,6 +27,16 @@ ROOT_RE = re.compile(
     r"runtime\.goexit\S*|runtime\.rt0_go\S*|runtime\.mstart\S*)(\+0x[0-9a-f]+)?$"
 )
 STYLES = ("libunwind", "libdw")
+SCENARIOS = {
+    "signal_entry": (
+        "spin",
+        "cfi_signal_tramp",
+        "sig_target_entry",
+        "cfi_signal_caller",
+        "main",
+    ),
+    "reg_ra": ("spin", "cfi_reg_ra", "main"),
+}
 
 
 def perf_script(perf, data, style):
@@ -42,7 +52,7 @@ def perf_script(perf, data, style):
             out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
             elapsed = time.monotonic() - start
             if out.returncode:
-                sys.exit(f"perf script ({style}) failed:\n{out.stderr[-2000:]}")
+                raise RuntimeError(f"perf script ({style}) failed:\n{out.stderr[-2000:]}")
     finally:
         os.unlink(cfg.name)
     return parse(out.stdout), elapsed
@@ -95,9 +105,32 @@ def classify(lu, dw):
     return ("libunwind shorter" if len(lu) < len(dw) else "libdw shorter"), n
 
 
+def check_scenario(name, style, samples, keys, expected):
+    if not keys:
+        print(f"{name} {style}: no samples in {expected[0]}")
+        return False
+
+    matched = 0
+    example = None
+    for key in keys:
+        chain = samples.get(key, [])
+        if tuple(frame[0] for frame in chain[: len(expected)]) == expected:
+            matched += 1
+        elif example is None:
+            example = chain
+    print(f"{name} {style}: {matched}/{len(keys)} chains matched")
+    if example is not None:
+        print(f"  expected: {' < '.join(expected)}")
+        print(f"  observed: {' < '.join(map(fmt, example)) or '<empty>'}")
+    return matched == len(keys)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--perf", default="perf")
+    ap.add_argument(
+        "--scenario", choices=SCENARIOS, help="check the expected CFI scenario chain"
+    )
     ap.add_argument(
         "--examples", type=int, default=1, help="example chains per pattern"
     )
@@ -108,9 +141,35 @@ def main():
     args = ap.parse_args()
 
     rows = []
+    scenario_ok = True
     for data in args.data:
         name = os.path.basename(data).removesuffix(".data")
-        (lu_s, lu_t), (dw_s, dw_t) = (perf_script(args.perf, data, s) for s in STYLES)
+        reports = {}
+        for style in STYLES:
+            try:
+                reports[style] = perf_script(args.perf, data, style)
+            except RuntimeError as err:
+                if not args.scenario:
+                    sys.exit(str(err))
+                print(f"{name}: {err}", file=sys.stderr)
+                scenario_ok = False
+        if args.scenario:
+            expected = SCENARIOS[args.scenario]
+            # Either backend can identify a sample whose other chain is empty.
+            scenario_keys = sorted(
+                {
+                    key
+                    for samples, _ in reports.values()
+                    for key, chain in samples.items()
+                    if chain and chain[0][0] == expected[0]
+                }
+            )
+            for style, (samples, _) in reports.items():
+                if not check_scenario(name, style, samples, scenario_keys, expected):
+                    scenario_ok = False
+        if len(reports) < len(STYLES):
+            continue
+        (lu_s, lu_t), (dw_s, dw_t) = reports.values()
         keys = sorted(set(lu_s) & set(dw_s))
         kinds = collections.Counter()
         patterns = collections.defaultdict(list)
@@ -158,6 +217,9 @@ def main():
             )
         )
 
+    if not rows:
+        sys.exit(1)
+
     hdr = (
         f"{'program':26} {'samples':>7} {'same':>6} {'lu<dw':>6} {'dw<lu':>6} {'diverge':>7}"
         f" {'complete lu/dw':>15} {'[unknown] lu/dw':>16} {'avg depth lu/dw':>16}"
@@ -199,6 +261,8 @@ def main():
             for lu, dw in ex[: args.examples]:
                 print(f"         libunwind: {' < '.join(map(fmt, lu)) or '<empty>'}")
                 print(f"         libdw:     {' < '.join(map(fmt, dw)) or '<empty>'}")
+    if not scenario_ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

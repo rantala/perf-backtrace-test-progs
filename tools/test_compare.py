@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from compare import classify, complete, fmt, parse
 
@@ -14,6 +18,64 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(
             [chain[0][0] for chain in samples.values()], ["first", "second"]
         )
+
+    def test_scenario_checks_each_unwinder_and_reports_missing_samples(self):
+        stub = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+assert "--ns" in sys.argv
+libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
+if "crash.data" in sys.argv and libunwind:
+    sys.exit("unwinder failed")
+print("123 1.234567890:")
+if libunwind or "crash.data" in sys.argv:
+    print("    401000 spin (/tmp/cfi-edge)")
+    print("    401010 cfi_reg_ra (/tmp/cfi-edge)")
+    print("    401020 main (/tmp/cfi-edge)")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            perf.write_text(stub)
+            perf.chmod(0o755)
+            cmd = [
+                sys.executable,
+                str(Path(__file__).with_name("compare.py")),
+                "--perf",
+                str(perf),
+                "--scenario",
+                "reg_ra",
+                "cfi-edge.data",
+            ]
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 1, out.stderr)
+            self.assertIn("libunwind: 1/1 chains matched", out.stdout)
+            self.assertIn("libdw: 0/1 chains matched", out.stdout)
+            self.assertIn("observed: <empty>", out.stdout)
+
+            out = subprocess.run(
+                [*cmd[:-1], "crash.data"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 1, out.stderr)
+            self.assertIn("perf script (libunwind) failed", out.stderr)
+            self.assertIn("libdw: 1/1 chains matched", out.stdout)
+
+            perf.write_text(stub.replace("401000 spin", "401000 other"))
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 1, out.stderr)
+            self.assertIn("libunwind: no samples in spin", out.stdout)
+            self.assertIn("libdw: no samples in spin", out.stdout)
 
     def test_unnamed_frames_distinguish_instruction_pointers(self):
         first = parse("123 1.234:\n    401000 [unknown] (/tmp/sectionless)\n")
@@ -49,9 +111,9 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(fmt(frame, show_dso=True), "plugin_run [libplugin-a.so]")
 
     def test_start_context_is_complete_root(self):
-        frames = parse("123 1.234:\n    401000 spin (/tmp/corner)\n    7f0000 __start_context (/lib/libc.so.6)\n")[
-            ("123", "1.234", 0)
-        ]
+        frames = parse(
+            "123 1.234:\n    401000 spin (/tmp/corner)\n    7f0000 __start_context (/lib/libc.so.6)\n"
+        )[("123", "1.234", 0)]
         self.assertTrue(complete(frames))
 
 
