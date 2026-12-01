@@ -12,7 +12,8 @@
 # RECORD_PERF (default PERF) records, e.g. to report with a sanitizer build
 # of perf only. NORECORD=1 compares the existing data only. DATA (default
 # data) is the directory for the perf.data files.
-# SCENARIO records and checks one named case in cfi-edge or cfi-edge-debugframe.
+# SCENARIO records and checks one named case in cfi-edge, cfi-edge-debugframe,
+# or ocaml.
 
 set -euo pipefail
 
@@ -29,13 +30,15 @@ compare_args=()
 workload_args=("$ROUNDS")
 
 if [ -n "$SCENARIO" ]; then
-	if [ "$#" -ne 1 ] || { [ "$1" != cfi-edge ] && [ "$1" != cfi-edge-debugframe ]; }; then
-		echo "SCENARIO requires one program: cfi-edge or cfi-edge-debugframe" >&2
+	if [ "$#" -ne 1 ]; then
+		echo "SCENARIO requires one program: cfi-edge, cfi-edge-debugframe, or ocaml" >&2
 		exit 2
 	fi
-	case $SCENARIO in
-		signal_entry | reg_ra) ;;
-		*) echo "Unknown chain check: $SCENARIO" >&2; exit 2 ;;
+	case $1:$SCENARIO in
+		cfi-edge:signal_entry | cfi-edge:reg_ra | \
+		cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
+		ocaml:ocaml_effect | ocaml:ocaml_callback) ;;
+		*) echo "Unknown chain check for $1: $SCENARIO" >&2; exit 2 ;;
 	esac
 	compare_args+=(--scenario "$SCENARIO")
 	workload_args+=("$SCENARIO")

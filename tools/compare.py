@@ -21,6 +21,7 @@ import time
 FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
+OCAML_FRAME_RE = re.compile(r"^(?:caml)?Workload(?:\.|__)([a-z_]+)(?:_\d+)?$")
 KERNEL_START = 0xFFFF800000000000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
@@ -37,6 +38,10 @@ SCENARIOS = {
         "main",
     ),
     "reg_ra": ("spin", "cfi_reg_ra", "main"),
+}
+OCAML_SCENARIOS = {
+    "ocaml_effect": ("effect_body", "resume_effect", "scenario_effect"),
+    "ocaml_callback": ("callback_body", "ocaml_call_back", "scenario_callback"),
 }
 
 
@@ -126,6 +131,40 @@ def check_scenario(name, style, samples, keys, expected):
     return matched == len(keys)
 
 
+def ocaml_function(frame):
+    match = OCAML_FRAME_RE.match(frame[0])
+    return match[1] if match else frame[0]
+
+
+def report_ocaml(name, reports, landmarks):
+    keys = {
+        key
+        for samples, _ in reports.values()
+        for key, chain in samples.items()
+        if chain and ocaml_function(chain[0]) == "ocaml_spin"
+    }
+    if not keys:
+        print(f"{name}: no samples in ocaml_spin")
+        return False
+
+    print(f"{name}: {len(keys)} sample(s) in ocaml_spin")
+    for style, (samples, _) in reports.items():
+        reached = [0] * len(landmarks)
+        for key in keys:
+            chain = map(ocaml_function, samples.get(key, ()))
+            if next(chain, None) != "ocaml_spin":
+                continue
+            for index, landmark in enumerate(landmarks):
+                if landmark not in chain:
+                    break
+                reached[index] += 1
+        counts = ", ".join(
+            f"{landmark} {count}/{len(keys)}" for landmark, count in zip(landmarks, reached)
+        )
+        print(f"  {style}: {counts}")
+    return True
+
+
 def v8_function(frame):
     match = V8_FRAME_RE.match(frame[0])
     return match[1] if match and frame[1].startswith("jitted-") else None
@@ -168,7 +207,7 @@ def main():
     ap.add_argument("--perf", default="perf")
     checks = ap.add_mutually_exclusive_group()
     checks.add_argument(
-        "--scenario", choices=SCENARIOS, help="check the expected CFI scenario chain"
+        "--scenario", choices=(*SCENARIOS, *OCAML_SCENARIOS), help="report scenario chains"
     )
     checks.add_argument("--v8", action="store_true", help="compare a raw and injected V8 profile")
     ap.add_argument(
@@ -198,7 +237,7 @@ def main():
                 checks_ok = False
         if args.v8:
             v8_reports.append(reports)
-        if args.scenario:
+        if args.scenario in SCENARIOS:
             expected = SCENARIOS[args.scenario]
             # Either backend can identify a sample whose other chain is empty.
             scenario_keys = sorted(
@@ -212,6 +251,9 @@ def main():
             for style, (samples, _) in reports.items():
                 if not check_scenario(name, style, samples, scenario_keys, expected):
                     checks_ok = False
+        if args.scenario in OCAML_SCENARIOS:
+            if not report_ocaml(name, reports, OCAML_SCENARIOS[args.scenario]):
+                checks_ok = False
         if len(reports) < len(STYLES):
             continue
         (lu_s, lu_t), (dw_s, dw_t) = reports.values()

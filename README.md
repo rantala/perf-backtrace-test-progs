@@ -145,6 +145,28 @@ are results from the fixture. The command exits nonzero if the injected
 report contains no samples in `v8Spin`, the raw report lacks matching
 samples, or perf fails.
 
+### OCaml 5 stack switches
+
+Build the native OCaml workload with `make bin/ocaml`. It requires OCaml 5
+with native code support. Set `OCAMLOPT` to select the compiler.
+
+The effect case performs an effect and spins on the resumed fiber. The
+callback case enters C and then uses `caml_callback` to spin in OCaml.
+The DWARF rules for both cases have to follow links between physical
+stacks. These links can lead outside the stack bytes captured by perf.
+
+```sh
+make bin/ocaml
+PERF=/path/to/perf SCENARIO=ocaml_effect tools/run.sh ocaml
+PERF=/path/to/perf SCENARIO=ocaml_callback tools/run.sh ocaml
+```
+
+For samples in `ocaml_spin`, the scenario report counts how far each
+unwinder gets through the expected caller sequence, allowing intervening
+runtime frames. A chain that stops at a stack switch contributes to the
+counts up to that point. With no scenario selected, the workload runs
+both cases and gets the standard comparison report.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

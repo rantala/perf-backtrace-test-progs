@@ -10,6 +10,7 @@
 
 BIN := bin
 GO ?= $(shell command -v go || echo /usr/local/go/bin/go)
+OCAMLOPT ?= ocamlopt
 OBJCOPY ?= objcopy
 STRIP ?= strip
 XZ ?= xz
@@ -263,6 +264,12 @@ $(BIN)/go-noopt: src/go/main.go src/go/go.mod | $(BIN)
 
 $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .
+
+$(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
+	mkdir -p build/ocaml
+	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml
+	$(OCAMLOPT) -g -ccopt -O2 -c -o build/ocaml/callback.o src/ocaml/callback.c
+	$(OCAMLOPT) -g -o $@ build/ocaml/workload.cmx build/ocaml/callback.o
 
 clean:
 	rm -rf $(BIN) build

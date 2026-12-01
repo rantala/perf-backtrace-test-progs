@@ -10,6 +10,49 @@ from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_ocaml_reports_ordered_frames_across_the_callback(self):
+        stub = """#!/usr/bin/env python3
+import os
+from pathlib import Path
+
+libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
+prefix = "Workload." if libunwind else "camlWorkload__"
+print("123 1.234567890:")
+print(f"    401000 {prefix}ocaml_spin_271 (/tmp/ocaml)")
+print(f"    401100 {prefix}callback_body_305 (/tmp/ocaml)")
+if libunwind:
+    print("    401200 caml_callback_asm (/tmp/ocaml)")
+    print("    401300 ocaml_call_back (/tmp/ocaml)")
+    print("    401400 caml_c_call (/tmp/ocaml)")
+    print(f"    401500 {prefix}scenario_callback_308 (/tmp/ocaml)")
+else:
+    # An outer frame alone does not count as recovery across the callback.
+    print(f"    401500 {prefix}scenario_callback_308 (/tmp/ocaml)")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            perf.write_text(stub)
+            perf.chmod(0o755)
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("compare.py")),
+                    "--perf",
+                    str(perf),
+                    "--scenario",
+                    "ocaml_callback",
+                    "ocaml.ocaml_callback.data",
+                ],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("libunwind: callback_body 1/1, ocaml_call_back 1/1", out.stdout)
+        self.assertIn(
+            "libdw: callback_body 1/1, ocaml_call_back 0/1, scenario_callback 0/1",
+            out.stdout,
+        )
+
     def test_v8_reports_caller_recovery_for_the_same_jit_samples(self):
         stub = """#!/usr/bin/env python3
 import os
