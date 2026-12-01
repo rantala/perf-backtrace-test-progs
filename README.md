@@ -43,7 +43,7 @@ Build variants (`make`), 61 programs:
 
 ### Additional toolchain cases
 
-`make -j toolchain-cases` builds 35 additional x86-64 programs into `bin/`.
+`make -j toolchain-cases` builds 37 additional x86-64 programs into `bin/`.
 This target uses GNU binutils with SFrame and `-z nosectionheader` support,
 LLVM with `llvm-mc --large-code-model`, `llvm-objcopy --compress-sections`,
 and lld's 64-bit unwind index support, `xz` for `.gnu_debugdata`, and mold
@@ -57,6 +57,7 @@ individual case.
 | `c-gcc-O2-stripped`, `c-gcc-O2-minidebuginfo` | `strip --strip-all` (no `.symtab`, `.eh_frame` intact) and stripped with embedded XZ `.gnu_debugdata` MiniDebugInfo |
 | `c-gcc-O2-debugframe-mold-{split,objcopy}` | same mold-linked workload with `.debug_frame` in a native `.dbg` file or an objcopy `.debug` file |
 | `c-gcc-O2-no-eh-frame-hdr` | dynamic PIE and shared library with `.eh_frame` and no index |
+| `c-gcc-O2-cfi-{exe,dso}` | frame pointers in both objects, with CFI for workload code only in the executable (`exe`) or only in `libwork` (`dso`) |
 | `c-gcc-O2-sectionless-{bfd,mold}` | C workload and libwork in one executable with no section headers and a `PT_GNU_EH_FRAME` segment |
 | `c-gcc-O2-sstrip-{lld,static}` | `sstrip`-style post-link sectionless binaries (`tools/sstrip.py -z`) with trailing NUL truncation and non-zero `e_shentsize` |
 | `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |

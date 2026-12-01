@@ -4,7 +4,7 @@
 # Build all test program variants into bin/.
 #
 # C variants are named <program>-<compiler>-<flags>, e.g. c-gcc-O2 or
-# corner-clang-Oz. Each c-* variant gets its own libwork-<variant>.so built
+# corner-clang-Oz. Most dynamic c-* variants use libwork-<variant>.so built
 # with the same flags, found through an $ORIGIN rpath. The corner-* variants
 # dlopen() libplugin-a.so and libplugin-b.so.
 
@@ -45,6 +45,7 @@ STATIC_HDR := $(addprefix $(BIN)/c-gcc-O2-static-hdr-,bfd gold lld)
 MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
 MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
+CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
 	c-gcc-O2-stripped c-gcc-O2-minidebuginfo \
@@ -55,7 +56,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	cfi-edge cfi-edge-debugframe cfi-cycle dynamic-corner \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
-	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF)
+	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED)
 
 all: $(ALL)
 
@@ -142,6 +143,15 @@ $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 	$(if $(POST-$*),$(POST-$*) $@)
 	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
 	$(if $(SPLIT-$*),$(call split_debug,$@))
+
+$(CFI_MIXED): src/c/workload.c src/c/work.h
+	gcc $(WORKLOAD_CFLAGS) -pthread -o $@ $< \
+		-L$(BIN) -l:$(notdir $(filter %.so,$^)) -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/c-gcc-O2-cfi-exe: WORKLOAD_CFLAGS := $(CFLAGS-gcc-O2-fp)
+$(BIN)/c-gcc-O2-cfi-exe: $(BIN)/libwork-gcc-O2-fp-nocfi.so
+$(BIN)/c-gcc-O2-cfi-dso: WORKLOAD_CFLAGS := $(CFLAGS-gcc-O2-fp-nocfi)
+$(BIN)/c-gcc-O2-cfi-dso: $(BIN)/libwork-gcc-O2-fp.so
 
 $(BIN)/c-gcc-O2-static: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -static -pthread -o $@ src/c/workload.c src/c/libwork.c
