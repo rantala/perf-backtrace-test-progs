@@ -91,8 +91,9 @@ perf must be built with both libdw and libunwind (`LIBUNWIND=1`). Set
 record with another perf).
 
 `compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
-`unwind.style=libdw`, pairs samples by (tid, time) and compares the user space
-chains frame by frame. Unnamed frames are compared by instruction pointer.
+`unwind.style=libdw` with nanosecond timestamps. It pairs samples by TID,
+timestamp, and occurrence of that pair, then compares user space chains frame
+by frame. Unnamed frames are compared by instruction pointer.
 
 - `same`: identical chains
 - `lu<dw` / `dw<lu`: one chain is a strict prefix of the other (that unwinder stopped early)

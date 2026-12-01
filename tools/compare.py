@@ -4,8 +4,9 @@
 """Compare perf DWARF callchains unwound by libunwind and by libdw.
 
 The same perf.data is reported twice, with unwind.style=libunwind and
-unwind.style=libdw. Samples are paired by (tid, time) and their user space
-callchains are compared frame by frame, using the IP for unnamed frames.
+unwind.style=libdw. Samples are paired by (tid, time, occurrence) and their
+user space callchains are compared frame by frame, using the IP for unnamed
+frames.
 """
 
 import argparse
@@ -32,7 +33,7 @@ def perf_script(perf, data, style):
     with tempfile.NamedTemporaryFile("w", suffix=".perfconfig", delete=False) as cfg:
         cfg.write(f"[unwind]\n\tstyle = {style}\n")
     env = dict(os.environ, PERF_CONFIG=cfg.name)
-    cmd = [perf, "script", "-i", data, "-F", "tid,time,ip,sym,dso"]
+    cmd = [perf, "script", "--ns", "-i", data, "-F", "tid,time,ip,sym,dso"]
     try:
         # Run twice and time the second run, so that cold caches (page cache,
         # build-id cache) do not penalize whichever style happens to run first.
@@ -49,23 +50,26 @@ def perf_script(perf, data, style):
 
 def parse(text):
     samples = {}
-    key, frames = None, []
+    occurrences = collections.Counter()
+    frames = None
     for line in text.splitlines() + [""]:
         m = HEAD_RE.match(line)
         if m:
-            key, frames = (m.group(1), m.group(2)), []
+            key = m.groups()
+            frames = []
+            samples[(*key, occurrences[key])] = frames
+            occurrences[key] += 1
             continue
         m = FRAME_RE.match(line)
-        if m and key:
+        if m and frames is not None:
             pc, symbol, dso = m.groups()
             ip = int(pc, 16)
             if ip < KERNEL_START:
                 unknown_ip = ip if symbol == "[unknown]" else None
                 frames.append((symbol, os.path.basename(dso), unknown_ip))
             continue
-        if not line.strip() and key:
-            samples[key] = frames
-            key = None
+        if not line.strip():
+            frames = None
     return samples
 
 
