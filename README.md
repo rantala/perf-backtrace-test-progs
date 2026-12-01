@@ -12,10 +12,10 @@ at the top of each source file for the expected chains.
 | Source | Scenarios |
 |---|---|
 | `src/c/workload.c` + `libwork.c` | recursion, `qsort()` callback through libc, calls across a shared library and back, signal handler, `alloca()` frame, pthread |
-| `src/c/corner.c` + `plugin.c` | tail call, hot/cold split function (`foo.cold`), stack realignment (gcc DRAP, CFA expressions), 96 KiB frame (larger than the stack dump), 3000 deep recursion, handler on `sigaltstack`, `makecontext`/`swapcontext` coroutine, two plugins `dlopen()`ed alternately at the same address, `noreturn` call as the last instruction, vdso, `fork()`, inlined functions, thread with `PTHREAD_STACK_MIN` stack |
-| `src/cpp/workload.cpp` | template recursion, `std::function` lambda, virtual call, `std::sort` comparator, destructor running during exception unwinding, `std::thread`, C++20 coroutine |
-| `src/rust/` | recursion, generics, closures, `dyn` trait call, `sort_by`, iterator adapters, `Drop` during panic unwinding, `std::thread` |
-| `src/go/` | recursion, closure, interface call, `sort.Slice`, goroutine, deferred call during panic |
+| `src/c/corner.c` + `plugin.c` | tail call, hot/cold split function (`foo.cold`), stack realignment (gcc DRAP, CFA expressions), 96 KiB frame (larger than the stack dump), 65000 B frame (near stack dump boundary), 3000 deep recursion, handler on `sigaltstack`, nested signal (`SIGUSR1` → `SIGUSR2` on `sigaltstack`), `makecontext`/`swapcontext` coroutine, two plugins `dlopen()`ed alternately at the same address, `noreturn` call as the last instruction, vdso, `fork()`, `fork()`+`execv()`, inlined functions, thread with `PTHREAD_STACK_MIN` stack |
+| `src/cpp/workload.cpp` | template recursion, `std::function` lambda, virtual call, multiple & virtual inheritance thunks, `std::sort` comparator, destructor running during exception unwinding, `std::thread`, C++20 coroutine |
+| `src/rust/` | recursion, generics, closures, `dyn` trait call, `sort_by`, iterator adapters, `Drop` during panic unwinding, `std::thread`, `extern "C"` FFI, `async` future |
+| `src/go/` | recursion, closure, interface call, `sort.Slice`, goroutine, goroutine stack growth (`runtime.morestack`), deferred call during panic |
 | `src/gocgo/` | Go to C (`asmcgocall` switches to the system stack), C calling back into Go, Go callback from a C pthread |
 
 Build variants (`make`), 61 programs:
@@ -43,22 +43,30 @@ Build variants (`make`), 61 programs:
 
 ### Additional toolchain cases
 
-`make -j toolchain-cases` builds 24 additional x86-64 programs into `bin/`.
+`make -j toolchain-cases` builds 35 additional x86-64 programs into `bin/`.
 This target uses GNU binutils with SFrame and `-z nosectionheader` support,
 LLVM with `llvm-mc --large-code-model`, `llvm-objcopy --compress-sections`,
-and lld's 64-bit unwind index support, and mold with native debug-file
-separation. Run `make bin/<program>` to build an individual case.
+and lld's 64-bit unwind index support, `xz` for `.gnu_debugdata`, and mold
+with native debug-file separation. Run `make bin/<program>` to build an
+individual case.
 
 | Binary | Notes |
 |---|---|
 | `c-gcc-O2-debugframe-{zlib-gnu,zstd}` | legacy `.zdebug_frame` or Zstandard-compressed `.debug_frame` in the executable and shared library |
+| `c-gcc-O2-debugframe-{dwarf4,dwarf5}` | `.debug_frame` v3 (`-gdwarf-4`) vs v4 (`-gdwarf-5`, with `address_size`/`segment_selector_size` CIE fields) |
+| `c-gcc-O2-stripped`, `c-gcc-O2-minidebuginfo` | `strip --strip-all` (no `.symtab`, `.eh_frame` intact) and stripped with embedded XZ `.gnu_debugdata` MiniDebugInfo |
 | `c-gcc-O2-debugframe-mold-{split,objcopy}` | same mold-linked workload with `.debug_frame` in a native `.dbg` file or an objcopy `.debug` file |
 | `c-gcc-O2-no-eh-frame-hdr` | dynamic PIE and shared library with `.eh_frame` and no index |
 | `c-gcc-O2-sectionless-{bfd,mold}` | C workload and libwork in one executable with no section headers and a `PT_GNU_EH_FRAME` segment |
+| `c-gcc-O2-sstrip-{lld,static}` | `sstrip`-style post-link sectionless binaries (`tools/sstrip.py -z`) with trailing NUL truncation and non-zero `e_shentsize` |
 | `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |
 | `c-clang-O2-{lld,gas,bbsections}` | Clang's integrated assembler, GNU as, or Clang basic-block sections, all linked with lld |
+| `corner-gcc-O2-stackclash` | `corner.c` built with `-fstack-clash-protection` (stack probing loops in large frames) |
 | `frame-lld-{near,far}` | identical fixed-length assembly workload with 32-bit or 64-bit `.eh_frame_hdr` table entries |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
+| `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, and hot prologue/epilogue transitions |
+| `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle and unmapped return address |
+| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, and `dlmopen(LM_ID_NEWLM)` |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 

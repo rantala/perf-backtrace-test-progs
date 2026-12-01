@@ -11,6 +11,8 @@
 BIN := bin
 GO ?= $(shell command -v go || echo /usr/local/go/bin/go)
 OBJCOPY ?= objcopy
+STRIP ?= strip
+XZ ?= xz
 LLVM_MC ?= llvm-mc
 LLVM_OBJCOPY ?= llvm-objcopy
 LD_LLD ?= ld.lld
@@ -38,16 +40,21 @@ GO_NAMES     := go go-noopt gocgo
 ALL := $(addprefix $(BIN)/,$(C_NAMES) $(CORNER_NAMES) $(CPP_NAMES) $(RUST_NAMES) $(GO_NAMES))
 
 SECTIONLESS := $(addprefix $(BIN)/c-gcc-O2-sectionless-,bfd mold)
+SSTRIP_CASES := $(addprefix $(BIN)/c-gcc-O2-sstrip-,lld static)
 STATIC_HDR := $(addprefix $(BIN)/c-gcc-O2-static-hdr-,bfd gold lld)
 MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
 MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
-	c-gcc-O2-debugframe-zstd c-gcc-O2-no-eh-frame-hdr c-gcc-O2-static-pie \
+	c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
+	c-gcc-O2-stripped c-gcc-O2-minidebuginfo \
+	c-gcc-O2-no-eh-frame-hdr c-gcc-O2-static-pie \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
+	corner-gcc-O2-stackclash \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
+	cfi-edge cfi-edge-debugframe cfi-cycle dynamic-corner \
 	splitstack-gcc-control splitstack-gcc) \
-	$(SECTIONLESS) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
+	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF)
 
 all: $(ALL)
@@ -79,6 +86,13 @@ LDFLAGS-gcc-O2-debugframe-mold := -fuse-ld=mold
 
 CFLAGS-gcc-O2-debugframe-zlib-gnu := -O2 -g $(NOCFI)
 CFLAGS-gcc-O2-debugframe-zstd     := -O2 -g $(NOCFI)
+CFLAGS-gcc-O2-debugframe-dwarf4   := -O2 -gdwarf-4 -Wa,--gdwarf-cie-version=3 $(NOCFI)
+CFLAGS-gcc-O2-debugframe-dwarf5   := -O2 -gdwarf-5 -Wa,--gdwarf-cie-version=4 $(NOCFI)
+CFLAGS-gcc-O2-stripped            := -O2 -g
+POST-gcc-O2-stripped              := $(STRIP) --strip-all
+CFLAGS-gcc-O2-minidebuginfo       := -O2 -g
+MINIDEBUG-gcc-O2-minidebuginfo    := 1
+CFLAGS-gcc-O2-stackclash          := -O2 -g -fstack-clash-protection
 COMPRESS-gcc-O2-debugframe-zlib-gnu := $(OBJCOPY) --compress-debug-sections=zlib-gnu
 # Force compression even in the DSO, where the compressed section is larger.
 COMPRESS-gcc-O2-debugframe-zstd := $(LLVM_OBJCOPY) --compress-sections=.debug_frame=zstd
@@ -97,18 +111,32 @@ define split_debug
 	$(OBJCOPY) --strip-debug --add-gnu-debuglink=$(1).debug $(1)
 endef
 
+# Embed an XZ-compressed MiniDebugInfo (.gnu_debugdata) ELF in a stripped binary.
+define add_minidebuginfo
+	$(OBJCOPY) --only-keep-debug $(1) $(1).tmp.debug
+	$(OBJCOPY) --strip-debug $(1).tmp.debug $(1).tmp.mini
+	$(XZ) -f $(1).tmp.mini
+	$(STRIP) --strip-all $(1)
+	$(OBJCOPY) --add-section .gnu_debugdata=$(1).tmp.mini.xz $(1)
+	rm -f $(1).tmp.debug $(1).tmp.mini.xz
+endef
+
 $(BIN):
 	mkdir -p $@
 
 $(BIN)/libwork-%.so: src/c/libwork.c src/c/work.h | $(BIN)
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -fPIC -shared -Wl,-soname,libwork-$*.so -o $@ $<
 	$(if $(COMPRESS-$*),$(COMPRESS-$*) $@)
+	$(if $(POST-$*),$(POST-$*) $@)
+	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
 	$(if $(SPLIT-$*),$(call split_debug,$@))
 
 $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -pthread -o $@ $< \
 		-L$(BIN) -l:libwork-$*.so -Wl,-rpath,'$$ORIGIN'
 	$(if $(COMPRESS-$*),$(COMPRESS-$*) $@)
+	$(if $(POST-$*),$(POST-$*) $@)
+	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
 	$(if $(SPLIT-$*),$(call split_debug,$@))
 
 $(BIN)/c-gcc-O2-static: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
@@ -126,6 +154,14 @@ $(BIN)/c-gcc-O2-static-pie: src/c/workload.c src/c/libwork.c src/c/work.h | $(BI
 
 $(SECTIONLESS): $(BIN)/c-gcc-O2-sectionless-%: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -pthread -fuse-ld=$* -Wl,-z,nosectionheader -o $@ $(filter %.c,$^)
+
+$(BIN)/c-gcc-O2-sstrip-lld: src/c/workload.c src/c/libwork.c src/c/work.h tools/sstrip.py | $(BIN)
+	gcc -O2 -g -pthread -fuse-ld=lld -o $@ $(filter %.c,$^)
+	python3 tools/sstrip.py -z $@
+
+$(BIN)/c-gcc-O2-sstrip-static: src/c/workload.c src/c/libwork.c src/c/work.h tools/sstrip.py | $(BIN)
+	gcc -O2 -g -static -pthread -Wl,--eh-frame-hdr -o $@ $(filter %.c,$^)
+	python3 tools/sstrip.py -z $@
 
 # Keep the native and objcopy debuglink cases on the same mold-linked workload.
 $(MOLD_SPLIT) $(MOLD_SPLIT).dbg &: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
@@ -155,6 +191,21 @@ build/frame/sframe-only.o: src/c/frame.s | build/frame
 
 $(BIN)/frame-sframe-%: build/frame/sframe-%.o | $(BIN)
 	$(LD) --eh-frame-hdr -o $@ $<
+
+$(BIN)/cfi-edge: src/c/cfi_edge_main.c src/c/cfi_edge.s | $(BIN)
+	gcc -O2 -g -o $@ $^
+
+build/frame/cfi-edge-debugframe.o: src/c/cfi_edge.s | build/frame
+	$(AS) --defsym DEBUG_FRAME_ONLY=1 -o $@ $<
+
+$(BIN)/cfi-edge-debugframe: src/c/cfi_edge_main.c build/frame/cfi-edge-debugframe.o | $(BIN)
+	gcc -O2 -g $(NOCFI) -o $@ $^
+
+$(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
+	gcc -O2 -g -o $@ $^
+
+$(BIN)/dynamic-corner: src/c/dynamic_corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so | $(BIN)
+	gcc -O2 -g -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/splitstack-gcc: SPLIT_STACK := -fsplit-stack
 $(BIN)/splitstack-gcc $(BIN)/splitstack-gcc-control: src/c/splitstack.c | $(BIN)
