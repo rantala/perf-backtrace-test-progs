@@ -49,6 +49,7 @@ if [ -n "$SCENARIO" ]; then
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
+			go-preempt:go_preempt | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \
 			audit-plt:audit_lazy | audit-plt:audit_eager | \
 			skid:skid | \
@@ -102,7 +103,21 @@ for p in "$@"; do
 	if [ -n "$LOADER" ]; then
 		workload=("$(interp "$p")" "${workload[@]}")
 	fi
+	event_args=(-e "$EVENT" -F "$FREQ")
 	case $p in
+		go-preempt)
+			# Stop at every preemption with execute breakpoints instead of sampling.
+			event_args=(-c 1)
+			for sym in runtime.asyncPreempt2 runtime.doSigPreempt; do
+				addr=$(nm "bin/$p" | awk -v sym="$sym" '$3 == sym { print $1 }')
+				if [ -z "$addr" ]; then
+					echo "$sym not found in bin/$p" >&2
+					exit 1
+				fi
+				event_args+=(-e "mem:0x$addr:x")
+			done
+			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
+			;;
 		audit-plt)
 			audit=(env -u LD_BIND_NOW "LD_AUDIT=$PWD/bin/libaudit-plt.so")
 			if [ "$SCENARIO" = audit_eager ]; then
@@ -120,7 +135,7 @@ for p in "$@"; do
 	esac
 	err=$(mktemp)
 	name=$p$suffix
-	if ! "$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
+	if ! "$RECORD_PERF" record -q "${event_args[@]}" --call-graph "dwarf,$STACK" \
 		"${record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
 		cat "$err" >&2
 		rm -f "$err"

@@ -54,6 +54,22 @@ LANDMARK_SCENARIOS = {
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
     "c_pthread": ("spin", "thread_fn"),
     "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
+    "go_preempt": (
+        (
+            "runtime.asyncPreempt2",
+            "runtime.asyncPreempt.abi0",
+            "main.preemptSpin",
+            "main.preemptWorker",
+            "main.main.func1",
+        ),
+        (
+            "runtime.doSigPreempt",
+            "runtime.sighandler",
+            "runtime.sigtrampgo",
+            "runtime.sigtramp.abi0",
+            "main.preemptSpin",
+        ),
+    ),
     "pthread_cancel": ("cancel_spin", "CancelGuard::~CancelGuard", "cancel_worker"),
     "pthread_throw": ("cancel_spin", "CancelGuard::~CancelGuard", "throw_with_guard", "throw_worker"),
     "audit_lazy": ("audit_plt_spin", "la_x86_64_gnu_pltenter", "audit_call", "main"),

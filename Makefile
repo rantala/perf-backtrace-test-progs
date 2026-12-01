@@ -272,6 +272,9 @@ $(BIN)/go-noopt: src/go/main.go src/go/go.mod | $(BIN)
 $(BIN)/go-gccgo: src/go/main.go | $(BIN)
 	$(GCCGO) -O2 -g -fsplit-stack -static-libgo -fuse-ld=$(GCCGO_LINKER) -o $@ $<
 
+$(BIN)/go-preempt: src/gopreempt/main.go src/gopreempt/go.mod | $(BIN)
+	cd src/gopreempt && $(GO) build -buildvcs=false -o ../../$@ .
+
 $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .
 

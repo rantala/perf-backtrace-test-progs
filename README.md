@@ -205,6 +205,29 @@ frames, then immediately enters the hot loop. This places a
 report counts recovery of the recursive frame, the split-stack frame,
 and recognized stack roots. The gccgo build links libgo statically.
 
+### Go asynchronous preemption
+
+`make bin/go-preempt` builds a Go program in which two goroutines share
+one P and spin in loops without calls. The runtime switches between them
+only by asynchronous preemption: it sends SIGURG and makes the interrupted
+goroutine call `runtime.asyncPreempt` from the interrupted instruction.
+The return address of that call is not preceded by a call instruction.
+
+```sh
+make bin/go-preempt
+PERF=/path/to/perf SCENARIO=go_preempt tools/run.sh go-preempt
+```
+
+The runner does not sample this program. It records an execute breakpoint
+on `runtime.doSigPreempt` (in the signal handler) and on
+`runtime.asyncPreempt2` (after the goroutine resumes), with a sample on
+every hit. `EVENT` and `FREQ` do not apply. The scenario report counts
+recovery of the injected `asyncPreempt` frame and the goroutine's callers.
+For the handler, it counts recovery of the signal trampoline and, past the
+signal frame, the interrupted `main.preemptSpin`. The handler runs on a
+separate signal stack, so the recorded stack dump does not include the
+interrupted goroutine's stack.
+
 ### Starting programs through the dynamic loader
 
 With `LOADER=1`, `run.sh` starts each program through the loader named by
