@@ -121,6 +121,27 @@ The signal report counts samples unwound from the handler back into
 recognized stack root. Landmark counts use the sampled
 instruction pointer even when an unwinder returns an empty chain.
 
+### 32-bit x86 programs
+
+`make m32-cases` builds the C workload and its shared library as 32-bit x86
+programs, which run on an x86-64 kernel with `CONFIG_IA32_EMULATION`.
+The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
+
+| Binary | Notes |
+|---|---|
+| `c-gcc-O2-m32`, `c-clang-O2-m32` | `.eh_frame` CFI |
+| `c-gcc-O2-fp-m32` | frame pointers in addition to CFI |
+
+The build needs 32-bit multilib support (`gcc-multilib` on Debian and
+Ubuntu). `M32` replaces the default `-m32` flag, for example to add
+`--sysroot`.
+
+```sh
+make m32-cases
+PERF=/path/to/perf tools/run.sh c-gcc-O2 c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32
+PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
+```
+
 ### Checking CFI scenarios
 
 Record one scenario with `SCENARIO=signal_entry` or `SCENARIO=reg_ra`.

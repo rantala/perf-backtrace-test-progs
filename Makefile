@@ -15,6 +15,7 @@ GCCGO_LINKER ?= gold
 OCAMLOPT ?= ocamlopt
 MUSL_CC ?= musl-gcc
 AARCH64_CC ?= gcc
+M32 ?= -m32
 OBJCOPY ?= objcopy
 STRIP ?= strip
 XZ ?= xz
@@ -51,6 +52,7 @@ MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
 MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
+M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
@@ -68,6 +70,8 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 all: $(ALL)
 
 toolchain-cases: $(TOOLCHAIN_CASES)
+
+m32-cases: $(M32_CASES)
 
 check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	cfi-cycle cfi-edge cfi-edge-debugframe)
@@ -115,6 +119,11 @@ CFLAGS-clang-O2-lld        := -O2 -g
 CFLAGS-clang-O2-gas        := -O2 -g -fno-integrated-as
 CFLAGS-clang-O2-bbsections := -O2 -g -fbasic-block-sections=all
 $(foreach v,lld gas bbsections,$(eval LDFLAGS-clang-O2-$(v) := -fuse-ld=lld))
+
+# 32-bit x86 programs and libraries.
+CFLAGS-gcc-O2-m32    = -O2 -g $(M32)
+CFLAGS-clang-O2-m32  = -O2 -g $(M32)
+CFLAGS-gcc-O2-fp-m32 = -O2 -g $(FP) $(M32)
 
 cc = $(if $(filter musl-O2,$(1)),$(MUSL_CC),$(if $(filter clang-%,$(1)),clang,gcc))
 
@@ -331,6 +340,6 @@ $(BIN)/pac-aarch64-dso: $(BIN)/libpac-signed.so
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases check-cases clean
+.PHONY: all toolchain-cases m32-cases check-cases clean
 .SECONDARY:
 .DELETE_ON_ERROR:
