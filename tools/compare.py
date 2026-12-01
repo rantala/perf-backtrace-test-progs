@@ -28,6 +28,7 @@ CANCEL_FRAME_RE = re.compile(
     r"^(cancel_spin|CancelGuard::~CancelGuard|cancel_worker|throw_with_guard|"
     r"throw_worker)\([^)]*\)(?: \[clone [^]]+\])?$"
 )
+PYTHON_FRAME_RE = re.compile(r"^py::(py_spin|py_callback|py_outer):")
 KERNEL_START = 0xFFFF800000000000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
@@ -169,6 +170,8 @@ def landmark_function(frame):
         or GO_FRAME_RE.match(symbol)
         or CANCEL_FRAME_RE.match(symbol)
     )
+    if not match and dso.startswith("jitted-"):
+        match = PYTHON_FRAME_RE.match(symbol)
     return match[1] if match else symbol
 
 
@@ -249,6 +252,9 @@ def main():
         "--scenario", choices=(*SCENARIOS, *LANDMARK_SCENARIOS), help="report scenario chains"
     )
     checks.add_argument("--v8", action="store_true", help="compare a raw and injected V8 profile")
+    checks.add_argument(
+        "--python", action="store_true", help="compare a raw and injected CPython profile"
+    )
     ap.add_argument(
         "--examples", type=int, default=1, help="example chains per pattern"
     )
@@ -257,11 +263,13 @@ def main():
     )
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
-    if args.v8 and len(args.data) != 2:
-        ap.error("--v8 requires two files in order: raw recording, injected recording")
+    paired_jit = args.v8 or args.python
+    if paired_jit and len(args.data) != 2:
+        option = "--v8" if args.v8 else "--python"
+        ap.error(f"{option} requires two files in order: raw recording, injected recording")
 
     rows = []
-    v8_reports = []
+    jit_reports = []
     checks_ok = True
     for data in args.data:
         name = os.path.basename(data).removesuffix(".data")
@@ -270,12 +278,12 @@ def main():
             try:
                 reports[style] = perf_script(args.perf, data, style)
             except RuntimeError as err:
-                if not (args.scenario or args.v8):
+                if not (args.scenario or paired_jit):
                     sys.exit(str(err))
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
-        if args.v8:
-            v8_reports.append(reports)
+        if paired_jit:
+            jit_reports.append(reports)
         if args.scenario in SCENARIOS:
             expected = SCENARIOS[args.scenario]
             # Either backend can identify a sample whose other chain is empty.
@@ -351,8 +359,19 @@ def main():
             )
         )
 
-    if args.v8 and not report_v8(*v8_reports):
+    if args.v8 and not report_v8(*jit_reports):
         checks_ok = False
+    if args.python:
+        try:
+            sampled, _ = perf_script(args.perf, args.data[1])
+        except RuntimeError as err:
+            print(err, file=sys.stderr)
+            checks_ok = False
+        else:
+            expected = ("py_hot", "py_spin", "py_callback", "py_bridge", "py_outer")
+            for name, reports in zip(("Python raw", "Python injected"), jit_reports):
+                if not report_landmarks(name, reports, sampled, expected):
+                    checks_ok = False
     if not rows:
         sys.exit(1)
 

@@ -261,6 +261,27 @@ make bin/pac-aarch64-control bin/pac-aarch64-exe bin/pac-aarch64-dso
 PERF=/path/to/perf SCENARIO=pac_leaf tools/run.sh pac-aarch64-control pac-aarch64-exe pac-aarch64-dso
 ```
 
+### CPython perf trampolines
+
+`tools/run-python.sh` runs `src/python/workload.py` with `-X perf_jit`.
+The Python chain `py_outer > py_bridge > py_callback > py_spin > py_hot`
+crosses into C twice. `py_bridge` and `py_hot` come from a small extension
+module that the runner compiles against the selected Python's headers.
+CPython writes a jitdump with unwind information for each trampoline. The
+runner records once and injects the jitdump into a second recording.
+
+```sh
+PYTHON=/path/to/python3.13 PERF=/path/to/perf tools/run-python.sh
+tools/compare.py --perf /path/to/perf --python data/python.XXXXXX/{python.raw,python.jit}.data
+```
+
+`PYTHON` must be CPython 3.13 or newer built with perf trampoline support.
+`CC` selects the extension compiler. The other overrides are the same as
+for `run-v8.sh`. CPython always opens `/tmp/jit-<pid>.dump`. The runner
+links that path to a file in its recording directory and removes the link
+after the injection. For samples in `py_hot`, the report counts recovery of each
+Python frame and `py_bridge` in the raw and the injected recording.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

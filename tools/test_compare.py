@@ -10,6 +10,45 @@ from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_python_uses_the_native_leaf_to_count_jit_trampoline_recovery(self):
+        stub = """#!/usr/bin/env python3
+import sys
+
+if "--hide-call-graph" in sys.argv:
+    print("123 1.234567890:    401000 py_hot (/tmp/_pywork.so)")
+    print("123 1.234567891:    401004 py_hot (/tmp/_pywork.so)")
+    sys.exit(0)
+print("123 1.234567890:")
+print("    401000 py_hot (/tmp/_pywork.so)")
+if "python.jit.data" in sys.argv:
+    print("    401100 py::py_spin:/tmp/workload.py (/tmp/jitted-123-1.so)")
+    print("    401200 py::py_callback:/tmp/workload.py (/tmp/jitted-123-2.so)")
+    print("    401300 py_bridge (/tmp/_pywork.so)")
+    print("    401400 py::py_outer:/tmp/workload.py (/tmp/jitted-123-3.so)")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            perf.write_text(stub)
+            perf.chmod(0o755)
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("compare.py")),
+                    "--perf",
+                    str(perf),
+                    "--python",
+                    "python.raw.data",
+                    "python.jit.data",
+                ],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Python raw: 2 sample(s) in py_hot", out.stdout)
+        self.assertIn("libdw: py_spin 0/2, py_callback 0/2, py_bridge 0/2", out.stdout)
+        self.assertIn("Python injected: 2 sample(s) in py_hot", out.stdout)
+        self.assertIn("libdw: py_spin 1/2, py_callback 1/2, py_bridge 1/2, py_outer 1/2", out.stdout)
+
     def test_musl_start_is_a_root_only_in_the_c_library(self):
         samples = parse(
             "123 1.234:\n    401000 start (/usr/lib/x86_64-linux-musl/libc.so)\n\n"
