@@ -69,16 +69,24 @@ def parse_sanitizer(text):
             kind, frames = None, []
         m = SAN_ERROR.search(line)
         if m and m.group(1) != "detected":
-            kind = m.group(1)
+            if kind:
+                yield kind, frames
+            kind, frames = m.group(1), []
             continue
         m = SAN_LEAK.match(line)
         if m:
-            kind = f"{m.group(1).lower()} leak"
+            if kind:
+                yield kind, frames
+            kind, frames = f"{m.group(1).lower()} leak", []
             continue
         m = UBSAN_ERROR.match(line)
         if m:
+            if kind:
+                yield kind, frames
             kind = "ub: " + re.sub(r"0x[0-9a-f]+|-?\d+", "N", m.group(2))
             frames = []
+    if kind:
+        yield kind, frames
 
 
 def parse_valgrind(text):
@@ -118,17 +126,23 @@ def run_one(perf, data, style, logdir, valgrind):
     else:
         # With both sanitizers, reports may end up in either log or on stderr.
         log = f"log_path={logdir}/{name}.san"
-        env["ASAN_OPTIONS"] = f"{log}:detect_leaks=1"
-        env["UBSAN_OPTIONS"] = f"{log}:print_stacktrace=1"
-    out = subprocess.run(
-        cmd,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    os.unlink(cfg.name)
+        for var, opts in (
+            ("ASAN_OPTIONS", f"{log}:detect_leaks=1"),
+            ("UBSAN_OPTIONS", f"{log}:print_stacktrace=1"),
+        ):
+            prev = env.get(var)
+            env[var] = f"{prev}:{opts}" if prev else opts
+    try:
+        out = subprocess.run(
+            cmd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    finally:
+        os.unlink(cfg.name)
     with open(f"{logdir}/{name}.stderr.0", "w") as f:
         f.write(out.stderr)
     return name, out.returncode, out.stderr[-500:]
@@ -180,10 +194,12 @@ def main():
             print(f"           {fr}")
         print(f"         e.g. {', '.join(uniq[: args.examples])}")
     for name, rc, err in sorted(failed):
-        if not any(name in r for rs in reports.values() for r in rs):
+        if not any(name in rs for rs in reports.values()):
             print(f"\n{name}: exit {rc} without a report:\n{err}")
     if not args.logdir and not reports and not failed:
         shutil.rmtree(logdir)
+    if reports or failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

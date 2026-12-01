@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+import unittest
+
+from memcheck import parse_sanitizer
+
+
+class MemcheckTest(unittest.TestCase):
+    def test_parse_sanitizer_with_frames(self):
+        text = (
+            "==12==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+            "READ of size 8 at 0x1 thread T0\n"
+            "    #0 0x401000 in unwind_entry /src/unwind.c:42:3\n"
+            "    #1 0x401020 in main /src/perf.c:10:1\n"
+            "\n"
+        )
+        self.assertEqual(
+            list(parse_sanitizer(text)),
+            [
+                (
+                    "heap-buffer-overflow",
+                    [
+                        ("unwind_entry", "/src/unwind.c:42:3"),
+                        ("main", "/src/perf.c:10:1"),
+                    ],
+                )
+            ],
+        )
+
+    def test_parse_sanitizer_without_frames_not_dropped(self):
+        text = (
+            "unwind.c:12:5: runtime error: signed integer overflow: 1 + 2\n"
+            "unwind.c:20:3: runtime error: shift exponent 64 is too large\n"
+        )
+        self.assertEqual(
+            list(parse_sanitizer(text)),
+            [
+                ("ub: signed integer overflow: N + N", []),
+                ("ub: shift exponent N is too large", []),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
