@@ -11,6 +11,7 @@ frames.
 
 import argparse
 import collections
+import contextlib
 import os
 import re
 import subprocess
@@ -39,28 +40,37 @@ SCENARIOS = {
     ),
     "reg_ra": ("spin", "cfi_reg_ra", "main"),
 }
-OCAML_SCENARIOS = {
-    "ocaml_effect": ("effect_body", "resume_effect", "scenario_effect"),
-    "ocaml_callback": ("callback_body", "ocaml_call_back", "scenario_callback"),
+LANDMARK_SCENARIOS = {
+    "ocaml_effect": ("ocaml_spin", "effect_body", "resume_effect", "scenario_effect"),
+    "ocaml_callback": ("ocaml_spin", "callback_body", "ocaml_call_back", "scenario_callback"),
+    "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
+    "c_pthread": ("spin", "thread_fn"),
 }
 
 
-def perf_script(perf, data, style):
-    with tempfile.NamedTemporaryFile("w", suffix=".perfconfig", delete=False) as cfg:
-        cfg.write(f"[unwind]\n\tstyle = {style}\n")
-    env = dict(os.environ, PERF_CONFIG=cfg.name)
+def perf_script(perf, data, style=None):
     cmd = [perf, "script", "--ns", "-i", data, "-F", "tid,time,ip,sym,dso"]
-    try:
-        # Run twice and time the second run, so that cold caches (page cache,
-        # build-id cache) do not penalize whichever style happens to run first.
-        for _ in range(2):
+    env = os.environ.copy()
+    config = (
+        tempfile.NamedTemporaryFile("w", suffix=".perfconfig")
+        if style
+        else contextlib.nullcontext()
+    )
+    with config as cfg:
+        if cfg is not None:
+            cfg.write(f"[unwind]\n\tstyle = {style}\n")
+            cfg.flush()
+            env["PERF_CONFIG"] = cfg.name
+        else:
+            cmd.append("--hide-call-graph")
+        # Warm the caches before timing each unwinder.
+        for _ in range(2 if style else 1):
             start = time.monotonic()
             out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
             elapsed = time.monotonic() - start
             if out.returncode:
-                raise RuntimeError(f"perf script ({style}) failed:\n{out.stderr[-2000:]}")
-    finally:
-        os.unlink(cfg.name)
+                report = style or "sample IPs"
+                raise RuntimeError(f"perf script ({report}) failed:\n{out.stderr[-2000:]}")
     return parse(out.stdout), elapsed
 
 
@@ -75,7 +85,9 @@ def parse(text):
             frames = []
             samples[(*key, occurrences[key])] = frames
             occurrences[key] += 1
-            continue
+            line = line[m.end():]
+            if not line.strip():
+                continue
         m = FRAME_RE.match(line)
         if m and frames is not None:
             pc, symbol, dso = m.groups()
@@ -131,29 +143,32 @@ def check_scenario(name, style, samples, keys, expected):
     return matched == len(keys)
 
 
-def ocaml_function(frame):
+def landmark_function(frame):
     match = OCAML_FRAME_RE.match(frame[0])
     return match[1] if match else frame[0]
 
 
-def report_ocaml(name, reports, landmarks):
+def report_landmarks(name, reports, sampled, expected):
+    leaf, *landmarks = expected
     keys = {
         key
-        for samples, _ in reports.values()
-        for key, chain in samples.items()
-        if chain and ocaml_function(chain[0]) == "ocaml_spin"
+        for key, chain in sampled.items()
+        if chain and landmark_function(chain[0]) == leaf
     }
     if not keys:
-        print(f"{name}: no samples in ocaml_spin")
+        print(f"{name}: no samples in {leaf}")
         return False
 
-    print(f"{name}: {len(keys)} sample(s) in ocaml_spin")
+    print(f"{name}: {len(keys)} sample(s) in {leaf}")
     for style, (samples, _) in reports.items():
         reached = [0] * len(landmarks)
+        roots = 0
         for key in keys:
-            chain = map(ocaml_function, samples.get(key, ()))
-            if next(chain, None) != "ocaml_spin":
+            frames = samples.get(key, ())
+            chain = map(landmark_function, frames)
+            if next(chain, None) != leaf:
                 continue
+            roots += complete(frames)
             for index, landmark in enumerate(landmarks):
                 if landmark not in chain:
                     break
@@ -161,7 +176,7 @@ def report_ocaml(name, reports, landmarks):
         counts = ", ".join(
             f"{landmark} {count}/{len(keys)}" for landmark, count in zip(landmarks, reached)
         )
-        print(f"  {style}: {counts}")
+        print(f"  {style}: {counts}, stack root {roots}/{len(keys)}")
     return True
 
 
@@ -207,7 +222,7 @@ def main():
     ap.add_argument("--perf", default="perf")
     checks = ap.add_mutually_exclusive_group()
     checks.add_argument(
-        "--scenario", choices=(*SCENARIOS, *OCAML_SCENARIOS), help="report scenario chains"
+        "--scenario", choices=(*SCENARIOS, *LANDMARK_SCENARIOS), help="report scenario chains"
     )
     checks.add_argument("--v8", action="store_true", help="compare a raw and injected V8 profile")
     ap.add_argument(
@@ -251,9 +266,17 @@ def main():
             for style, (samples, _) in reports.items():
                 if not check_scenario(name, style, samples, scenario_keys, expected):
                     checks_ok = False
-        if args.scenario in OCAML_SCENARIOS:
-            if not report_ocaml(name, reports, OCAML_SCENARIOS[args.scenario]):
+        if args.scenario in LANDMARK_SCENARIOS:
+            try:
+                sampled, _ = perf_script(args.perf, data)
+            except RuntimeError as err:
+                print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
+            else:
+                if not report_landmarks(
+                    name, reports, sampled, LANDMARK_SCENARIOS[args.scenario]
+                ):
+                    checks_ok = False
         if len(reports) < len(STYLES):
             continue
         (lu_s, lu_t), (dw_s, dw_t) = reports.values()

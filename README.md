@@ -103,6 +103,24 @@ by frame. Unnamed frames are compared by instruction pointer.
 
 followed by the most common difference patterns per program with an example.
 
+### musl and glibc
+
+Build the same C workload and shared library against both libcs. The
+optional `c-musl-O2` variant requires `musl-gcc` by default. Set `MUSL_CC`
+to select a compatible compiler.
+
+```sh
+make bin/c-gcc-O2 bin/c-musl-O2
+PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2 c-musl-O2
+PERF=/path/to/perf SCENARIO=c_pthread tools/run.sh c-gcc-O2 c-musl-O2
+```
+
+The signal report counts samples unwound from the handler back into
+`scenario_signal` and `main`. The pthread report counts recovery of
+`thread_fn`. Both reports show how often each unwinder reaches a
+recognized stack root. Landmark counts use the sampled
+instruction pointer even when an unwinder returns an empty chain.
+
 ### Checking CFI scenarios
 
 Record one scenario with `SCENARIO=signal_entry` or `SCENARIO=reg_ra`.

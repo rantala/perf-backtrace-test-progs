@@ -11,6 +11,7 @@
 BIN := bin
 GO ?= $(shell command -v go || echo /usr/local/go/bin/go)
 OCAMLOPT ?= ocamlopt
+MUSL_CC ?= musl-gcc
 OBJCOPY ?= objcopy
 STRIP ?= strip
 XZ ?= xz
@@ -70,6 +71,7 @@ check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-
 # Flags by variant, without the program prefix.
 $(foreach o,$(GCC_OPTS),$(eval CFLAGS-gcc-$(o) := -$(o) -g))
 $(foreach o,$(CLANG_OPTS),$(eval CFLAGS-clang-$(o) := -$(o) -g))
+CFLAGS-musl-O2                 := $(CFLAGS-gcc-O2)
 CFLAGS-gcc-O2-fp               := -O2 -g $(FP)
 CFLAGS-gcc-O2-nopie            := -O2 -g
 LDFLAGS-gcc-O2-nopie           := -no-pie
@@ -109,7 +111,7 @@ CFLAGS-clang-O2-gas        := -O2 -g -fno-integrated-as
 CFLAGS-clang-O2-bbsections := -O2 -g -fbasic-block-sections=all
 $(foreach v,lld gas bbsections,$(eval LDFLAGS-clang-O2-$(v) := -fuse-ld=lld))
 
-cc = $(if $(filter clang-%,$(1)),clang,gcc)
+cc = $(if $(filter musl-O2,$(1)),$(MUSL_CC),$(if $(filter clang-%,$(1)),clang,gcc))
 
 # Move the debug sections (including .debug_frame) of $(1) to $(1).debug.
 define split_debug

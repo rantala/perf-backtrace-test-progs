@@ -124,9 +124,26 @@ int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	struct sigaction sa = { .sa_handler = sig_handler };
+	void (*scenario)(void) = NULL;
 
-	sigaction(SIGUSR1, &sa, NULL);
+	if (argc == 3 && strcmp(argv[2], "c_signal") == 0)
+		scenario = scenario_signal;
+	else if (argc == 3 && strcmp(argv[2], "c_pthread") == 0)
+		scenario = scenario_thread;
+	else if (argc > 2) {
+		fprintf(stderr, "Usage: %s [rounds [c_signal|c_pthread]]\n", argv[0]);
+		return 2;
+	}
+
+	if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+		perror("sigaction");
+		return 1;
+	}
 	for (int r = 0; r < rounds; r++) {
+		if (scenario) {
+			scenario();
+			continue;
+		}
 		scenario_recursion();
 		scenario_qsort();
 		scenario_shlib();

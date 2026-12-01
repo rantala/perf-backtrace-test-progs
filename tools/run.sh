@@ -12,8 +12,7 @@
 # RECORD_PERF (default PERF) records, e.g. to report with a sanitizer build
 # of perf only. NORECORD=1 compares the existing data only. DATA (default
 # data) is the directory for the perf.data files.
-# SCENARIO records and checks one named case in cfi-edge, cfi-edge-debugframe,
-# or ocaml.
+# SCENARIO records and checks one named case in each listed program.
 
 set -euo pipefail
 
@@ -30,16 +29,20 @@ compare_args=()
 workload_args=("$ROUNDS")
 
 if [ -n "$SCENARIO" ]; then
-	if [ "$#" -ne 1 ]; then
-		echo "SCENARIO requires one program: cfi-edge, cfi-edge-debugframe, or ocaml" >&2
+	if [ "$#" -eq 0 ]; then
+		echo "SCENARIO requires at least one program" >&2
 		exit 2
 	fi
-	case $1:$SCENARIO in
-		cfi-edge:signal_entry | cfi-edge:reg_ra | \
-		cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
-		ocaml:ocaml_effect | ocaml:ocaml_callback) ;;
-		*) echo "Unknown chain check for $1: $SCENARIO" >&2; exit 2 ;;
-	esac
+	for p in "$@"; do
+		case $p:$SCENARIO in
+			cfi-edge:signal_entry | cfi-edge:reg_ra | \
+			cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
+			ocaml:ocaml_effect | ocaml:ocaml_callback | \
+			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | \
+			c-musl-O2:c_signal | c-musl-O2:c_pthread) ;;
+			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
+		esac
+	done
 	compare_args+=(--scenario "$SCENARIO")
 	workload_args+=("$SCENARIO")
 fi

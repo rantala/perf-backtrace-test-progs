@@ -10,11 +10,63 @@ from compare import classify, complete, fmt, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_c_signal_reports_recovery_beyond_signal_handler(self):
+        stub = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+if "--hide-call-graph" in sys.argv:
+    print("123 1.234567890:    401000 spin (/tmp/c-musl-O2)")
+    print("123 1.234567891:    401004 spin (/tmp/c-musl-O2)")
+    sys.exit(0)
+libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
+print("123 1.234567890:")
+print("    401000 spin (/tmp/c-musl-O2)")
+print("    401100 sig_handler (/tmp/c-musl-O2)")
+print("    401200 __restore_rt (/lib/ld-musl-x86_64.so.1)")
+if libunwind:
+    print("    401300 raise (/lib/ld-musl-x86_64.so.1)")
+    print("    401400 scenario_signal (/tmp/c-musl-O2)")
+    print("    401500 main (/tmp/c-musl-O2)")
+    print("    401600 _start (/tmp/c-musl-O2)")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            perf.write_text(stub)
+            perf.chmod(0o755)
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("compare.py")),
+                    "--perf",
+                    str(perf),
+                    "--scenario",
+                    "c_signal",
+                    "c-musl-O2.c_signal.data",
+                ],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(
+            "libunwind: sig_handler 1/2, scenario_signal 1/2, main 1/2, stack root 1/2",
+            out.stdout,
+        )
+        self.assertIn(
+            "libdw: sig_handler 1/2, scenario_signal 0/2, main 0/2, stack root 0/2",
+            out.stdout,
+        )
+
     def test_ocaml_reports_ordered_frames_across_the_callback(self):
         stub = """#!/usr/bin/env python3
 import os
+import sys
 from pathlib import Path
 
+if "--hide-call-graph" in sys.argv:
+    print("123 1.234567890:    401000 Workload.ocaml_spin_271 (/tmp/ocaml)")
+    sys.exit(0)
 libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
 prefix = "Workload." if libunwind else "camlWorkload__"
 print("123 1.234567890:")
