@@ -145,7 +145,7 @@ $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
 	$(if $(SPLIT-$*),$(call split_debug,$@))
 
-$(CFI_MIXED): src/c/workload.c src/c/work.h
+$(CFI_MIXED): src/c/workload.c src/c/work.h | $(BIN)
 	gcc $(WORKLOAD_CFLAGS) -pthread -o $@ $< \
 		-L$(BIN) -l:$(notdir $(filter %.so,$^)) -Wl,-rpath,'$$ORIGIN'
 
@@ -268,7 +268,7 @@ $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml
-	$(OCAMLOPT) -g -ccopt -O2 -c -o build/ocaml/callback.o src/ocaml/callback.c
+	$(OCAMLOPT) -g -ccopt -O2 -ccopt "-o build/ocaml/callback.o" -c src/ocaml/callback.c
 	$(OCAMLOPT) -g -o $@ build/ocaml/workload.cmx build/ocaml/callback.o
 
 clean:
