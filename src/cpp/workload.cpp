@@ -6,6 +6,7 @@
  *   template:   main > scenario_template > Rec<12>::run > ... > Rec<0>::run > spin
  *   function:   main > scenario_function > std::function<> invoker > lambda > spin
  *   virtual:    main > scenario_virtual > Derived::work > spin
+ *   thunk:      main > scenario_thunk > non-virtual / virtual thunk > Multi::work / VDerived::vwork > spin
  *   sort:       main > scenario_sort > std::sort internals > comparator lambda > spin
  *   exception:  main > scenario_exception > thrower > __cxa_throw > _Unwind_RaiseException
  *               > ... personality/landing pad search; spin in a destructor during unwinding
@@ -63,6 +64,50 @@ NOINLINE void scenario_virtual()
 {
 	std::unique_ptr<Base> b(new Derived);
 	sink = b->work(iters);
+}
+
+struct Left {
+	unsigned long pad = 1;
+	virtual ~Left() = default;
+	virtual unsigned long left_work(unsigned long n) = 0;
+};
+struct Right {
+	unsigned long pad2 = 2;
+	virtual ~Right() = default;
+	virtual unsigned long right_work(unsigned long n) = 0;
+};
+struct Multi : Left, Right {
+	NOINLINE unsigned long left_work(unsigned long n) override { return spin(n) + pad; }
+	NOINLINE unsigned long right_work(unsigned long n) override { return spin(n) + pad2; }
+};
+
+struct VBase {
+	unsigned long vpad = 3;
+	virtual ~VBase() = default;
+	virtual unsigned long vwork(unsigned long n) = 0;
+};
+struct VDerived : virtual VBase {
+	unsigned long dpad = 4;
+	NOINLINE unsigned long vwork(unsigned long n) override { return spin(n) + vpad + dpad; }
+};
+
+static NOINLINE unsigned long call_right(Right *r, unsigned long n)
+{
+	return r->right_work(n) + 1;
+}
+
+static NOINLINE unsigned long call_vbase(VBase *v, unsigned long n)
+{
+	return v->vwork(n) + 1;
+}
+
+NOINLINE void scenario_thunk()
+{
+	std::unique_ptr<Multi> m(new Multi);
+	std::unique_ptr<VDerived> vd(new VDerived);
+
+	sink = call_right(m.get(), iters / 2);
+	sink = call_vbase(vd.get(), iters / 2);
 }
 
 NOINLINE void scenario_sort()
@@ -142,6 +187,7 @@ int main(int argc, char **argv)
 		scenario_template();
 		scenario_function();
 		scenario_virtual();
+		scenario_thunk();
 		scenario_sort();
 		scenario_exception();
 		scenario_thread();

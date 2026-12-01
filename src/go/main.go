@@ -8,6 +8,7 @@
 //	interface:  main.main > scenarioInterface > (*impl).work > spin
 //	sort:       main.main > scenarioSort > sort.Slice internals > comparator > spin
 //	goroutine:  runtime.goexit > main.scenarioGoroutine.func1 > recurse x8 > spin
+//	stackgrow:  runtime.goexit > main.scenarioStackGrow.func1 > stackGrow x32 (triggers runtime.morestack) > spin
 //	defer:      main.main > scenarioPanic > panicker > runtime panic machinery > deferred func > spin
 package main
 
@@ -86,6 +87,28 @@ func scenarioGoroutine(n uint64) {
 }
 
 //go:noinline
+func stackGrow(depth int, n uint64) uint64 {
+	var buf [512]byte
+	buf[0] = byte(depth)
+	buf[len(buf)-1] = 1
+	if depth == 0 {
+		return spin(n) + uint64(buf[0]) + uint64(buf[len(buf)-1])
+	}
+	return stackGrow(depth-1, n) + uint64(buf[0]) + uint64(buf[len(buf)-1])
+}
+
+//go:noinline
+func scenarioStackGrow(n uint64) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		sink = stackGrow(32, n)
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+//go:noinline
 func panicker(depth int, n uint64) {
 	defer func() { spin(n / 4) }()
 	if depth == 0 {
@@ -112,6 +135,7 @@ func main() {
 		scenarioInterface(n)
 		scenarioSort(n)
 		scenarioGoroutine(n)
+		scenarioStackGrow(n)
 		scenarioPanic(n)
 	}
 }

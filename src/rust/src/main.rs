@@ -10,8 +10,13 @@
 //!   iterator:   main > scenario_iter > Iterator::sum/map adapters > closure > spin
 //!   panic:      main > scenario_panic > catch_unwind > panicker; spin in Drop during unwind
 //!   thread:     std thread trampoline > closure > recurse x8 > spin
+//!   ffi:        main > scenario_ffi > ffi_trampoline (extern "C") > ffi_cb > spin
+//!   async:      main > scenario_async > Future::poll > async_work::{{closure}} > spin
+use std::future::Future;
 use std::hint::black_box;
 use std::panic;
+use std::pin::pin;
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 #[inline(never)]
 fn spin(n: u64) -> u64 {
@@ -125,6 +130,59 @@ fn scenario_thread(n: u64) -> u64 {
     std::thread::spawn(move || recurse(8, n)).join().unwrap()
 }
 
+#[inline(never)]
+extern "C" fn ffi_cb(n: u64) -> u64 {
+    spin(n) + 1
+}
+
+#[inline(never)]
+extern "C" fn ffi_trampoline(cb: extern "C" fn(u64) -> u64, n: u64) -> u64 {
+    cb(n) + 2
+}
+
+#[inline(never)]
+fn scenario_ffi(n: u64) -> u64 {
+    let cb: extern "C" fn(u64) -> u64 = black_box(ffi_cb);
+    ffi_trampoline(cb, n)
+}
+
+struct YieldOnce(bool);
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            Poll::Pending
+        }
+    }
+}
+
+async fn async_work(n: u64) -> u64 {
+    let a = spin(n / 2);
+    YieldOnce(false).await;
+    a.wrapping_add(spin(n / 2))
+}
+
+#[inline(never)]
+fn scenario_async(n: u64) -> u64 {
+    fn noop_clone(p: *const ()) -> RawWaker {
+        RawWaker::new(p, &VTABLE)
+    }
+    fn noop(_: *const ()) {}
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(noop_clone, noop, noop, noop);
+
+    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = pin!(async_work(n));
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
 fn main() {
     panic::set_hook(Box::new(|_| {})); // keep panics quiet
     let rounds: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(40);
@@ -139,6 +197,8 @@ fn main() {
         acc = acc.wrapping_add(scenario_iter(n));
         acc = acc.wrapping_add(scenario_panic(n));
         acc = acc.wrapping_add(scenario_thread(n));
+        acc = acc.wrapping_add(scenario_ffi(n));
+        acc = acc.wrapping_add(scenario_async(n));
     }
     black_box(acc);
 }
