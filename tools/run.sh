@@ -26,7 +26,6 @@ EVENT=${EVENT:-cycles:u}
 DATA=${DATA:-data}
 SCENARIO=${SCENARIO:-}
 compare_args=()
-workload_args=("$ROUNDS")
 
 if [ -n "$SCENARIO" ]; then
 	if [ "$#" -eq 0 ]; then
@@ -40,12 +39,12 @@ if [ -n "$SCENARIO" ]; then
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | \
-			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow) ;;
+			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
+			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw) ;;
 			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
 		esac
 	done
 	compare_args+=(--scenario "$SCENARIO")
-	workload_args+=("$SCENARIO")
 fi
 
 if [ $# -eq 0 ]; then
@@ -57,10 +56,19 @@ fi
 mkdir -p "$DATA"
 for p in "$@"; do
 	[ -n "${NORECORD:-}" ] && break
+	workload=("bin/$p" "$ROUNDS")
+	case $p in
+		pthread-cancel)
+			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
+			;;
+		*)
+			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
+			;;
+	esac
 	err=$(mktemp)
 	name=$p${SCENARIO:+.$SCENARIO}
 	if ! "$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
-		-o "$DATA/$name.data" -- "bin/$p" "${workload_args[@]}" 2>"$err"; then
+		-o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
 		cat "$err" >&2
 		rm -f "$err"
 		exit 1

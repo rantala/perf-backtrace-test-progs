@@ -205,6 +205,23 @@ frames, then immediately enters the hot loop. This places a
 report counts recovery of the recursive frame, the split-stack frame,
 and recognized stack roots. The gccgo build links libgo statically.
 
+### pthread cancellation and C++ exceptions
+
+`make bin/pthread-cancel` builds a C++ workload that runs the same RAII
+destructor from two kinds of unwinding. In the cancel case, a thread
+blocked in `read()` is cancelled and glibc's forced unwind runs the
+destructor. In the throw case, a C++ exception runs it.
+
+```sh
+make bin/pthread-cancel
+PERF=/path/to/perf SCENARIO=pthread_cancel tools/run.sh pthread-cancel
+PERF=/path/to/perf SCENARIO=pthread_throw tools/run.sh pthread-cancel
+```
+
+For samples in `cancel_spin`, the report counts recovery of
+`CancelGuard::~CancelGuard` and of the thread function past the
+unwinder's landing pad.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given

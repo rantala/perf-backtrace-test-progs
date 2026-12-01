@@ -24,6 +24,10 @@ HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
 OCAML_FRAME_RE = re.compile(r"^(?:caml)?Workload(?:\.|__)([a-z_]+)(?:_\d+)?$")
 GO_FRAME_RE = re.compile(r"^(main\.(?:spin|stackGrow))(?:\.(?:constprop|isra)\.\d+)?$")
+CANCEL_FRAME_RE = re.compile(
+    r"^(cancel_spin|CancelGuard::~CancelGuard|cancel_worker|throw_with_guard|"
+    r"throw_worker)\([^)]*\)(?: \[clone [^]]+\])?$"
+)
 KERNEL_START = 0xFFFF800000000000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
@@ -49,6 +53,8 @@ LANDMARK_SCENARIOS = {
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
     "c_pthread": ("spin", "thread_fn"),
     "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
+    "pthread_cancel": ("cancel_spin", "CancelGuard::~CancelGuard", "cancel_worker"),
+    "pthread_throw": ("cancel_spin", "CancelGuard::~CancelGuard", "throw_with_guard", "throw_worker"),
 }
 
 
@@ -154,8 +160,13 @@ def check_scenario(name, style, samples, keys, expected):
 
 
 def landmark_function(frame):
-    match = OCAML_FRAME_RE.match(frame[0]) or GO_FRAME_RE.match(frame[0])
-    return match[1] if match else frame[0]
+    symbol, dso, _ = frame
+    match = (
+        OCAML_FRAME_RE.match(symbol)
+        or GO_FRAME_RE.match(symbol)
+        or CANCEL_FRAME_RE.match(symbol)
+    )
+    return match[1] if match else symbol
 
 
 def report_landmarks(name, reports, sampled, expected):

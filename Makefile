@@ -272,6 +272,9 @@ $(BIN)/go-gccgo: src/go/main.go | $(BIN)
 $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
 	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .
 
+$(BIN)/pthread-cancel: src/cancel/workload.cpp | $(BIN)
+	g++ -std=c++20 -O2 -g -pthread -o $@ $<
+
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml
