@@ -15,6 +15,8 @@
 # SCENARIO records and checks one named case in each listed program.
 # LOADER=1 starts each program through its PT_INTERP dynamic loader.
 # TAG adds a suffix to the recording names, e.g. for another EVENT.
+# BRANCHES=1 also records BRANCH_FILTER branch stacks and checks the DWARF
+# callers against the recorded calls.
 
 set -euo pipefail
 
@@ -29,7 +31,10 @@ DATA=${DATA:-data}
 SCENARIO=${SCENARIO:-}
 LOADER=${LOADER:-}
 TAG=${TAG:-}
+BRANCHES=${BRANCHES:-}
+BRANCH_FILTER=${BRANCH_FILTER:-any_call,any_ret,u,save_type}
 compare_args=()
+record_args=()
 
 if [ -n "$SCENARIO" ]; then
 	if [ "$#" -eq 0 ]; then
@@ -81,7 +86,10 @@ if [ -n "$LOADER" ]; then
 		exit 2
 	fi
 fi
-suffix=${SCENARIO:+.$SCENARIO}${LOADER:+.ldso}${TAG:+.$TAG}
+suffix=${SCENARIO:+.$SCENARIO}${LOADER:+.ldso}${BRANCHES:+.branches}${TAG:+.$TAG}
+if [ -n "$BRANCHES" ]; then
+	record_args+=(-j "$BRANCH_FILTER")
+fi
 
 mkdir -p "$DATA"
 for p in "$@"; do
@@ -113,7 +121,7 @@ for p in "$@"; do
 	err=$(mktemp)
 	name=$p$suffix
 	if ! "$RECORD_PERF" record -q -e "$EVENT" -F "$FREQ" --call-graph "dwarf,$STACK" \
-		-o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
+		"${record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
 		cat "$err" >&2
 		rm -f "$err"
 		exit 1
@@ -125,4 +133,10 @@ data=()
 for p in "$@"; do
 	data+=("$DATA/$p$suffix.data")
 done
-./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${data[@]}"
+status=0
+./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${data[@]}" || status=$?
+if [ -n "$BRANCHES" ]; then
+	echo
+	./tools/check_branches.py --perf "$PERF" "${data[@]}" || status=$?
+fi
+exit "$status"

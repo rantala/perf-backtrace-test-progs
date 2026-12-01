@@ -255,6 +255,37 @@ PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
 PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
 ```
 
+### Checking callers against branch records
+
+The two unwinders can agree on a wrong chain. With `BRANCHES=1`, `run.sh`
+also records each sample's user space branch stack of calls and returns
+(`BRANCH_FILTER`, default `any_call,any_ret,u,save_type`). It then runs
+`tools/check_branches.py`, which builds a reference for the innermost
+callers from the hardware records:
+
+```sh
+PERF=/path/to/perf BRANCHES=1 tools/run.sh c-gcc-O2 rust-release go
+```
+
+Walking the branch stack from the newest entry, each return cancels the
+next older call. The calls that remain had not returned when the sample
+was taken. Each of them must enter the function that contains the next
+newer call site. The reference ends at the first call that breaks this,
+for example at a signal handler, which the kernel enters without a call.
+A DWARF caller agrees with the reference if it lies inside the
+corresponding call instruction. The report counts chains that agree,
+disagree, or stop before the end of the reference. Neither the reference
+nor its length depends on either unwinder.
+
+The newest record can be missing. On AMD Zen 5, an occasional
+sample lacks its newest call or return. The checker discards a reference
+whose newest call was made by the sampled function itself. A newest call
+that enters a different function is either a tail call or a missing record.
+For such samples, a chain that agrees from caller 2 is counted separately.
+Mismatches at caller 1 that both unwinders share usually come from these
+records. On Intel, `BRANCH_FILTER=stack,u` records the LBR call stack
+instead.
+
 ### Precise sampling
 
 `make bin/skid` builds a loop that calls a leaf function with a 4 KiB
