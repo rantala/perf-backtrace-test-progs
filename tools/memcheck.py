@@ -154,14 +154,17 @@ def main():
     )
     ap.add_argument("--perf", default="perf")
     ap.add_argument("--valgrind", action="store_true", help="run perf under valgrind")
-    ap.add_argument("--logdir", help="keep the logs here (default: temporary)")
+    ap.add_argument(
+        "--logdir", help="keep each run's logs in a fresh subdirectory here"
+    )
     ap.add_argument("-j", type=int, default=os.cpu_count(), help="parallel runs")
     ap.add_argument("--examples", type=int, default=3, help="runs listed per report")
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
 
-    logdir = args.logdir or tempfile.mkdtemp(prefix="perf-memcheck.")
-    os.makedirs(logdir, exist_ok=True)
+    if args.logdir:
+        os.makedirs(args.logdir, exist_ok=True)
+    logdir = tempfile.mkdtemp(prefix="perf-memcheck.", dir=args.logdir)
     jobs = [(d, s) for d in args.data for s in STYLES]
     failed = []
     with concurrent.futures.ThreadPoolExecutor(args.j) as ex:

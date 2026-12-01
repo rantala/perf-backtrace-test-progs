@@ -1,11 +1,36 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from memcheck import parse_sanitizer
 
 
 class MemcheckTest(unittest.TestCase):
+    def test_explicit_logdir_ignores_reports_from_earlier_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "old.libdw.san.123"
+            stale.write_text("old.c:12:5: runtime error: signed integer overflow\n")
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("memcheck.py")),
+                    "--perf",
+                    "/bin/true",
+                    "--logdir",
+                    tmp,
+                    "new.data",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("0 distinct reports", out.stdout)
+            self.assertTrue(stale.is_file())
+
     def test_parse_sanitizer_with_frames(self):
         text = (
             "==12==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"

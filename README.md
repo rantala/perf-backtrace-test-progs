@@ -121,7 +121,8 @@ tools/compare.py --perf /path/to/perf --scenario signal_entry data/cfi-edge.sign
 `tools/memcheck.py` runs `perf script` with each unwinder over the given
 `perf.data` files, either with a perf built with ASan and UBSan, or under
 valgrind memcheck (`--valgrind`), and lists the distinct reports (kind and top
-frames) with the runs they appeared in:
+frames) with the runs they appeared in. With `--logdir`, each invocation
+saves its logs in a fresh subdirectory.
 
 ```
 # perf and libunwind with -fsanitize=address,undefined; ASan enables
