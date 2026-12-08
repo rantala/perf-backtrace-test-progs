@@ -15,7 +15,6 @@
 use std::future::Future;
 use std::hint::black_box;
 use std::panic;
-use std::pin::pin;
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 #[inline(never)]
@@ -175,7 +174,7 @@ fn scenario_async(n: u64) -> u64 {
 
     let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
     let mut cx = Context::from_waker(&waker);
-    let mut fut = pin!(async_work(n));
+    let mut fut = Box::pin(async_work(n));
     loop {
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             return v;

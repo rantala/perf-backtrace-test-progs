@@ -253,9 +253,15 @@ $(BIN)/libplugin-%.so: src/c/plugin.c src/c/work.h | $(BIN)
 $(BIN)/corner-%: src/c/corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
+cpp_compiler = $(if $(filter clang-%,$(1)),clang++,g++)
+# Check the coroutine scenario with the compiler used for this variant.
+cpp_standard = $(shell if $(1) -std=c++20 -DHAVE_CPP_COROUTINES -pthread \
+		-fsyntax-only src/cpp/workload.cpp >/dev/null 2>&1; then \
+		echo '-std=c++20 -DHAVE_CPP_COROUTINES'; else echo '-std=c++11'; fi)
+
 $(BIN)/cpp-%: src/cpp/workload.cpp | $(BIN)
-	$(if $(filter clang-%,$*),clang++,g++) -std=c++20 -$(lastword $(subst -, ,$*)) -g \
-		-pthread -o $@ $<
+	$(call cpp_compiler,$*) $(call cpp_standard,$(call cpp_compiler,$*)) \
+		-$(lastword $(subst -, ,$*)) -g -pthread -o $@ $<
 
 RUST_SRC := src/rust/src/main.rs src/rust/Cargo.toml
 CARGO := cargo build --quiet --manifest-path src/rust/Cargo.toml
@@ -272,23 +278,26 @@ $(BIN)/rust-release-fp: $(RUST_SRC) | $(BIN)
 	+RUSTFLAGS="-C force-frame-pointers=yes" $(CARGO) --release --target-dir build/rust-fp
 	cp build/rust-fp/release/workload $@
 
+# Go 1.18 introduced -buildvcs. Check the selected Go command for the flag.
+go_buildvcs = $(shell $(GO) help build 2>/dev/null | sed -n 's/^[[:space:]]*-buildvcs$$/-buildvcs=false/p')
+
 $(BIN)/go: src/go/main.go src/go/go.mod | $(BIN)
-	cd src/go && $(GO) build -buildvcs=false -o ../../$@ .
+	cd src/go && $(GO) build $(go_buildvcs) -o ../../$@ .
 
 $(BIN)/go-noopt: src/go/main.go src/go/go.mod | $(BIN)
-	cd src/go && $(GO) build -buildvcs=false -gcflags=all='-N -l' -o ../../$@ .
+	cd src/go && $(GO) build $(go_buildvcs) -gcflags=all='-N -l' -o ../../$@ .
 
 $(BIN)/go-gccgo: src/go/main.go | $(BIN)
 	$(GCCGO) -O2 -g -fsplit-stack -static-libgo -fuse-ld=$(GCCGO_LINKER) -o $@ $<
 
 $(BIN)/go-preempt: src/gopreempt/main.go src/gopreempt/go.mod | $(BIN)
-	cd src/gopreempt && $(GO) build -buildvcs=false -o ../../$@ .
+	cd src/gopreempt && $(GO) build $(go_buildvcs) -o ../../$@ .
 
 $(BIN)/gocgo: src/gocgo/main.go src/gocgo/go.mod | $(BIN)
-	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build -buildvcs=false -o ../../$@ .
+	cd src/gocgo && CGO_ENABLED=1 CGO_CFLAGS='-O2 -g' $(GO) build $(go_buildvcs) -o ../../$@ .
 
 $(BIN)/pthread-cancel: src/cancel/workload.cpp | $(BIN)
-	g++ -std=c++20 -O2 -g -pthread -o $@ $<
+	g++ -std=c++11 -O2 -g -pthread -o $@ $<
 
 $(BIN)/libaudit-target.so: src/audit/target.c | $(BIN)
 	gcc -O2 -g -fPIC -shared -o $@ $<

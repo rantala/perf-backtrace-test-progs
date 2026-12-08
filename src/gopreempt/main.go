@@ -52,6 +52,7 @@ func main() {
 	for r := 0; r < rounds; r++ {
 		var wg sync.WaitGroup
 		for slot := range sink {
+			slot := slot
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

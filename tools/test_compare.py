@@ -6,10 +6,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compare import classify, complete, fmt, parse
+from compare import classify, complete, fmt, landmark_function, parse
 
 
 class CompareTest(unittest.TestCase):
+    def test_go_preemption_landmarks_accept_both_assembly_symbol_spellings(self):
+        for symbol in ("runtime.asyncPreempt", "runtime.sigtramp"):
+            for suffix in ("", ".abi0"):
+                with self.subTest(symbol=symbol + suffix):
+                    self.assertEqual(
+                        landmark_function((symbol + suffix, "go-preempt", 0)), symbol
+                    )
+
     def test_python_uses_the_native_leaf_to_count_jit_trampoline_recovery(self):
         stub = """#!/usr/bin/env python3
 import sys

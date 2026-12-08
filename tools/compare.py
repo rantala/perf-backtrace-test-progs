@@ -24,6 +24,7 @@ HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
 OCAML_FRAME_RE = re.compile(r"^(?:caml)?Workload(?:\.|__)([a-z_]+)(?:_\d+)?$")
 GO_FRAME_RE = re.compile(r"^(main\.(?:spin|stackGrow))(?:\.(?:constprop|isra)\.\d+)?$")
+GO_PREEMPT_FRAME_RE = re.compile(r"^(runtime\.(?:asyncPreempt|sigtramp))\.abi0$")
 CANCEL_FRAME_RE = re.compile(
     r"^(cancel_spin|CancelGuard::~CancelGuard|cancel_worker|throw_with_guard|"
     r"throw_worker)\([^)]*\)(?: \[clone [^]]+\])?$"
@@ -57,7 +58,7 @@ LANDMARK_SCENARIOS = {
     "go_preempt": (
         (
             "runtime.asyncPreempt2",
-            "runtime.asyncPreempt.abi0",
+            "runtime.asyncPreempt",
             "main.preemptSpin",
             "main.preemptWorker",
             "main.main.func1",
@@ -66,7 +67,7 @@ LANDMARK_SCENARIOS = {
             "runtime.doSigPreempt",
             "runtime.sighandler",
             "runtime.sigtrampgo",
-            "runtime.sigtramp.abi0",
+            "runtime.sigtramp",
             "main.preemptSpin",
         ),
     ),
@@ -198,6 +199,7 @@ def landmark_function(frame):
     match = (
         OCAML_FRAME_RE.match(symbol)
         or GO_FRAME_RE.match(symbol)
+        or GO_PREEMPT_FRAME_RE.match(symbol)
         or CANCEL_FRAME_RE.match(symbol)
     )
     if not match and dso.startswith("jitted-"):

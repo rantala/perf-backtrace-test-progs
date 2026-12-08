@@ -14,7 +14,9 @@
  *   coroutine:  main > scenario_coroutine > coroutine_handle::resume > coro_body (gcc: [clone .actor]) > spin
  */
 #include <algorithm>
+#ifdef HAVE_CPP_COROUTINES
 #include <coroutine>
+#endif
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -152,6 +154,7 @@ NOINLINE void scenario_thread()
 	t.join();
 }
 
+#ifdef HAVE_CPP_COROUTINES
 struct Task {
 	struct promise_type {
 		Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -178,6 +181,7 @@ NOINLINE void scenario_coroutine()
 	t.h.resume();		/* runs until co_await */
 	t.h.resume();		/* runs to final_suspend */
 }
+#endif
 
 int main(int argc, char **argv)
 {
@@ -191,7 +195,9 @@ int main(int argc, char **argv)
 		scenario_sort();
 		scenario_exception();
 		scenario_thread();
+#ifdef HAVE_CPP_COROUTINES
 		scenario_coroutine();
+#endif
 	}
 	return 0;
 }

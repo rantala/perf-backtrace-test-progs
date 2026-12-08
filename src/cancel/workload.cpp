@@ -4,13 +4,14 @@
  * Compare glibc's forced unwind of a thread blocked in read() with a C++
  * exception. In both cases the landing pad calls the same RAII destructor.
  */
-#include <atomic>
 #include <cerrno>
 #include <climits>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <pthread.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -39,8 +40,12 @@ CancelGuard::~CancelGuard()
 }
 
 struct CancelWork {
+	explicit CancelWork(int fd) : read_fd(fd) {}
+
 	int read_fd;
-	std::atomic<pid_t> tid{0};
+	std::mutex mutex;
+	std::condition_variable tid_ready;
+	pid_t tid = 0;
 };
 
 NOINLINE void cancel_block_in_read(int fd)
@@ -57,8 +62,11 @@ NOINLINE void *cancel_worker(void *arg)
 	CancelGuard guard;
 
 	/* New pthreads have cancellation enabled and deferred. */
-	work->tid.store(gettid());
-	work->tid.notify_one();
+	{
+		std::lock_guard<std::mutex> lock(work->mutex);
+		work->tid = gettid();
+	}
+	work->tid_ready.notify_one();
 	cancel_block_in_read(work->read_fd);
 	return nullptr;
 }
@@ -145,8 +153,13 @@ static bool run_cancel()
 		return false;
 	}
 
-	work.tid.wait(0);
-	bool canceled = wait_for_read(work.tid.load(), fds[0]) &&
+	pid_t tid;
+	{
+		std::unique_lock<std::mutex> lock(work.mutex);
+		work.tid_ready.wait(lock, [&work] { return work.tid != 0; });
+		tid = work.tid;
+	}
+	bool canceled = wait_for_read(tid, fds[0]) &&
 			pthread_ok(pthread_cancel(thread), "pthread_cancel");
 	if (!canceled)
 		close(fds[1]);	/* Unblock the worker so it can be joined. */

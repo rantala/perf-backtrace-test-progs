@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include "work.h"
@@ -188,14 +189,18 @@ NOINLINE void scenario_dlmopen(void)
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+	/* With an explicit loader, /proc/self/exe refers to the loader. */
+	const char *execfn = (const char *)getauxval(AT_EXECFN);
 	char self[PATH_MAX];
-	ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
 
-	if (n < 0) {
-		perror("readlink");
+	if (!execfn) {
+		fprintf(stderr, "AT_EXECFN is missing\n");
 		return 1;
 	}
-	self[n] = '\0';
+	if (!realpath(execfn, self)) {
+		perror(execfn);
+		return 1;
+	}
 	snprintf(exe_dir, sizeof(exe_dir), "%s", dirname(self));
 
 	jit_fp_fn = make_jit_stub(jit_fp_code, sizeof(jit_fp_code));

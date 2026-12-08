@@ -3,6 +3,10 @@
 Small programs in several languages with known call chains, used to compare
 perf's two DWARF unwinders, libunwind and libdw, on the same `perf.data`.
 
+Building requires GNU make 4.3 or newer for grouped targets (`&:`).
+The Rust fixtures require Rust 1.66 or newer. The fixtures built with the
+`go` command require Go 1.14 or newer.
+
 ## Programs
 
 Every workload cycles through scenarios that end in a hot `spin()` loop, so
@@ -35,7 +39,7 @@ Build variants (`make`), 61 programs:
 | `c-gcc-O2-debugframe-mold` | `.debug_frame` only, linked with mold |
 | `c-gcc-O2-static-mold` | static, with mold's default `.eh_frame_hdr` |
 | `corner-gcc-*`, `corner-clang-*` | the same optimization levels as `c-*`, plus `-fp`, `-debugframe`, `-fp-nocfi`, `-mold` |
-| `cpp-{gcc,clang}-{O0,O1,O2,O3,Os}` | |
+| `cpp-{gcc,clang}-{O0,O1,O2,O3,Os}` | C++20 with coroutines when supported by the compiler and standard library, C++11 otherwise |
 | `rust-debug`, `rust-opt1`, `rust-release`, `rust-opts`, `rust-lto` | opt-level 0, 1, 3, s, and 3 with fat LTO; linked with lld (rustc default) |
 | `rust-release-fp` | `-C force-frame-pointers=yes` |
 | `go`, `go-noopt` | Go has no `.eh_frame`, only (zlib compressed) `.debug_frame`; `-gcflags=all='-N -l'` |
