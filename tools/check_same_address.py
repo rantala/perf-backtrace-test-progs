@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+"""Check process-specific symbol and caller resolution at a shared address."""
+
+import argparse
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+from compare import STYLES, perf_script
+
+
+def check(perf, directory):
+    pids = {}
+    ranges = set()
+    for variant in ("a", "b"):
+        pid, start, end = (directory / f"{variant}.range").read_text().split()
+        pids[pid] = variant
+        ranges.add((int(start, 16), int(end, 16)))
+    if len(pids) != 2 or len(ranges) != 1:
+        raise ValueError("expected distinct worker PIDs and identical code ranges")
+    start, end = ranges.pop()
+    data = directory / "perf.data"
+    sampled, _ = perf_script(perf, data, keep_ip=True)
+    hits = {}
+    intervals = []
+    for pid, variant in pids.items():
+        hits[pid] = [
+            key for key, chain in sampled.items()
+            if key[0] == pid and chain and start <= chain[0][2] < end
+        ]
+        if not hits[pid]:
+            raise ValueError(f"no samples in spin_{variant} for PID {pid}")
+        times = [Decimal(key[1]) for key in hits[pid]]
+        intervals.append((min(times), max(times)))
+    if max(first for first, _ in intervals) >= min(last for _, last in intervals):
+        raise ValueError("worker samples do not overlap in time; increase ROUNDS")
+
+    ok = True
+    for style in (None, *STYLES):
+        samples = sampled if style is None else perf_script(perf, data, style)[0]
+        for pid, variant in pids.items():
+            exe = f"same-address-{variant}"
+            expected = [(f"spin_{variant}", exe)]
+            if style:
+                expected.append((f"caller_{variant}", exe))
+            matched = 0
+            for key in hits[pid]:
+                frames = samples.get(key, ())[:len(expected)]
+                if [frame[:2] for frame in frames] == expected:
+                    matched += 1
+            total = len(hits[pid])
+            print(f"{style or 'sample IP'} PID {pid}: {matched}/{total} matched {exe}")
+            ok &= matched == total
+    return ok
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--perf", default="perf")
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    try:
+        sys.exit(0 if check(args.perf, args.directory) else 1)
+    except (OSError, ValueError, RuntimeError) as err:
+        sys.exit(str(err))

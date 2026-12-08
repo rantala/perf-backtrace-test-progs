@@ -311,6 +311,11 @@ $(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit
 $(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)
 	gcc -O2 -g -fasynchronous-unwind-tables -o $@ $^
 
+same-address: $(BIN)/same-address-a $(BIN)/same-address-b
+
+$(BIN)/same-address-a $(BIN)/same-address-b: $(BIN)/same-address-%: src/c/same_address.c | $(BIN)
+	gcc -O2 -g -fno-pie -no-pie -DSPIN=spin_$* -DCALLER=caller_$* -o $@ $<
+
 $(BIN)/libnofile.so: src/nofile/lib.c | $(BIN)
 	gcc -O2 -g -fPIC -shared -o $@ $<
 
@@ -349,6 +354,6 @@ $(BIN)/pac-aarch64-dso: $(BIN)/libpac-signed.so
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases check-cases clean
+.PHONY: all toolchain-cases m32-cases same-address check-cases clean
 .SECONDARY:
 .DELETE_ON_ERROR:

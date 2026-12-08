@@ -468,6 +468,24 @@ the same generated ELF file. Otherwise the check exits nonzero. It also
 reports how often each unwinder recovers `jitmove_caller` before and after
 the move.
 
+### Same virtual address in two processes
+
+`make same-address` builds two non-PIE x86-64 executables with distinct leaf
+and caller names. Both leaves occupy the same virtual address range. Record
+both processes together and check each sample against the PID and range
+reported by the corresponding executable.
+
+```sh
+make same-address
+PERF=/path/to/perf tools/run-same-address.sh
+```
+
+The check requires overlapping sampling intervals. Every sampled IP in the
+shared range must resolve to the correct leaf and executable for its PID.
+Both unwinders must also recover the matching caller. Increase `ROUNDS` for
+longer runs. The recording directory contains the PID and range files for
+rechecking with `tools/check_same_address.py`.
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given
