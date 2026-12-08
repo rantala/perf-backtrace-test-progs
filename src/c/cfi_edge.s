@@ -231,4 +231,62 @@ cfi_prologue_loop:
 .cfi_endproc
 .size cfi_prologue_loop, .-cfi_prologue_loop
 
+# The return PC of fde_boundary_leaf is the first byte of a different FDE.
+.globl cfi_fde_boundary
+.type cfi_fde_boundary, @function
+cfi_fde_boundary:
+.cfi_startproc
+	subq $8, %rsp
+	.cfi_adjust_cfa_offset 8
+	call fde_boundary_leaf
+.cfi_endproc
+.size cfi_fde_boundary, .-cfi_fde_boundary
+
+.type cfi_fde_decoy, @function
+cfi_fde_decoy:
+.cfi_startproc
+	.cfi_undefined %rip
+	ud2
+.cfi_endproc
+.size cfi_fde_decoy, .-cfi_fde_decoy
+
+# While sampled in the loop, the return address occupies bytes 4088..4095
+# of the stack dump. Neither the leaf nor its caller uses a frame pointer.
+.globl cfi_stack_dump
+.type cfi_stack_dump, @function
+cfi_stack_dump:
+.cfi_startproc
+	subq $8, %rsp
+	.cfi_adjust_cfa_offset 8
+	call stack_dump_setup
+	addq $8, %rsp
+	.cfi_adjust_cfa_offset -8
+	ret
+.cfi_endproc
+.size cfi_stack_dump, .-cfi_stack_dump
+
+.type stack_dump_setup, @function
+stack_dump_setup:
+.cfi_startproc
+	subq $4088, %rsp
+	.cfi_adjust_cfa_offset 4088
+	movq $0, (%rsp)
+.size stack_dump_setup, .-stack_dump_setup
+
+.type stack_dump_leaf, @function
+stack_dump_leaf:
+.Ldump_loop:
+	subq $1, %rdi
+	jnz .Ldump_loop
+.size stack_dump_leaf, .-stack_dump_leaf
+
+.type stack_dump_finish, @function
+stack_dump_finish:
+	xorl %eax, %eax
+	addq $4088, %rsp
+	.cfi_adjust_cfa_offset -4088
+	ret
+.cfi_endproc
+.size stack_dump_finish, .-stack_dump_finish
+
 .section .note.GNU-stack,"",@progbits

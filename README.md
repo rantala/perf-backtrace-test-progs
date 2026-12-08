@@ -76,9 +76,11 @@ individual case.
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
-and uses `objdump` and `readelf` to check that recursion, stack-frame sizes,
-and selected hand-written CFI rules survive in the resulting binaries.
-It needs no perf sampling permissions.
+and uses `objdump` and `readelf` to check recursion, stack-frame sizes, and
+selected hand-written CFI rules. It also launches `dynamic-corner` through a
+symlink in a temporary directory, both directly and through its ELF
+interpreter, so both plugin lookups must resolve next to the executable.
+These checks need no perf sampling permissions.
 
 ## Running
 
@@ -158,6 +160,42 @@ or a backend with zero qualifying samples makes the check exit nonzero.
 make bin/cfi-edge
 SCENARIO=signal_entry PERF=/path/to/perf tools/run.sh cfi-edge
 tools/compare.py --perf /path/to/perf --scenario signal_entry data/cfi-edge.signal_entry.data
+```
+
+#### Return PC at an FDE boundary
+
+The call to `fde_boundary_leaf` ends exactly where the next frame
+description entry (FDE) begins. That entry marks the return address as
+undefined. Both unwinders must recover `cfi_fde_boundary` and `main`
+using the frame rules at the call site.
+
+```sh
+make bin/cfi-edge
+SCENARIO=fde_boundary tools/run.sh cfi-edge
+```
+
+#### Return address at the stack-dump limit
+
+The hot loop keeps its return address at bytes 4088 through 4095 of the
+recorded stack. The first run requires both unwinders to stop at the leaf.
+The next two require both to recover `cfi_stack_dump`, including when the
+saved address occupies the last eight bytes of the dump.
+
+```sh
+STACK=4088 SCENARIO=stack_dump_short tools/run.sh cfi-edge
+STACK=4096 TAG=4096 SCENARIO=stack_dump tools/run.sh cfi-edge
+STACK=4104 TAG=4104 SCENARIO=stack_dump tools/run.sh cfi-edge
+```
+
+### Coroutine resumed on a worker thread
+
+The main thread runs a C++20 coroutine up to its suspension point and
+hands it to a worker. Samples in the post-resume `spin` call must reach
+`coro_resume` and the worker's `coro_thread` entry in both unwinders.
+
+```sh
+make bin/cpp-gcc-O2 bin/cpp-clang-O2
+SCENARIO=coroutine_migrate tools/run.sh cpp-gcc-O2 cpp-clang-O2
 ```
 
 ### V8 JIT unwind metadata
@@ -329,6 +367,17 @@ runner loads the module with `LD_AUDIT` and sets `LD_BIND_NOW` for
 make bin/audit-plt
 PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
 PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
+```
+
+### Plugin constructor and destructor
+
+The plugin has separate hot loops in its constructor and destructor.
+Both unwinders must trace constructor samples through the loader to
+`plugin_load` and destructor samples to `plugin_unload`.
+
+```sh
+make bin/plugin-lifecycle
+SCENARIO=plugin_lifecycle tools/run.sh plugin-lifecycle
 ```
 
 ### Checking callers against branch records

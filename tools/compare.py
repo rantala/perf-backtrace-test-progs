@@ -48,6 +48,9 @@ SCENARIOS = {
         "main",
     ),
     "reg_ra": ("spin", "cfi_reg_ra", "main"),
+    "fde_boundary": ("fde_boundary_leaf", "cfi_fde_boundary", "main"),
+    "stack_dump": ("stack_dump_leaf", "cfi_stack_dump"),
+    "stack_dump_short": ("stack_dump_leaf",),
 }
 LANDMARK_SCENARIOS = {
     "ocaml_effect": ("ocaml_spin", "effect_body", "resume_effect", "scenario_effect"),
@@ -75,6 +78,8 @@ LANDMARK_SCENARIOS = {
     "pthread_throw": ("cancel_spin", "CancelGuard::~CancelGuard", "throw_with_guard", "throw_worker"),
     "audit_lazy": ("audit_plt_spin", "la_x86_64_gnu_pltenter", "audit_call", "main"),
     "audit_eager": ("audit_target", "audit_call", "main"),
+    "plugin_lifecycle": (("plugin_ctor", "plugin_load"), ("plugin_dtor", "plugin_unload")),
+    "coroutine_migrate": ("spin(unsigned long)", "coro_resume", "coro_thread"),
     "fault_ill": ("fault_spin", "fault_handler", "fault_ill_target", "fault_caller", "main"),
     "fault_segv": ("fault_spin", "fault_handler", "fault_segv_target", "fault_caller", "main"),
     "fault_trap": ("fault_spin", "fault_handler", "fault_trap_target", "fault_caller", "main"),
@@ -174,7 +179,7 @@ def classify(lu, dw):
     return ("libunwind shorter" if len(lu) < len(dw) else "libdw shorter"), n
 
 
-def check_scenario(name, style, samples, keys, expected):
+def check_scenario(name, style, samples, keys, expected, *, exact=False):
     if not keys:
         print(f"{name} {style}: no samples in {expected[0]}")
         return False
@@ -183,7 +188,8 @@ def check_scenario(name, style, samples, keys, expected):
     example = None
     for key in keys:
         chain = samples.get(key, [])
-        if tuple(frame[0] for frame in chain[: len(expected)]) == expected:
+        prefix = tuple(frame[0] for frame in (chain if exact else chain[: len(expected)]))
+        if prefix == expected:
             matched += 1
         elif example is None:
             example = chain
@@ -212,7 +218,7 @@ def landmark_chains(scenario):
     return chains if isinstance(chains[0], tuple) else (chains,)
 
 
-def report_landmarks(name, reports, sampled, expected):
+def report_landmarks(name, reports, sampled, expected, *, required=False):
     leaf, *landmarks = expected
     keys = {
         key
@@ -224,6 +230,7 @@ def report_landmarks(name, reports, sampled, expected):
         return False
 
     print(f"{name}: {len(keys)} sample(s) in {leaf}")
+    ok = True
     for style, (samples, _) in reports.items():
         reached = [0] * len(landmarks)
         roots = 0
@@ -241,7 +248,9 @@ def report_landmarks(name, reports, sampled, expected):
             f"{landmark} {count}/{len(keys)}" for landmark, count in zip(landmarks, reached)
         )
         print(f"  {style}: {counts}, stack root {roots}/{len(keys)}")
-    return True
+        if required and reached[-1] != len(keys):
+            ok = False
+    return ok
 
 
 def v8_function(frame):
@@ -323,17 +332,30 @@ def main():
             jit_reports.append(reports)
         if args.scenario in SCENARIOS:
             expected = SCENARIOS[args.scenario]
-            # Either backend can identify a sample whose other chain is empty.
+            if args.scenario in ("fde_boundary", "stack_dump", "stack_dump_short"):
+                try:
+                    sampled, _ = perf_script(args.perf, data)
+                except RuntimeError as err:
+                    print(f"{name}: {err}", file=sys.stderr)
+                    checks_ok = False
+                    sampled = {}
+                sample_sets = (sampled,)
+            else:
+                # Either backend can identify a sample whose other chain is empty.
+                sample_sets = (samples for samples, _ in reports.values())
             scenario_keys = sorted(
                 {
                     key
-                    for samples, _ in reports.values()
+                    for samples in sample_sets
                     for key, chain in samples.items()
                     if chain and chain[0][0] == expected[0]
                 }
             )
             for style, (samples, _) in reports.items():
-                if not check_scenario(name, style, samples, scenario_keys, expected):
+                if not check_scenario(
+                    name, style, samples, scenario_keys, expected,
+                    exact=args.scenario == "stack_dump_short",
+                ):
                     checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
             try:
@@ -343,7 +365,10 @@ def main():
                 checks_ok = False
             else:
                 for expected in landmark_chains(args.scenario):
-                    if not report_landmarks(name, reports, sampled, expected):
+                    if not report_landmarks(
+                        name, reports, sampled, expected,
+                        required=args.scenario in ("plugin_lifecycle", "coroutine_migrate"),
+                    ):
                         checks_ok = False
         if len(reports) < len(STYLES):
             continue

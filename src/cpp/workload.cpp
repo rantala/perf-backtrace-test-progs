@@ -22,7 +22,9 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #define NOINLINE __attribute__((noinline))
 
@@ -181,11 +183,49 @@ NOINLINE void scenario_coroutine()
 	t.h.resume();		/* runs until co_await */
 	t.h.resume();		/* runs to final_suspend */
 }
+
+static NOINLINE Task migrating_coro(unsigned long n)
+{
+	co_await std::suspend_always{};
+	sink = spin(n);
+}
+
+extern "C" NOINLINE void coro_resume(Task &task)
+{
+	task.h.resume();
+	sink = sink + 1;
+}
+
+extern "C" NOINLINE void coro_thread(Task &task)
+{
+	coro_resume(task);
+	sink = sink + 1;
+}
+
+static void scenario_coroutine_migrate()
+{
+	Task task = migrating_coro(iters);
+
+	task.h.resume();	/* suspend on the main thread */
+	std::thread worker(coro_thread, std::ref(task));
+	worker.join();
+}
 #endif
 
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+
+	if (argc == 3 && std::strcmp(argv[2], "coroutine_migrate") == 0) {
+#ifdef HAVE_CPP_COROUTINES
+		for (int r = 0; r < rounds; r++)
+			scenario_coroutine_migrate();
+		return 0;
+#else
+		std::fprintf(stderr, "coroutine_migrate requires C++20 coroutines\n");
+		return 2;
+#endif
+	}
 
 	for (int r = 0; r < rounds; r++) {
 		scenario_template();

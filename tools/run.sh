@@ -45,6 +45,9 @@ if [ -n "$SCENARIO" ]; then
 		case $p:$SCENARIO in
 			cfi-edge:signal_entry | cfi-edge:reg_ra | \
 			cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
+			cfi-edge:fde_boundary | \
+			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
+			cpp-*:coroutine_migrate | plugin-lifecycle:plugin_lifecycle | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | \
@@ -133,7 +136,7 @@ for p in "$@"; do
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;
-		pac-aarch64-*) ;;
+		pac-aarch64-* | plugin-lifecycle) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;

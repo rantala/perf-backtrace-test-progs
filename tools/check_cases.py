@@ -6,6 +6,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 from functools import cache
 from pathlib import Path
 
@@ -106,9 +107,41 @@ def main():
             f"{binary}: cfi_reg_ra must recover RIP from the stack at ret, got {row}",
         )
 
+        code = disassemble(binary, "cfi_fde_boundary")
+        call = re.search(r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <fde_boundary_leaf>$", code, re.M)
+        if call:
+            return_pc = int(call[1], 16) + 5  # x86-64 direct near call
+            check(
+                frame_row(binary, return_pc - 1) == ["rsp+16", "c-8"]
+                and frame_row(binary, return_pc) == ["rsp+8", "u"],
+                f"{binary}: return PC must land in the decoy FDE",
+            )
+        else:
+            errors.append(f"{binary}: could not find the FDE boundary call")
+
+        code = disassemble(binary, "stack_dump_leaf")
+        addresses = [int(pc, 16) for pc in re.findall(r"^\s*([0-9a-f]+):", code, re.M)]
+        check(
+            addresses and all(frame_row(binary, pc) == ["rsp+4096", "c-8"] for pc in addresses),
+            f"{binary}: hot loop must recover RIP at byte 4088 of the dump",
+        )
+
+    binary = (args.bin / "dynamic-corner").resolve()
+    headers = subprocess.check_output(["readelf", "-lW", binary], text=True)
+    interpreter = re.search(r"Requesting program interpreter: ([^\]]+)", headers)
+    if not interpreter:
+        errors.append(f"{binary}: no ELF interpreter")
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "dynamic-corner").symlink_to(binary)
+            for prefix in ([], [interpreter[1]]):
+                command = [*prefix, "./dynamic-corner", "1"]
+                result = subprocess.run(command, cwd=directory, capture_output=True, text=True)
+                check(result.returncode == 0, f"{command}: {result.stderr.strip()}")
+
     if errors:
         sys.exit("\n".join(errors))
-    print("Workload recursion, stack sizes, and CFI checks passed.")
+    print("Workload recursion, stack sizes, CFI, and loader checks passed.")
 
 
 if __name__ == "__main__":

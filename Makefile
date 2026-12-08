@@ -74,7 +74,7 @@ toolchain-cases: $(TOOLCHAIN_CASES)
 m32-cases: $(M32_CASES)
 
 check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	cfi-cycle cfi-edge cfi-edge-debugframe)
+	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -237,6 +237,12 @@ $(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
 
 $(BIN)/dynamic-corner: src/c/dynamic_corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so | $(BIN)
 	gcc -O2 -g -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/libplugin-lifecycle.so: src/c/plugin_lifecycle_dso.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -o $@ $<
+
+$(BIN)/plugin-lifecycle: src/c/plugin_lifecycle.c $(BIN)/libplugin-lifecycle.so | $(BIN)
+	gcc -O2 -g -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/splitstack-gcc: SPLIT_STACK := -fsplit-stack
 $(BIN)/splitstack-gcc $(BIN)/splitstack-gcc-control: src/c/splitstack.c | $(BIN)

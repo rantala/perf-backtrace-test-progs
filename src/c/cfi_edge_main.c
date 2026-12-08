@@ -32,6 +32,18 @@ extern unsigned long cfi_reg_ra(unsigned long n);
 extern unsigned long cfi_remember_state(unsigned long n);
 extern unsigned long cfi_val_expr(unsigned long n);
 extern unsigned long cfi_prologue_loop(unsigned long n);
+extern void cfi_fde_boundary(unsigned long n);
+extern unsigned long cfi_stack_dump(unsigned long n);
+
+__attribute__((noinline, noreturn)) void fde_boundary_leaf(unsigned long n)
+{
+	unsigned long sum = 0;
+
+	for (unsigned long i = 0; i < n; i++)
+		sum += i ^ (sum >> 3);
+	sink = sum;
+	exit(0);
+}
 
 int main(int argc, char **argv)
 {
@@ -54,6 +66,16 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (argc == 3) {
+		if (!strcmp(argv[2], "fde_boundary")) {
+			if (rounds > 0)
+				cfi_fde_boundary(iters * (unsigned long)rounds);
+			return 0;
+		}
+		if (!strcmp(argv[2], "stack_dump") || !strcmp(argv[2], "stack_dump_short")) {
+			for (int r = 0; r < rounds; r++)
+				sink = cfi_stack_dump(iters * 4);
+			return 0;
+		}
 		while (first < end && strcmp(argv[2], scenarios[first].name) != 0)
 			first++;
 		if (first == end) {
