@@ -47,7 +47,7 @@ Build variants (`make`), 61 programs:
 
 ### Additional toolchain cases
 
-`make -j toolchain-cases` builds 37 additional x86-64 programs into `bin/`.
+`make -j toolchain-cases` builds 41 additional x86-64 programs into `bin/`.
 This target uses GNU binutils with SFrame and `-z nosectionheader` support,
 LLVM with `llvm-mc --large-code-model`, `llvm-objcopy --compress-sections`,
 and lld's 64-bit unwind index support, `xz` for `.gnu_debugdata`, and mold
@@ -70,6 +70,8 @@ individual case.
 | `frame-lld-{near,far}` | identical fixed-length assembly workload with 32-bit or 64-bit `.eh_frame_hdr` table entries |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, and hot prologue/epilogue transitions |
+| `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
+| `fde-overlap` | two FDEs at the same start address with different lengths and an index pointing to the shorter record |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle and unmapped return address |
 | `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, and two simultaneously mapped copies of `libplugin.so` with different build IDs and CFI |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
@@ -77,7 +79,8 @@ individual case.
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
 and checks recursion, indirect virtual calls, callback frames, stack sizes,
-and hand-written CFI with `objdump` and `readelf`. It exercises direct and
+and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
+to verify which overlapping FDE the index selects. It exercises direct and
 explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
 cases, and verifies that `corner` reports a failed child exec.
 These checks need no perf sampling permissions.
@@ -175,6 +178,36 @@ using the frame rules at the call site.
 ```sh
 make bin/cfi-edge
 SCENARIO=fde_boundary tools/run.sh cfi-edge
+```
+
+#### Mixed CFI in one executable
+
+All three variants run `main → outer → bridge → leaf`. Only the bridge
+object changes. The control bridge has CFI and a frame pointer. The
+`fp` bridge keeps the frame pointer and omits CFI. The `frameless`
+bridge omits both. The checker requires both backends to recover every
+caller through `main` for every sample in `leaf`. The frameless run is a
+negative control. A chain that skips `outer` or `main` makes it exit
+nonzero even when both backends reach `_start`.
+
+```sh
+make bin/cfi-bridge-control bin/cfi-bridge-fp bin/cfi-bridge-frameless
+SCENARIO=mixed_cfi tools/run.sh cfi-bridge-control cfi-bridge-fp
+SCENARIO=mixed_cfi tools/run.sh cfi-bridge-frameless
+```
+
+#### Two FDEs with the same start address
+
+The two records agree on the unwind rules throughout their shared
+prefix. lld indexes the shorter record in `.eh_frame_hdr`. The first
+hot loop lies in both records. The second lies only in the longer
+record in `.eh_frame`. Each loop runs in the same physical frame and
+must unwind directly to `outer` and then `main`. The checker reports
+the loops separately and requires samples in both.
+
+```sh
+make bin/fde-overlap
+SCENARIO=fde_overlap tools/run.sh fde-overlap
 ```
 
 #### Return address at the stack-dump limit

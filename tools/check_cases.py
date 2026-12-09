@@ -45,6 +45,35 @@ def frame_row(binary, pc):
     return []
 
 
+def function_ranges(binary):
+    symbols = subprocess.check_output(["nm", "-S", "--defined-only", binary], text=True)
+    return {
+        name: (int(start, 16), int(start, 16) + int(size, 16))
+        for start, size, name in re.findall(r"^(\w+) (\w+) [tT] (\S+)$", symbols, re.M)
+    }
+
+
+def check_overlap(binary, check):
+    symbols = function_ranges(binary)
+    start, _ = symbols["bridge"]
+    prefix, prefix_end = symbols["fde_prefix"]
+    tail, tail_end = symbols["fde_tail"]
+    # Join the index entry to the actual FDE address, since the two records
+    # have identical initial PCs. Only the shorter record should be indexed.
+    unwind = subprocess.check_output(["llvm-readelf", "--unwind", binary], text=True)
+    indexed = re.findall(rf"initial_location: {start:#x}\s+address: (0x\w+)", unwind)
+    records = re.findall(
+        rf"\[(0x\w+)\] FDE [^\n]*\n\s*initial_location: {start:#x}\s+address_range: (0x\w+)",
+        unwind,
+    )
+    ranges = sorted((start + int(length, 16), address) for address, length in records)
+    check(
+        len(ranges) == 2 and indexed == [ranges[0][1]]
+        and start <= prefix < prefix_end == ranges[0][0] == tail < tail_end <= ranges[1][0],
+        f"{binary}: expected both FDEs at the prefix and only the unindexed FDE at the tail",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bin", type=Path)
@@ -94,6 +123,27 @@ def main():
                 cfa and low <= int(cfa[1]) < high,
                 f"{corner}: {symbol} needs an rsp-based CFA in [{low}, {high}) at spin, got {row}",
             )
+
+    for variant in ("control", "fp", "frameless"):
+        binary = args.bin / f"cfi-bridge-{variant}"
+        symbols = function_ranges(binary)
+        entries = frame_entries(binary)
+        for symbol in ("main", "outer", "leaf", "bridge"):
+            start, end = symbols[symbol]
+            if symbol == "bridge" and variant != "control":
+                check(
+                    all(hi <= start or end <= lo for lo, hi, _ in entries),
+                    f"{binary}: unexpected FDE in bridge",
+                )
+            else:
+                check(
+                    any(lo <= start and end <= hi for lo, hi, _ in entries),
+                    f"{binary}: missing FDE for {symbol}",
+                )
+        has_fp = re.search(r"\bmovq?\s+%rsp,%rbp", disassemble(binary, "bridge"))
+        check(bool(has_fp) == (variant != "frameless"), f"{binary}: unexpected bridge prologue")
+
+    check_overlap(args.bin / "fde-overlap", check)
 
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")

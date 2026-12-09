@@ -48,6 +48,8 @@ SCENARIOS = {
         "main",
     ),
     "reg_ra": ("spin", "cfi_reg_ra", "main"),
+    "mixed_cfi": ("leaf", "bridge", "outer", "main"),
+    "fde_overlap": (("fde_prefix", "outer", "main"), ("fde_tail", "outer", "main")),
     "fde_boundary": ("fde_boundary_leaf", "cfi_fde_boundary", "main"),
     "stack_dump": ("stack_dump_leaf", "cfi_stack_dump"),
     "stack_dump_short": ("stack_dump_leaf",),
@@ -215,8 +217,7 @@ def landmark_function(frame):
     return match[1] if match else symbol
 
 
-def landmark_chains(scenario):
-    chains = LANDMARK_SCENARIOS[scenario]
+def expected_chains(chains):
     return chains if isinstance(chains[0], tuple) else (chains,)
 
 
@@ -333,22 +334,24 @@ def main():
         if paired_jit:
             jit_reports.append(reports)
         if args.scenario in SCENARIOS:
-            expected = SCENARIOS[args.scenario]
             try:
                 sampled, _ = perf_script(args.perf, data)
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
                 sampled = {}
-            scenario_keys = sorted(
-                key for key, chain in sampled.items() if chain and chain[0][0] == expected[0]
-            )
-            for style, (samples, _) in reports.items():
-                if not check_scenario(
-                    name, style, samples, scenario_keys, expected,
-                    exact=args.scenario == "stack_dump_short",
-                ):
-                    checks_ok = False
+            chains = expected_chains(SCENARIOS[args.scenario])
+            for expected in chains:
+                scenario_keys = sorted(
+                    key for key, chain in sampled.items() if chain and chain[0][0] == expected[0]
+                )
+                label = f"{name} {expected[0]}" if len(chains) > 1 else name
+                for style, (samples, _) in reports.items():
+                    if not check_scenario(
+                        label, style, samples, scenario_keys, expected,
+                        exact=args.scenario == "stack_dump_short",
+                    ):
+                        checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
             try:
                 sampled, _ = perf_script(args.perf, data)
@@ -356,7 +359,7 @@ def main():
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
             else:
-                for expected in landmark_chains(args.scenario):
+                for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
                     if not report_landmarks(
                         name, reports, sampled, expected,
                         required=args.scenario in ("plugin_lifecycle", "coroutine_migrate"),

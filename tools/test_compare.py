@@ -247,6 +247,26 @@ else:
             [chain[0][0] for chain in samples.values()], ["first", "second"]
         )
 
+    def test_strict_checks_reject_skipped_callers_and_missing_overlap_samples(self):
+        # Both backends produce the same reports and reach a stack root.
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            cmd = [sys.executable, str(Path(__file__).with_name("compare.py")), "--perf", str(perf)]
+            for scenario, frames, diagnostic in (
+                ("mixed_cfi", ("leaf", "bridge", "_start"), "0/1 chains matched"),
+                ("fde_overlap", ("fde_prefix", "outer", "main", "_start"), "no samples in fde_tail"),
+            ):
+                with self.subTest(scenario=scenario):
+                    report = "123 1.234:\n" + "".join(f"    401000 {name} (/exe)\n" for name in frames)
+                    perf.write_text("#!/usr/bin/env python3\nprint(" + repr(report) + ")\n")
+                    perf.chmod(0o755)
+                    result = subprocess.run(
+                        [*cmd, "--scenario", scenario, "test.data"], capture_output=True, text=True
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    for style in ("libunwind", "libdw"):
+                        self.assertIn(f"{style}: {diagnostic}", result.stdout)
+
     def test_scenario_checks_each_unwinder_and_reports_missing_samples(self):
         stub = """#!/usr/bin/env python3
 import os

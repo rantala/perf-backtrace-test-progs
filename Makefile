@@ -52,6 +52,7 @@ MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
 MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
+CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
@@ -65,7 +66,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	cfi-edge cfi-edge-debugframe cfi-cycle dynamic-corner \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
-	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED)
+	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) $(BIN)/fde-overlap
 
 all: $(ALL)
 
@@ -74,7 +75,7 @@ toolchain-cases: $(TOOLCHAIN_CASES)
 m32-cases: $(M32_CASES)
 
 check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile)
+	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile fde-overlap) $(CFI_BRIDGES)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -231,6 +232,21 @@ build/frame/cfi-edge-debugframe.o: src/c/cfi_edge.s | build/frame
 
 $(BIN)/cfi-edge-debugframe: src/c/cfi_edge_main.c build/frame/cfi-edge-debugframe.o | $(BIN)
 	gcc -O2 -g $(NOCFI) -o $@ $^
+
+# Only the separately compiled bridge changes between the three binaries.
+build/frame/bridge-control.o: BRIDGE_FLAGS := $(FP) -fasynchronous-unwind-tables
+build/frame/bridge-fp.o: BRIDGE_FLAGS := $(FP) $(NOCFI)
+build/frame/bridge-frameless.o: BRIDGE_FLAGS := -fomit-frame-pointer $(NOCFI)
+build/frame/bridge-%.o: src/cfi/bridge.c | build/frame
+	gcc -O2 -g0 $(BRIDGE_FLAGS) -c -o $@ $<
+
+$(CFI_BRIDGES): $(BIN)/cfi-bridge-%: src/cfi/driver.c src/cfi/leaf.c build/frame/bridge-%.o | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+# Keep text VA equal to file offset to isolate FDE lookup from load-bias handling.
+$(BIN)/fde-overlap: src/cfi/driver.c src/cfi/overlap.s | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=lld \
+		-Wl,--no-rosegment -o $@ $^
 
 $(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
 	gcc -O2 -g -o $@ $^
