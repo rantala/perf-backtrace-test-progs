@@ -200,6 +200,31 @@ def main():
             f"{binary}: hot loop must recover RIP at byte 4088 of the dump",
         )
 
+    for variant, expected in (("swap", ["rsp+16", "r13", "r12", "c-8"]),
+                              ("stack", ["rsp+32", "c-16", "c-24", "c-8"])):
+        binary = args.bin / f"cfi-register-{variant}"
+        code = disassemble(binary, "shuffle_frame")
+        call = re.search(r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <leaf>$", code, re.M)
+        row = frame_row(binary, int(call[1], 16)) if call else []
+        # Some binutils versions append the register name in parentheses.
+        check([field for field in row if not field.startswith("(")] == expected,
+              f"{binary}: unexpected register recovery rules at the leaf call: {row}")
+
+    hops = subprocess.check_output(
+        [args.bin / "namespace-hops", (args.bin / "libns-hop.so").resolve()], text=True
+    ).splitlines()
+    maps = [line.split(maxsplit=6) for line in hops if line.startswith("map ")]
+    check(len(maps) == 2 and maps[0][2] != maps[1][2] and maps[0][3] != maps[1][3]
+          and maps[0][6] == maps[1][6], "namespace-hops: expected two instances of one DSO")
+    check([line.split()[0] for line in hops if not line.startswith("map ")]
+          == ["aaaa", "abab", "baba", "bbbb"], "namespace-hops: missing workload phase")
+
+    ffi = args.bin / "ffi-callback"
+    direct = subprocess.check_output([ffi, "sysv", "direct"])
+    for abi in ("sysv", "ms"):
+        check(subprocess.check_output([ffi, abi, "both"]) == direct,
+              f"{ffi}: {abi} callback result differs from the direct call")
+
     binary = (args.bin / "dynamic-corner").resolve()
     headers = subprocess.check_output(["readelf", "-lW", binary], text=True)
     interpreter = re.search(r"Requesting program interpreter: ([^\]]+)", headers)

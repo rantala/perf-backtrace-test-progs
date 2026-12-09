@@ -47,7 +47,7 @@ Build variants (`make`), 61 programs:
 
 ### Additional toolchain cases
 
-`make -j toolchain-cases` builds 41 additional x86-64 programs into `bin/`.
+`make -j toolchain-cases` builds additional x86-64 programs into `bin/`.
 This target uses GNU binutils with SFrame and `-z nosectionheader` support,
 LLVM with `llvm-mc --large-code-model`, `llvm-objcopy --compress-sections`,
 and lld's 64-bit unwind index support, `xz` for `.gnu_debugdata`, and mold
@@ -71,6 +71,9 @@ individual case.
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, and hot prologue/epilogue transitions |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
+| `cfi-register-{swap,stack}` | two live CFA registers recovered from each other or from separate stack slots |
+| `namespace-hops` | four calls through two live instances of the same DSO, checked against each instance's address range |
+| `ffi-callback` | outbound libffi call and closure using either the Microsoft x64 or System V AMD64 ABI, requires libffi development headers |
 | `fde-overlap` | two FDEs at the same start address with different lengths and an index pointing to the shorter record |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle and unmapped return address |
 | `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, and two simultaneously mapped copies of `libplugin.so` with different build IDs and CFI |
@@ -152,6 +155,25 @@ PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
 ```
 
 ### Checking CFI scenarios
+
+The register, namespace, and libffi cases each have a positive control.
+Set `PERF` to a dual-backend perf build and run each check separately.
+
+```sh
+SCENARIO=reg_swap tools/run.sh cfi-register-stack cfi-register-swap
+SCENARIO=namespace_single tools/run.sh namespace-hops
+SCENARIO=namespace_hops tools/run.sh namespace-hops
+SCENARIO=ffi_sysv tools/run.sh ffi-callback
+SCENARIO=ffi_win64 tools/run.sh ffi-callback
+```
+
+The namespace runner saves the workload's mapping addresses and phase times
+in a `.phases` file next to the recording. Keep both files for
+`NORECORD=1` replay. The callback check requires the host frame between the
+handler and `matrix_outer`. Each scenario exits nonzero if either backend
+misses an expected chain. The namespace and callback programs use fixed
+workloads. Additional controls and seven standalone cases have their own
+recording and replay instructions. [Experiment guide](experiments/README.md)
 
 Record one scenario with `SCENARIO=signal_entry` or `SCENARIO=reg_ra`.
 The runner accepts `cfi-edge` and `cfi-edge-debugframe` and saves the recording

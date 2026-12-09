@@ -48,6 +48,7 @@ SCENARIOS = {
         "main",
     ),
     "reg_ra": ("spin", "cfi_reg_ra", "main"),
+    "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "fde_overlap": (("fde_prefix", "outer", "main"), ("fde_tail", "outer", "main")),
     "fde_boundary": ("fde_boundary_leaf", "cfi_fde_boundary", "main"),
@@ -55,6 +56,8 @@ SCENARIOS = {
     "stack_dump_short": ("stack_dump_leaf",),
 }
 LANDMARK_SCENARIOS = {
+    "ffi_win64": ("ffi_spin", "ffi_handler", "ms_host", "matrix_outer", "main"),
+    "ffi_sysv": ("ffi_spin", "ffi_handler", "sysv_host", "matrix_outer", "main"),
     "ocaml_effect": ("ocaml_spin", "effect_body", "resume_effect", "scenario_effect"),
     "ocaml_callback": ("ocaml_spin", "callback_body", "ocaml_call_back", "scenario_callback"),
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
@@ -362,7 +365,8 @@ def main():
                 for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
                     if not report_landmarks(
                         name, reports, sampled, expected,
-                        required=args.scenario in ("plugin_lifecycle", "coroutine_migrate"),
+                        required=args.scenario in ("plugin_lifecycle", "coroutine_migrate",
+                                                   "ffi_win64", "ffi_sysv"),
                     ):
                         checks_ok = False
         if len(reports) < len(STYLES):

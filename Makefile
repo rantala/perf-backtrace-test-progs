@@ -53,6 +53,7 @@ MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
+UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
 M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
@@ -70,11 +71,11 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 
 all: $(ALL)
 
-toolchain-cases: $(TOOLCHAIN_CASES)
+toolchain-cases: $(TOOLCHAIN_CASES) $(UNWIND_CORNERS)
 
 m32-cases: $(M32_CASES)
 
-check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
+check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile fde-overlap) $(CFI_BRIDGES)
 	python3 tools/check_cases.py $(BIN)
 
@@ -242,6 +243,21 @@ build/frame/bridge-%.o: src/cfi/bridge.c | build/frame
 
 $(CFI_BRIDGES): $(BIN)/cfi-bridge-%: src/cfi/driver.c src/cfi/leaf.c build/frame/bridge-%.o | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+$(BIN)/cfi-register-swap: REGISTER_MODE := 1
+$(BIN)/cfi-register-stack: REGISTER_MODE := 2
+$(BIN)/cfi-register-swap $(BIN)/cfi-register-stack: experiments/register-rules/main.c \
+		experiments/register-rules/work.S src/cfi/leaf.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -DMODE=$(REGISTER_MODE) -o $@ $^
+
+$(BIN)/libns-hop.so: experiments/mappings/ns-hop.c experiments/mappings/ns-hop.h | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fPIC -shared -o $@ $<
+
+$(BIN)/namespace-hops: experiments/mappings/namespaces.c experiments/mappings/ns-hop.h $(BIN)/libns-hop.so
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -o $@ $< -ldl
+
+$(BIN)/ffi-callback: experiments/runtime/ffi_matrix.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -o $@ $< -lffi
 
 # Keep text VA equal to file offset to isolate FDE lookup from load-bias handling.
 $(BIN)/fde-overlap: src/cfi/driver.c src/cfi/overlap.s | $(BIN)

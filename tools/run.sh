@@ -44,6 +44,9 @@ if [ -n "$SCENARIO" ]; then
 	for p in "$@"; do
 		case $p:$SCENARIO in
 			cfi-edge:signal_entry | cfi-edge:reg_ra | \
+			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
+			namespace-hops:namespace_hops | namespace-hops:namespace_single | \
+			ffi-callback:ffi_win64 | ffi-callback:ffi_sysv | \
 			cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
 			cfi-bridge-control:mixed_cfi | cfi-bridge-fp:mixed_cfi | cfi-bridge-frameless:mixed_cfi | \
 			fde-overlap:fde_overlap | cfi-edge:fde_boundary | \
@@ -67,7 +70,10 @@ if [ -n "$SCENARIO" ]; then
 			*) echo "Unknown chain check for $p: $SCENARIO" >&2; exit 2 ;;
 		esac
 	done
-	compare_args+=(--scenario "$SCENARIO")
+	case $SCENARIO in
+		namespace_hops | namespace_single) ;; # Checked with the recorded mapping ranges below.
+		*) compare_args+=(--scenario "$SCENARIO") ;;
+	esac
 fi
 
 if [ $# -eq 0 ]; then
@@ -103,18 +109,37 @@ if [ -n "$BRANCHES" ]; then
 fi
 
 mkdir -p "$DATA"
+record_workload() {
+	if [ "$p" = namespace-hops ]; then
+		"$@" > "$DATA/$name.phases"
+	else
+		"$@"
+	fi
+}
 for p in "$@"; do
 	if [ "$p" = jitmove ]; then
 		echo "Use tools/run-jitmove.sh for the JIT relocation workload" >&2
 		exit 2
 	fi
 	[ -n "${NORECORD:-}" ] && break
-	workload=("bin/$p" "$ROUNDS")
+	workload=("bin/$p")
+	case $p in
+		namespace-hops)
+			workload+=("$PWD/bin/libns-hop.so")
+			if [ "$SCENARIO" = namespace_single ]; then workload+=(--single); fi
+			;;
+		ffi-callback)
+			if [ "$SCENARIO" = ffi_sysv ]; then workload+=(sysv both); else workload+=(ms both); fi
+			;;
+		*) workload+=("$ROUNDS") ;;
+	esac
 	if [ -n "$LOADER" ]; then
 		workload=("$(interp "$p")" "${workload[@]}")
 	fi
 	event_args=(-e "$EVENT" -F "$FREQ")
 	case $p in
+		namespace-hops) event_args+=(-k mono) ;;
+		ffi-callback) ;;
 		go-preempt)
 			# Stop at every preemption with execute breakpoints instead of sampling.
 			event_args=(-c 1)
@@ -138,14 +163,14 @@ for p in "$@"; do
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;
-		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | fde-overlap) ;;
+		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-register-* | fde-overlap) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;
 	esac
 	err=$(mktemp)
 	name=$p$suffix
-	if ! "$RECORD_PERF" record -q "${event_args[@]}" --call-graph "dwarf,$STACK" \
+	if ! record_workload "$RECORD_PERF" record -q "${event_args[@]}" --call-graph "dwarf,$STACK" \
 		"${record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
 		cat "$err" >&2
 		rm -f "$err"
@@ -160,6 +185,11 @@ for p in "$@"; do
 done
 status=0
 ./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${data[@]}" || status=$?
+case $SCENARIO in
+	namespace_hops | namespace_single)
+		python3 experiments/mappings/check.py --strict --perf "$PERF" "$DATA/namespace-hops$suffix" || status=$?
+		;;
+esac
 if [ -n "$BRANCHES" ]; then
 	echo
 	./tools/check_branches.py --perf "$PERF" "${data[@]}" || status=$?
