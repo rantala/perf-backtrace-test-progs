@@ -71,6 +71,7 @@ fi
 
 if [ $# -eq 0 ]; then
 	for f in bin/*; do
+		[ -f "$f" ] || continue
 		case $f in *.so | *.debug | *.dbg | bin/jitmove) ;; *) set -- "$@" "${f#bin/}" ;; esac
 	done
 fi

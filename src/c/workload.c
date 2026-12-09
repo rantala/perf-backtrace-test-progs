@@ -69,7 +69,7 @@ NOINLINE void scenario_qsort(void)
 
 static NOINLINE unsigned long shlib_cb(unsigned long n)
 {
-	return spin(n);
+	return spin(n) + 1;
 }
 
 NOINLINE void scenario_shlib(void)

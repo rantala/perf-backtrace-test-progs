@@ -74,7 +74,7 @@ toolchain-cases: $(TOOLCHAIN_CASES)
 m32-cases: $(M32_CASES)
 
 check-cases: $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner)
+	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -235,7 +235,12 @@ $(BIN)/cfi-edge-debugframe: src/c/cfi_edge_main.c build/frame/cfi-edge-debugfram
 $(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
 	gcc -O2 -g -o $@ $^
 
-$(BIN)/dynamic-corner: src/c/dynamic_corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so | $(BIN)
+$(BIN)/plugins/%/libplugin.so: $(BIN)/libplugin-%.so
+	mkdir -p $(@D)
+	cp $< $@
+
+$(BIN)/dynamic-corner: src/c/dynamic_corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so \
+	$(addprefix $(BIN)/plugins/,a/libplugin.so b/libplugin.so) | $(BIN)
 	gcc -O2 -g -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/libplugin-lifecycle.so: src/c/plugin_lifecycle_dso.c | $(BIN)
@@ -254,7 +259,7 @@ $(ICF): $(BIN)/icf-clang-%: src/c/icf.c | $(BIN)
 	clang -O2 -g -ffunction-sections $(ICF_FLAGS) -o $@ $<
 
 $(BIN)/libplugin-%.so: src/c/plugin.c src/c/work.h | $(BIN)
-	gcc -O2 -g -fPIC -shared -DPLUGIN_$(shell echo $* | tr a-z A-Z) -o $@ $<
+	gcc -O2 -g -fPIC -shared -Wl,--build-id -DPLUGIN_$(shell echo $* | tr a-z A-Z) -o $@ $<
 
 $(BIN)/corner-%: src/c/corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'

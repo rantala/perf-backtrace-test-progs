@@ -93,10 +93,13 @@ cfi_reg_ra:
 	# Load our return address into %rbx and keep stack 16-byte aligned.
 	movq 8(%rsp), %rbx
 	.cfi_register %rip, %rbx
+	# Only the register holds a valid return address while spin runs.
+	movq $0, 8(%rsp)
 	call spin
+	movq %rbx, 8(%rsp)
+	.cfi_restore %rip
 	popq %rbx
 	.cfi_restore %rbx
-	.cfi_restore %rip
 	.cfi_adjust_cfa_offset -8
 	ret
 .cfi_endproc

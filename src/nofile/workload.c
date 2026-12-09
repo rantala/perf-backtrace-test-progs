@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
@@ -43,6 +44,7 @@ extern unsigned long nofile_spin(unsigned long n);
 extern void nofile_remap_text(int use_mremap);
 
 static volatile unsigned long sink;
+static char exe_path[PATH_MAX];
 static char bin_dir[PATH_MAX];
 static cb_call_fn cb_call;
 static int exe_fds[2] = { -1, -1 };
@@ -167,7 +169,7 @@ static void memfd_exec(int new_id)
 	pid_t pid;
 
 	if (exe_fds[new_id] < 0) {
-		exe_fds[new_id] = memfd_copy("/proc/self/exe", "nofile");
+		exe_fds[new_id] = memfd_copy(exe_path, "nofile");
 		if (new_id)
 			change_build_id(exe_fds[new_id]);
 	}
@@ -217,7 +219,7 @@ int main(int argc, char **argv)
 	size_t first = 0, end = count;
 	long rounds = 40;
 	char *tail = NULL;
-	ssize_t len;
+	const char *execfn;
 
 	if (argc == 2 && strcmp(argv[1], "--exec-child") == 0) {
 		nofile_exec_child();
@@ -238,10 +240,10 @@ int main(int argc, char **argv)
 		}
 		end = first + 1;
 	}
-	len = readlink("/proc/self/exe", bin_dir, sizeof(bin_dir) - 1);
-	if (len < 0)
-		die("/proc/self/exe");
-	bin_dir[len] = '\0';
+	execfn = (const char *)getauxval(AT_EXECFN);
+	if (!execfn || !realpath(execfn, exe_path))
+		die("resolve AT_EXECFN");
+	strcpy(bin_dir, exe_path);
 	*strrchr(bin_dir, '/') = '\0';
 
 	for (size_t i = first; i < end; i++)

@@ -47,7 +47,7 @@ def check(perf, directory):
             matched = 0
             for key in hits[pid]:
                 frames = samples.get(key, ())[:len(expected)]
-                if [frame[:2] for frame in frames] == expected:
+                if [(symbol, Path(dso).name) for symbol, dso, _ in frames] == expected:
                     matched += 1
             total = len(hits[pid])
             print(f"{style or 'sample IP'} PID {pid}: {matched}/{total} matched {exe}")

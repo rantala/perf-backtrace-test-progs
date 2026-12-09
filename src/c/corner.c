@@ -308,6 +308,26 @@ NOINLINE unsigned long fork_child(unsigned long n)
 	return spin(n) + 1;
 }
 
+static void wait_for_child(pid_t pid)
+{
+	int status;
+
+	if (pid < 0) {
+		perror("fork");
+		exit(1);
+	}
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno == EINTR)
+			continue;
+		perror("waitpid");
+		exit(1);
+	}
+	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+		fprintf(stderr, "child %ld failed (wait status %#x)\n", (long)pid, status);
+		exit(1);
+	}
+}
+
 NOINLINE void scenario_fork(void)
 {
 	pid_t pid = fork();
@@ -316,8 +336,7 @@ NOINLINE void scenario_fork(void)
 		sink = fork_child(iters);
 		_exit(0);
 	}
-	if (pid > 0)
-		waitpid(pid, NULL, 0);
+	wait_for_child(pid);
 }
 
 /* fork_exec */
@@ -334,14 +353,14 @@ NOINLINE void scenario_fork_exec(void)
 	if (pid == 0) {
 		char *argv[] = { "/proc/self/exe", "--exec-child", NULL };
 		/* Started as ld.so <program>: run the loader again with the program. */
-		char *loader_argv[] = { "/proc/self/exe", program_invocation_name,
+		char *loader_argv[] = { "/proc/self/exe", (char *)getauxval(AT_EXECFN),
 					"--exec-child", NULL };
 
 		execv("/proc/self/exe", getauxval(AT_BASE) ? argv : loader_argv);
+		perror("execv");
 		_exit(127);
 	}
-	if (pid > 0)
-		waitpid(pid, NULL, 0);
+	wait_for_child(pid);
 }
 
 /* inline */

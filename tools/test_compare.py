@@ -254,11 +254,16 @@ import sys
 from pathlib import Path
 
 assert "--ns" in sys.argv
+if "--hide-call-graph" in sys.argv:
+    print("123 1.234567890:    401000 spin (/tmp/cfi-edge)")
+    if "crash.data" not in sys.argv:
+        print("123 1.234567891:    401000 spin (/tmp/cfi-edge)")
+    sys.exit(0)
 libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
 if "crash.data" in sys.argv and libunwind:
     sys.exit("unwinder failed")
 print("123 1.234567890:")
-if libunwind or "crash.data" in sys.argv:
+if libunwind or "crash.data" in sys.argv or "both.data" in sys.argv:
     print("    401000 spin (/tmp/cfi-edge)")
     print("    401010 cfi_reg_ra (/tmp/cfi-edge)")
     print("    401020 main (/tmp/cfi-edge)")
@@ -282,8 +287,8 @@ if libunwind or "crash.data" in sys.argv:
                 text=True,
             )
             self.assertEqual(out.returncode, 1, out.stderr)
-            self.assertIn("libunwind: 1/1 chains matched", out.stdout)
-            self.assertIn("libdw: 0/1 chains matched", out.stdout)
+            self.assertIn("libunwind: 1/2 chains matched", out.stdout)
+            self.assertIn("libdw: 0/2 chains matched", out.stdout)
             self.assertIn("observed: <empty>", out.stdout)
 
             out = subprocess.run(
@@ -294,6 +299,11 @@ if libunwind or "crash.data" in sys.argv:
             self.assertEqual(out.returncode, 1, out.stderr)
             self.assertIn("perf script (libunwind) failed", out.stderr)
             self.assertIn("libdw: 1/1 chains matched", out.stdout)
+
+            out = subprocess.run([*cmd[:-1], "both.data"], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 1, out.stderr)
+            for style in ("libunwind", "libdw"):
+                self.assertIn(f"{style}: 1/2 chains matched", out.stdout)
 
             perf.write_text(stub.replace("401000 spin", "401000 other"))
             out = subprocess.run(
@@ -318,6 +328,13 @@ if libunwind or "crash.data" in sys.argv:
         sample = ("123", "1.234", 0)
         self.assertEqual(classify(first[sample], second[sample]), ("same", None))
 
+    def test_same_symbol_and_basename_in_distinct_mappings(self):
+        def chain(directory):
+            text = f"123 1.234:    401000 plugin_run (/tmp/{directory}/libplugin.so)"
+            return next(iter(parse(text).values()))
+
+        self.assertEqual(classify(chain("a"), chain("b")), ("diverge", 0))
+
     def test_deleted_dso_and_cpp_symbols_parse(self):
         text = (
             "123 1.234:\n"
@@ -328,15 +345,15 @@ if libunwind or "crash.data" in sys.argv:
         self.assertEqual(
             frames,
             [
-                ("foo(int, bar())", "libwork.so (deleted)", None),
-                ("[unknown]", "memfd:jit (deleted)", 0x401020),
+                ("foo(int, bar())", "/tmp/libwork.so (deleted)", None),
+                ("[unknown]", "/memfd:jit (deleted)", 0x401020),
             ],
         )
 
     def test_fmt_shows_dso_when_requested(self):
-        frame = ("plugin_run", "libplugin-a.so", None)
+        frame = ("plugin_run", "/a/libplugin.so", None)
         self.assertEqual(fmt(frame), "plugin_run")
-        self.assertEqual(fmt(frame, show_dso=True), "plugin_run [libplugin-a.so]")
+        self.assertEqual(fmt(frame, show_dso=True), "plugin_run [/a/libplugin.so]")
 
     def test_start_context_is_complete_root(self):
         frames = parse(

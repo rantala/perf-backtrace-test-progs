@@ -71,15 +71,15 @@ individual case.
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, and hot prologue/epilogue transitions |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle and unmapped return address |
-| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, and `dlmopen(LM_ID_NEWLM)` |
+| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, and two simultaneously mapped copies of `libplugin.so` with different build IDs and CFI |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
-and uses `objdump` and `readelf` to check recursion, stack-frame sizes, and
-selected hand-written CFI rules. It also launches `dynamic-corner` through a
-symlink in a temporary directory, both directly and through its ELF
-interpreter, so both plugin lookups must resolve next to the executable.
+and checks recursion, indirect virtual calls, callback frames, stack sizes,
+and hand-written CFI with `objdump` and `readelf`. It exercises direct and
+explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
+cases, and verifies that `corner` reports a failed child exec.
 These checks need no perf sampling permissions.
 
 ## Running
@@ -154,7 +154,10 @@ Record one scenario with `SCENARIO=signal_entry` or `SCENARIO=reg_ra`.
 The runner accepts `cfi-edge` and `cfi-edge-debugframe` and saves the recording
 as `data/<program>.<scenario>.data`. Each backend must recover the expected
 sequence from `spin` through `main` in every sample in `spin`. A mismatch
-or a backend with zero qualifying samples makes the check exit nonzero.
+or a recording with zero qualifying samples makes the check exit nonzero.
+The checker counts samples using their recorded instruction pointers.
+During the call to `spin` in `reg_ra`, the stack return-address slot is
+cleared. Recovering `main` requires the return address held in `%rbx`.
 
 ```sh
 make bin/cfi-edge

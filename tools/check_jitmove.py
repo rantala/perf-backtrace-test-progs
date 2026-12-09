@@ -26,7 +26,7 @@ def read_ranges(path):
 
 
 def jit_spin(frame):
-    return frame[0] == "jitmove_spin" and frame[1].startswith("jitted-")
+    return frame[0] == "jitmove_spin" and Path(frame[1]).name.startswith("jitted-")
 
 
 def main():

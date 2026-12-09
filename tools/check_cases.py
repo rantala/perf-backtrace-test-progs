@@ -3,6 +3,7 @@
 """Check x86-64 workload properties without recording perf samples."""
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -68,6 +69,16 @@ def main():
                 f"{binary}: {symbol} has no recursive call",
             )
 
+        cpp = args.bin / f"cpp-{compiler}-O2"
+        check(
+            re.search(r"\bcallq?\s+\*", disassemble(cpp, "_Z16scenario_virtuali")),
+            f"{cpp}: scenario_virtual must call work indirectly",
+        )
+        check(
+            re.search(r"\bcallq?\s+[0-9a-f]+ <spin>", disassemble(workload, "shlib_cb")),
+            f"{workload}: shlib_cb must retain its frame while calling spin",
+        )
+
         # The call PC selects the same CFI row as the saved return PC minus one.
         for symbol, low, high in (
             ("bigframe", 96 * 1024, 97 * 1024),
@@ -100,6 +111,19 @@ def main():
     for name in ("cfi-edge", "cfi-edge-debugframe"):
         binary = args.bin / name
         code = disassemble(binary, "cfi_reg_ra")
+        call = re.search(r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <spin>$", code, re.M)
+        row = frame_row(binary, int(call[1], 16)) if call else []
+        check(
+            row[-1:] == ["r3"] or row[-2:] == ["r3", "(rbx)"],
+            f"{binary}: cfi_reg_ra must recover RIP from rbx at spin, got {row}",
+        )
+        if call:
+            before, after = code[:call.start()], code[call.end():]
+            check(
+                re.search(r"\bmovq?\s+\$0x0,0x8\(%rsp\)", before)
+                and re.search(r"\bmovq?\s+%rbx,0x8\(%rsp\)", after),
+                f"{binary}: cfi_reg_ra must clear the stack return address across spin",
+            )
         ret = re.search(r"^\s*([0-9a-f]+):\s+retq?\s*$", code, re.M)
         row = frame_row(binary, int(ret[1], 16)) if ret else []
         check(
@@ -139,9 +163,55 @@ def main():
                 result = subprocess.run(command, cwd=directory, capture_output=True, text=True)
                 check(result.returncode == 0, f"{command}: {result.stderr.strip()}")
 
+            nofile = (args.bin / "nofile").resolve()
+            for prefix in ([], [interpreter[1]]):
+                for case in ("nofile_memfd_dso", "nofile_memfd_exec", "nofile_memfd_exec_newid"):
+                    command = [*prefix, nofile, "1", case]
+                    result = subprocess.run(command, cwd=directory, capture_output=True, text=True)
+                    check(result.returncode == 0, f"{command}: {result.stderr.strip()}")
+
+            corner = (args.bin / "corner-gcc-O2").resolve()
+            help_text = subprocess.run(
+                [interpreter[1], "--help"], capture_output=True, text=True
+            ).stdout
+            if "--argv0" in help_text:
+                options = ["--argv0", "/missing/corner"]
+            else:
+                options = []
+            command = [interpreter[1], *options, corner, "1"]
+            result = subprocess.run(command, cwd=directory, capture_output=True, text=True)
+            check(result.returncode == 0, f"{command}: {result.stderr}")
+
+            # Deny only the child's execv, leaving the parent's launch unaffected.
+            shim = Path(directory) / "deny-exec.so"
+            subprocess.run(
+                ["gcc", "-shared", "-fPIC", "-x", "c", "-", "-o", shim],
+                input="#include <errno.h>\nint execv(const char *p, char *const a[]) "
+                      "{ errno = EACCES; return -1; }",
+                text=True, check=True,
+            )
+            result = subprocess.run(
+                [corner, "1"], env={**os.environ, "LD_PRELOAD": str(shim)},
+                capture_output=True, text=True,
+            )
+            check(
+                result.returncode != 0 and "execv:" in result.stderr,
+                f"{corner}: expected failed child exec, got {result.returncode}: {result.stderr}",
+            )
+
+    ids = []
+    for variant in ("a", "b"):
+        plugin = args.bin / "plugins" / variant / "libplugin.so"
+        if plugin.exists():
+            notes = subprocess.check_output(["readelf", "-n", plugin], text=True)
+            match = re.search(r"Build ID: ([0-9a-f]+)", notes)
+            if match:
+                ids.append(match[1])
+    check(len(set(ids)) == 2, "same-basename plugins must have distinct build IDs")
+
     if errors:
         sys.exit("\n".join(errors))
-    print("Workload recursion, stack sizes, CFI, and loader checks passed.")
+    print("Workload call, stack, CFI, and loader checks passed.")
 
 
 if __name__ == "__main__":

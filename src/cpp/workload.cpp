@@ -5,7 +5,7 @@
  *
  *   template:   main > scenario_template > Rec<12>::run > ... > Rec<0>::run > spin
  *   function:   main > scenario_function > std::function<> invoker > lambda > spin
- *   virtual:    main > scenario_virtual > Derived::work > spin
+ *   virtual:    main > scenario_virtual > Derived::work or OtherDerived::work > spin
  *   thunk:      main > scenario_thunk > non-virtual / virtual thunk > Multi::work / VDerived::vwork > spin
  *   sort:       main > scenario_sort > std::sort internals > comparator lambda > spin
  *   exception:  main > scenario_exception > thrower > __cxa_throw > _Unwind_RaiseException
@@ -64,9 +64,15 @@ struct Derived : Base {
 	NOINLINE unsigned long work(unsigned long n) override { return spin(n) + 1; }
 };
 
-NOINLINE void scenario_virtual()
+struct OtherDerived : Base {
+	NOINLINE unsigned long work(unsigned long n) override { return spin(n) + 2; }
+};
+
+NOINLINE void scenario_virtual(int round)
 {
-	std::unique_ptr<Base> b(new Derived);
+	static Derived first;
+	static OtherDerived second;
+	Base *b = round & 1 ? static_cast<Base *>(&second) : &first;
 	sink = b->work(iters);
 }
 
@@ -230,7 +236,7 @@ int main(int argc, char **argv)
 	for (int r = 0; r < rounds; r++) {
 		scenario_template();
 		scenario_function();
-		scenario_virtual();
+		scenario_virtual(r);
 		scenario_thunk();
 		scenario_sort();
 		scenario_exception();

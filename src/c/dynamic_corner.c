@@ -6,6 +6,7 @@
  *   jit_fp:       main > scenario_jit_fp > [anon mmap stub with FP] > spin
  *   jit_nofp:     main > scenario_jit_nofp > [anon mmap stub without FP] > spin
  *   unlinked_dso: main > scenario_unlinked_dso > plugin_run (deleted .so) > dl_cb > spin
+ *   same_basename: plugin_run in plugins/{a,b}/libplugin.so, mapped simultaneously
  *   dlmopen:      main > scenario_dlmopen > plugin_run (LM_ID_NEWLM) > plugin_b_inner > dl_cb > spin
  */
 #define _GNU_SOURCE
@@ -186,6 +187,26 @@ NOINLINE void scenario_dlmopen(void)
 	dlclose(h);
 }
 
+NOINLINE void scenario_same_basename(void)
+{
+	void *handles[2];
+	unsigned long (*runs[2])(work_cb_t, unsigned long);
+	char path[PATH_MAX + 32];
+
+	for (int i = 0; i < 2; i++) {
+		snprintf(path, sizeof(path), "%s/plugins/%c/libplugin.so", exe_dir, 'a' + i);
+		handles[i] = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+		if (!handles[i] || !(runs[i] = dlsym(handles[i], "plugin_run"))) {
+			fprintf(stderr, "%s: %s\n", path, dlerror());
+			exit(1);
+		}
+	}
+	for (int i = 0; i < 2; i++)
+		sink = runs[i](dl_cb, iters);
+	for (int i = 0; i < 2; i++)
+		dlclose(handles[i]);
+}
+
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
@@ -211,6 +232,7 @@ int main(int argc, char **argv)
 		scenario_jit_nofp();
 		scenario_unlinked_dso();
 		scenario_dlmopen();
+		scenario_same_basename();
 	}
 
 	munmap((void *)jit_fp_fn, 4096);

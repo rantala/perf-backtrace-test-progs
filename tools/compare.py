@@ -144,7 +144,7 @@ def parse(text, *, keep_ip=False):
             ip = int(pc, 16)
             if ip < KERNEL_START:
                 address = ip if keep_ip or symbol == "[unknown]" else None
-                frames.append((symbol, os.path.basename(dso), address))
+                frames.append((symbol, dso, address))
             continue
         if not line.strip():
             frames = None
@@ -153,6 +153,8 @@ def parse(text, *, keep_ip=False):
 
 def fmt(frame, show_dso=False):
     sym, dso, ip = frame
+    if not show_dso:
+        dso = os.path.basename(dso)
     if ip is not None:
         return f"{sym} {ip:#x} [{dso}]"
     return f"{sym} [{dso}]" if show_dso else sym
@@ -164,7 +166,7 @@ def complete(chain):
     symbol, dso, _ = chain[-1]
     return ROOT_RE.fullmatch(symbol) is not None or (
         MUSL_START_RE.fullmatch(symbol) is not None
-        and MUSL_DSO_RE.fullmatch(dso) is not None
+        and MUSL_DSO_RE.fullmatch(os.path.basename(dso)) is not None
     )
 
 
@@ -208,7 +210,7 @@ def landmark_function(frame):
         or GO_PREEMPT_FRAME_RE.match(symbol)
         or CANCEL_FRAME_RE.match(symbol)
     )
-    if not match and dso.startswith("jitted-"):
+    if not match and os.path.basename(dso).startswith("jitted-"):
         match = PYTHON_FRAME_RE.match(symbol)
     return match[1] if match else symbol
 
@@ -255,7 +257,7 @@ def report_landmarks(name, reports, sampled, expected, *, required=False):
 
 def v8_function(frame):
     match = V8_FRAME_RE.match(frame[0])
-    return match[1] if match and frame[1].startswith("jitted-") else None
+    return match[1] if match and os.path.basename(frame[1]).startswith("jitted-") else None
 
 
 def report_v8(raw, injected):
@@ -332,24 +334,14 @@ def main():
             jit_reports.append(reports)
         if args.scenario in SCENARIOS:
             expected = SCENARIOS[args.scenario]
-            if args.scenario in ("fde_boundary", "stack_dump", "stack_dump_short"):
-                try:
-                    sampled, _ = perf_script(args.perf, data)
-                except RuntimeError as err:
-                    print(f"{name}: {err}", file=sys.stderr)
-                    checks_ok = False
-                    sampled = {}
-                sample_sets = (sampled,)
-            else:
-                # Either backend can identify a sample whose other chain is empty.
-                sample_sets = (samples for samples, _ in reports.values())
+            try:
+                sampled, _ = perf_script(args.perf, data)
+            except RuntimeError as err:
+                print(f"{name}: {err}", file=sys.stderr)
+                checks_ok = False
+                sampled = {}
             scenario_keys = sorted(
-                {
-                    key
-                    for samples in sample_sets
-                    for key, chain in samples.items()
-                    if chain and chain[0][0] == expected[0]
-                }
+                key for key, chain in sampled.items() if chain and chain[0][0] == expected[0]
             )
             for style, (samples, _) in reports.items():
                 if not check_scenario(
