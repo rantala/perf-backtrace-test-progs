@@ -8,6 +8,7 @@
  *   unlinked_dso: main > scenario_unlinked_dso > plugin_run (deleted .so) > dl_cb > spin
  *   same_basename: plugin_run in plugins/{a,b}/libplugin.so, mapped simultaneously
  *   dlmopen:      main > scenario_dlmopen > plugin_run (LM_ID_NEWLM) > plugin_b_inner > dl_cb > spin
+ *   newline_dso:  main > scenario_newline_dso > plugin_run (DSO path with space and newline) > dl_cb > spin
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -207,13 +208,61 @@ NOINLINE void scenario_same_basename(void)
 		dlclose(handles[i]);
 }
 
+NOINLINE void scenario_newline_dso(void)
+{
+	char src[PATH_MAX + 32], dir[] = "/tmp/perf-nl-XXXXXX", path[PATH_MAX + 64];
+	unsigned long (*run)(work_cb_t cb, unsigned long n);
+	int fd;
+	void *h;
+
+	if (!mkdtemp(dir)) {
+		perror("mkdtemp");
+		exit(1);
+	}
+	snprintf(src, sizeof(src), "%s/libplugin-a.so", exe_dir);
+	snprintf(path, sizeof(path), "%s/lib plugin\nname.so", dir);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (fd < 0) {
+		perror("open newline dso");
+		rmdir(dir);
+		exit(1);
+	}
+	copy_file(src, fd);
+	close(fd);
+
+	h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+	if (!h) {
+		fprintf(stderr, "dlopen(newline dso): %s\n", dlerror());
+		unlink(path);
+		rmdir(dir);
+		exit(1);
+	}
+	run = (unsigned long (*)(work_cb_t, unsigned long))dlsym(h, "plugin_run");
+	if (!run) {
+		fprintf(stderr, "dlsym: %s\n", dlerror());
+		dlclose(h);
+		unlink(path);
+		rmdir(dir);
+		exit(1);
+	}
+	sink = run(dl_cb, iters);
+	dlclose(h);
+	unlink(path);
+	rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
+	const char *scenario = argc > 2 ? argv[2] : NULL;
 	/* With an explicit loader, /proc/self/exe refers to the loader. */
 	const char *execfn = (const char *)getauxval(AT_EXECFN);
 	char self[PATH_MAX];
 
+	if (argc > 3) {
+		fprintf(stderr, "Usage: %s [rounds [newline_dso]]\n", argv[0]);
+		return 2;
+	}
 	if (!execfn) {
 		fprintf(stderr, "AT_EXECFN is missing\n");
 		return 1;
@@ -223,6 +272,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	snprintf(exe_dir, sizeof(exe_dir), "%s", dirname(self));
+
+	if (scenario) {
+		if (strcmp(scenario, "newline_dso") != 0) {
+			fprintf(stderr, "Unknown scenario: %s\n", scenario);
+			return 2;
+		}
+		for (int r = 0; r < rounds; r++)
+			scenario_newline_dso();
+		return 0;
+	}
 
 	jit_fp_fn = make_jit_stub(jit_fp_code, sizeof(jit_fp_code));
 	jit_nofp_fn = make_jit_stub(jit_nofp_code, sizeof(jit_nofp_code));
