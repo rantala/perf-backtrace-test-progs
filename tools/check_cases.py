@@ -358,6 +358,38 @@ def main():
             )
         check(subprocess.run([b, "1"], capture_output=True).returncode == 0, f"{b}: smoke run failed")
 
+    # Verify inlines-cpp emits 4 concrete nested inline frames at the actual call instruction.
+    inl = args.bin / "inlines-cpp"
+    inl_raw = subprocess.check_output(["objdump", "-d", "--disassemble=_Z12inline_outerm", inl], text=True)
+    inl_call = re.search(
+        r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2}\s+)+)callq?\s+[0-9a-f]+ <_Z11inline_leafm>$",
+        inl_raw,
+        re.M,
+    )
+    expected_inlines = [
+        "inline_lv4(unsigned long)",
+        "inline_lv3(unsigned long)",
+        "inline_lv2(unsigned long)",
+        "inline_lv1(unsigned long)",
+        "inline_outer(unsigned long)",
+    ]
+    if inl_call:
+        call_addr = int(inl_call[1], 16)
+        call_len = len(inl_call[2].split())
+        for probe_addr in (call_addr, call_addr + call_len - 1):
+            lines = subprocess.check_output(
+                ["addr2line", "-ifC", "-e", inl, f"{probe_addr:#x}"],
+                text=True,
+            ).splitlines()
+            funcs = lines[0::2]
+            check(
+                funcs[: len(expected_inlines)] == expected_inlines,
+                f"{inl}: addr2line at {probe_addr:#x} returned {funcs}, expected {expected_inlines}",
+            )
+    else:
+        errors.append(f"{inl}: could not find call to _Z11inline_leafm inside _Z12inline_outerm")
+    check(subprocess.run([inl, "1"], capture_output=True).returncode == 0, f"{inl}: smoke run failed")
+
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")
     saved_pc = re.search(r"\blea\s+.*\(%rip\),%rax\s+#\s+([0-9a-f]+)", code)

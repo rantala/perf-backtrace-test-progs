@@ -605,6 +605,24 @@ make bin/fp-altstack bin/fp-altstack-control
 SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
 ```
 
+#### Deep C++ inline expansion (`inlines-cpp`) and `libdwfl` unwind sources
+
+- `inlines-cpp` nests four `always_inline` functions (`inline_lv1`..`inline_lv4`)
+  inside `inline_outer`, calling non-inlined `inline_leaf`, to test caller
+  (`pc - 1`) inline frame expansion across unwinders (`SCENARIO=cpp_inlines`).
+- `make bin/dwfl-sources` (requires `libdw` >= 0.193) builds a small helper
+  that uses `dwfl_frame_unwound_source()` to print whether `libdwfl` produced
+  each frame from `[eh_frame]`, `[dwarf]`, or `[ebl]` frame-pointer fallback:
+
+```sh
+make bin/inlines-cpp
+SCENARIO=cpp_inlines tools/run.sh inlines-cpp
+
+make check-dwfl-sources
+bin/dwfl-sources --delay-ms 30 -- bin/cfi-bridge-fp 50
+bin/dwfl-sources --delay-ms 30 -- bin/cfi-debug-bridge-both 50
+```
+
 #### Return address at the stack-dump limit
 
 The hot loop keeps its return address at bytes 4088 through 4095 of the

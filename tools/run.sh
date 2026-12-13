@@ -83,7 +83,7 @@ if [ -n "$SCENARIO" ]; then
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
 			dynamic-corner:newline_dso | cache-stress:cache_stress | \
-			cpp-*:coroutine_migrate | plugin-lifecycle:plugin_lifecycle | \
+			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_shlib | \
 			c-gcc-O2-align8-buildid:c_shlib | \
@@ -114,7 +114,7 @@ if [ $# -eq 0 ]; then
 			*.so | *.debug | *.dbg | bin/jitmove | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
 			bin/edge-s390x | bin/edge-loongarch64 | bin/edge-ppc64le | \
-			bin/edge-armhf-exidx | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-*) ;;
+			bin/edge-armhf-exidx | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | bin/dwfl-sources) ;;
 			*) set -- "$@" "${f#bin/}" ;;
 		esac
 	done
@@ -256,7 +256,7 @@ for p in "$@"; do
 		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | noreturn-end | \
+		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | noreturn-end | inlines-cpp | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")

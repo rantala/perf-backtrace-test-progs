@@ -83,7 +83,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
 	corner-gcc-O2-stackclash \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
-	cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
+	cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner cache-stress \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
@@ -101,7 +101,7 @@ check-m32-cases: m32-cases
 	python3 tools/check_cross.py $(BIN) m32
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end cfi-setloc-debugframe \
+	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
@@ -476,6 +476,17 @@ $(BIN)/cpp-%: src/cpp/workload.cpp | $(BIN)
 	$(call cpp_compiler,$*) $(call cpp_standard,$(call cpp_compiler,$*)) \
 		-$(lastword $(subst -, ,$*)) -g -pthread -o $@ $<
 
+$(BIN)/inlines-cpp: src/cpp/inlines.cpp | $(BIN)
+	g++ -O2 -g -o $@ $<
+
+$(BIN)/dwfl-sources: tools/dwfl_sources.c | $(BIN)
+	gcc -O2 -g -Wall -Wextra -o $@ $< -ldw -lelf
+
+check-dwfl-sources: $(BIN)/dwfl-sources $(BIN)/cfi-bridge-fp $(BIN)/cfi-debug-bridge-both $(BIN)/c-gcc-O2
+	$(BIN)/dwfl-sources --delay-ms 30 -- $(BIN)/cfi-bridge-fp 50 | grep -q 'outer.*\[ebl\]'
+	$(BIN)/dwfl-sources --delay-ms 30 -- $(BIN)/cfi-debug-bridge-both 50 | grep -q 'outer.*\[dwarf\]'
+	$(BIN)/dwfl-sources --delay-ms 30 -- $(BIN)/c-gcc-O2 50 c_pthread | grep -q 'thread_fn.*\[eh_frame\]'
+
 RUST_SRC := src/rust/src/main.rs src/rust/Cargo.toml
 CARGO := cargo build --quiet --manifest-path src/rust/Cargo.toml
 
@@ -733,7 +744,7 @@ clean:
 	rm -rf $(BIN) build
 
 .PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases \
-	check-arch-edges check-host-edges check-more-edges check-bolt clean \
+	check-arch-edges check-host-edges check-more-edges check-bolt check-dwfl-sources clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:

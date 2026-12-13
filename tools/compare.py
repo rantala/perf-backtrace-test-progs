@@ -105,6 +105,15 @@ SCENARIOS = {
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),
     "fp_altstack": ("alt_spin", "high_bridge", "mid_caller"),
+    "cpp_inlines": (
+        "inline_leaf(unsigned long)",
+        "inline_lv4(unsigned long)",
+        "inline_lv3(unsigned long)",
+        "inline_lv2(unsigned long)",
+        "inline_lv1(unsigned long)",
+        "inline_outer(unsigned long)",
+        "main",
+    ),
     "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
     "proepi": (
         ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main"),
@@ -549,6 +558,7 @@ def main():
                             "ffi_sysv",
                             "second_rx",
                             "fp_altstack",
+                            "cpp_inlines",
                             "cache_stress",
                             "newline_dso",
                         ),
