@@ -32,18 +32,37 @@ ppc_entry:
 .cfi_startproc
 	mflr 0
 	std 0, 16(1)
+	.cfi_offset 65, 16
 	stdu 1, -32(1)
+	.cfi_def_cfa_offset 32
 	lis 3, 200000000@h
 	ori 3, 3, 200000000@l
+	bl ppc_backchain
+	nop
+	addi 1, 1, 32
+	.cfi_def_cfa_offset 0
+	ld 0, 16(1)
+	mtlr 0
+	.cfi_restore 65
+	blr
+.cfi_endproc
+	.localentry ppc_entry, .Lppc_local-ppc_entry
+.size ppc_entry, .-ppc_entry
+
+# CFI-less ELFv2 backchain frame: *r1 holds caller SP, 16(caller SP) holds LR.
+.globl ppc_backchain
+.type ppc_backchain, @function
+ppc_backchain:
+	mflr 0
+	std 0, 16(1)
+	stdu 1, -32(1)
 	bl spin
 	nop
 	addi 1, 1, 32
 	ld 0, 16(1)
 	mtlr 0
 	blr
-.cfi_endproc
-	.localentry ppc_entry, .Lppc_local-ppc_entry
-.size ppc_entry, .-ppc_entry
+.size ppc_backchain, .-ppc_backchain
 
 .globl spin
 .type spin, @function

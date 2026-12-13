@@ -63,6 +63,7 @@ CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
+FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
 EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
@@ -87,7 +88,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) \
-	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -102,7 +103,7 @@ check-m32-cases: m32-cases
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
-	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -375,6 +376,12 @@ $(BIN)/fp-stride-over: STRIDE_FLAGS := -DSTRIDE=16400
 $(BIN)/fp-stride-control: STRIDE_FLAGS := -DSTRIDE=16400 -DWITH_CFI
 $(FP_STRIDES): src/cfi/driver.c src/cfi/leaf.c src/cfi/stride.S | $(BIN)
 	gcc -O2 -g $(FP) -fasynchronous-unwind-tables $(STRIDE_FLAGS) -o $@ $^
+
+$(BIN)/fp-altstack: src/cfi/fp_altstack.c src/cfi/switch_call.S | $(BIN)
+	gcc -O2 -g0 $(FP) $(NOCFI) -fno-optimize-sibling-calls -o $@ $^
+
+$(BIN)/fp-altstack-control: src/cfi/fp_altstack.c src/cfi/switch_call.S | $(BIN)
+	gcc -O2 -g $(FP) -fasynchronous-unwind-tables -fno-optimize-sibling-calls -DWITH_CFI -o $@ $^
 
 $(BIN)/cfi-register-swap: REGISTER_MODE := 1
 $(BIN)/cfi-register-stack: REGISTER_MODE := 2
@@ -711,11 +718,14 @@ $(BIN)/edge-aarch64-sve: src/aarch64/sve.c | $(BIN)
 $(BIN)/edge-aarch64-scs: src/aarch64/scs.c src/aarch64/scs_ra.S | $(BIN)
 	clang $(AARCH64_EDGE_FLAGS) -fsanitize=shadow-call-stack -ffixed-x18 -o $@ $^
 
+$(BIN)/edge-aarch64-pac-bkey: src/aarch64/pac_bkey.c src/aarch64/pac_pc.S | $(BIN)
+	clang $(AARCH64_EDGE_FLAGS) -mbranch-protection=pac-ret+b-key -o $@ $^
+
 $(BIN)/cfi-jump: src/cfi/jump.c | $(BIN)
 	clang -O2 -flto -fsanitize=cfi -fvisibility=hidden -fuse-ld=lld -o $@ $<
 
 check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-x32 $(BIN)/edge-aarch64-gcs \
-	$(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs $(BIN)/cfi-jump
+	$(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs $(BIN)/edge-aarch64-pac-bkey $(BIN)/cfi-jump
 	python3 tools/check_cross.py $(BIN) more
 	$(BIN)/cfi-jump 1 cfi_jump
 

@@ -344,6 +344,20 @@ def main():
     )
     check(subprocess.run([nr_bin, "1"], capture_output=True).returncode == 0, f"{nr_bin}: smoke run failed")
 
+    # Verify fp-altstack (CFI-less FP across non-monotonic stack switch) and its CFI control.
+    for name, expect_cfi in (("fp-altstack", False), ("fp-altstack-control", True)):
+        b = args.bin / name
+        syms = function_ranges(b)
+        fdes = frame_entries(b)
+        for fn in ("alt_spin", "high_bridge", "mid_caller", "switch_call"):
+            lo, hi = syms[fn]
+            covered = any(s <= lo and hi <= e for s, e, _ in fdes)
+            check(
+                covered == expect_cfi,
+                f"{b}: {fn} CFI coverage={covered}, expected {expect_cfi}",
+            )
+        check(subprocess.run([b, "1"], capture_output=True).returncode == 0, f"{b}: smoke run failed")
+
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")
     saved_pc = re.search(r"\blea\s+.*\(%rip\),%rax\s+#\s+([0-9a-f]+)", code)

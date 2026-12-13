@@ -65,7 +65,7 @@ SCENARIOS = {
     "c_jal": ("spin", "riscv_c_jal", "_start"),
     "s390_backchain": ("spin", "s390x_backchain", "_start"),
     "la_frame": ("spin", "la_frame", "_start"),
-    "ppc_local": ("spin", "ppc_entry", "_start"),
+    "ppc_local": ("spin", "ppc_backchain", "ppc_entry", "_start"),
     "outermost": ("spin", "context_fn", "start_context"),
     "rseq_abort": ("spin", "rseq_abort", "main"),
     "tlsdesc": ("spin", "tls_touch", "main"),
@@ -104,6 +104,7 @@ SCENARIOS = {
 }
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),
+    "fp_altstack": ("alt_spin", "high_bridge", "mid_caller"),
     "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
     "proepi": (
         ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main"),
@@ -547,6 +548,7 @@ def main():
                             "ffi_win64",
                             "ffi_sysv",
                             "second_rx",
+                            "fp_altstack",
                             "cache_stress",
                             "newline_dso",
                         ),

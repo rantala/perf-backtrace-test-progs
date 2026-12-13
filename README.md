@@ -360,7 +360,7 @@ SCENARIO=ppc_local tools/run.sh edge-ppc64le
 
 - `s390_backchain` expects `spin → s390x_backchain → _start`. The wrapper stores the incoming `r15` at `0(r15)` and `r14`/`r15` in the caller's save area, then clears `r11`. The binary has `.eh_frame` and no `.eh_frame_hdr`. `s390x_sigreturn_tramp` is `lghi r1,173; svc 0`.
 - `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
-- `ppc_local` expects `spin → ppc_entry → _start`. The symbol's local entry is 8 bytes after the global entry. Those 8 bytes set up the TOC from `r12` and are outside every FDE.
+- `ppc_local` expects `spin → ppc_backchain → ppc_entry → _start`. `ppc_entry`'s local entry is 8 bytes after the global entry (outside every FDE) with full CFA+LR CFI, and `ppc_backchain` is a CFI-less ELFv2 backchain frame (`*r1` -> caller SP, `16(caller SP)` -> LR). Current `elfutils/backends/ppc64_unwind.c` emits the incoming LR before reading the backchain, which duplicates `ppc_backchain` when unwinding from `spin`.
 
 ### Outermost frames, rseq, and TLSDESC
 
@@ -390,6 +390,10 @@ make check-more-edges
   Clang's `-fsanitize=shadow-call-stack` code. `scs_clang` also spills the
   link register on the ordinary stack. Its callee `scs_ra_only` saves it
   only at `x18 - 8`, outside the recorded stack, then calls `scs_leaf`.
+- `edge-aarch64-pac-bkey` builds with `-mbranch-protection=pac-ret+b-key`
+  (emitting a `"zRB"` CIE augmentation and `DW_CFA_AARCH64_negate_ra_state`)
+  and pairs it with `pac_pc_fn`, which emits `DW_CFA_AARCH64_negate_ra_state_with_pc`
+  (`0x2c`, FEAT_PAuth_LR).
 - `cfi-jump` is Clang `-fsanitize=cfi` with LLD. That producer has emitted nested FDEs and then omitted the outer record from `.eh_frame_hdr`.
 
 ### Checking CFI scenarios
@@ -584,6 +588,21 @@ SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-ran
 make bin/cfi-expr-edge bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
 SCENARIO=noreturn_end tools/run.sh noreturn-end
+```
+
+#### Non-monotonic stack switch without CFI (`fp-altstack`)
+
+`fp-altstack` is built with frame pointers and no CFI (`-g0` + `NOCFI`).
+`mid_caller` switches `%rsp` upward to `high_bridge`, which switches `%rsp`
+downward to `alt_spin` so a single large stack dump (use the default
+`STACK=65528` in `tools/run.sh`, or `--stack-bytes 65536` with
+`bin/dwflst-sample`) contains all three frames while unwinding back to
+`mid_caller` sees `fp < sp`. `fp-altstack-control` keeps the same stack
+switches with full CFI.
+
+```sh
+make bin/fp-altstack bin/fp-altstack-control
+SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
 ```
 
 #### Return address at the stack-dump limit

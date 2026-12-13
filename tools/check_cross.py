@@ -535,9 +535,25 @@ def check_ppc64le_edge(binary):
         sys.exit(f"{binary}: CFI must begin at the local entry, not the TOC setup")
     if any(lo < start + 8 and start < hi for lo, hi in ranges):
         sys.exit(f"{binary}: the global entry must stay outside every FDE")
+    ppc_fde = re.search(
+        rf"FDE .* pc=0*{start + 8:x}\.\.0*{end:x}\n(.*?)(?:\n\n|\Z)",
+        frames,
+        re.S,
+    )
+    if (
+        not ppc_fde
+        or "DW_CFA_def_cfa_offset: 32" not in ppc_fde[1]
+        or not re.search(r"r65.*cfa\+16", ppc_fde[1])
+    ):
+        sys.exit(f"{binary}: ppc_entry FDE missing CFA+32 or LR save at cfa+16")
     for name in ("spin", "_start"):
         if not covered(ranges, *symbols[name]):
             sys.exit(f"{binary}: missing CFI on {name}")
+    if "ppc_backchain" not in symbols:
+        sys.exit(f"{binary}: missing CFI-less ppc_backchain symbol")
+    bc_start, bc_end = symbols["ppc_backchain"]
+    if overlaps(ranges, bc_start, bc_end):
+        sys.exit(f"{binary}: unexpected CFI on ppc_backchain")
 
 
 def check_arm_exidx_hole(binary):
@@ -605,6 +621,18 @@ def check_scs_edge(binary):
             sys.exit(f"{binary}: LR must be saved only on the shadow stack in {name}")
 
 
+def check_pac_bkey_edge(binary):
+    frames = frame_dump(binary)
+    if 'Augmentation:          "zRB"' not in frames:
+        sys.exit(f"{binary}: missing B-key PAC augmentation zRB")
+    bkey_cfi = function_cfi(binary, "pac_bkey_fn")
+    if "DW_CFA_AARCH64_negate_ra_state" not in bkey_cfi:
+        sys.exit(f"{binary}: missing DW_CFA_AARCH64_negate_ra_state in pac_bkey_fn")
+    pc_cfi = function_cfi(binary, "pac_pc_fn")
+    if "DW_CFA_AARCH64_negate_ra_state_with_pc" not in pc_cfi:
+        sys.exit(f"{binary}: missing DW_CFA_AARCH64_negate_ra_state_with_pc in pac_pc_fn")
+
+
 def check_cfi_jump(binary):
     frames = frame_dump(binary)
     if len(frame_ranges(frames)) < 2:
@@ -619,8 +647,9 @@ def check_more_edges(directory):
     check_gcs_edge(directory / "edge-aarch64-gcs")
     check_sve_edge(directory / "edge-aarch64-sve")
     check_scs_edge(directory / "edge-aarch64-scs")
+    check_pac_bkey_edge(directory / "edge-aarch64-pac-bkey")
     check_cfi_jump(directory / "cfi-jump")
-    print("armhf exidx hole, x32, GCS, SVE, shadow call stack, and Clang CFI checks passed.")
+    print("armhf exidx hole, x32, GCS, SVE, shadow call stack, PAC B-key/PC, and Clang CFI checks passed.")
 
 
 def check_standalone_edges(directory):

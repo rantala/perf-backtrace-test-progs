@@ -71,6 +71,7 @@ if [ -n "$SCENARIO" ]; then
 			cfi-debug-bridge-eh:mixed_cfi | cfi-debug-bridge-both:mixed_cfi | \
 			cfi-debug-bridge-hole:mixed_cfi | cfi-debug-bridge-side:mixed_cfi | \
 			fp-stride-limit:mixed_cfi | fp-stride-over:mixed_cfi | fp-stride-control:mixed_cfi | \
+			fp-altstack:fp_altstack | fp-altstack-control:fp_altstack | \
 			fde-nested:fde_nested | fde-nested-control:fde_nested | \
 			fde-nested:fde_nested_tail | fde-nested-control:fde_nested_tail | \
 			fde-nested-nohdr-inner:fde_nested | fde-nested-nohdr-inner:fde_nested_tail | \
@@ -253,7 +254,8 @@ for p in "$@"; do
 		edge-riscv64-zcmp | edge-riscv64-zcmp-wide | edge-riscv64-zcmt | \
 		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | \
 		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
-		cfi-register-* | fp-stride-* | fde-overlap | fde-zero-range | \
+		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
+		fde-overlap | fde-zero-range | \
 		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | noreturn-end | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)
