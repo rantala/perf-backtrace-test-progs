@@ -63,7 +63,8 @@ CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
-FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer)
+FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
+EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
 SECOND_RX := $(addprefix $(BIN)/second-rx-,segment control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
@@ -86,7 +87,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) \
-	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -101,7 +102,7 @@ check-m32-cases: m32-cases
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
-	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -389,9 +390,28 @@ $(BIN)/fde-nested: FDE_FLAGS := -Wa,--defsym,NESTED=1
 $(BIN)/fde-nested-control: FDE_FLAGS := -Wa,--defsym,NESTED=0
 $(BIN)/fde-nested-nohdr-inner: FDE_FLAGS := -Wa,--defsym,NESTED=1 -Wl,--no-eh-frame-hdr
 $(BIN)/fde-nested-nohdr-outer: FDE_FLAGS := -Wa,--defsym,NESTED=1,--defsym,OUTER_FIRST=1 -Wl,--no-eh-frame-hdr
-$(FDE_CASES): src/cfi/driver.c src/cfi/overlap.s | $(BIN)
+$(filter-out $(BIN)/fde-zero-range,$(FDE_CASES)): src/cfi/driver.c src/cfi/overlap.s | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=lld \
 		-Wl,--no-rosegment $(FDE_FLAGS) -o $@ $^
+
+$(BIN)/fde-zero-range: src/cfi/driver.c src/cfi/leaf.c src/cfi/zero_range.S | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=lld \
+		-Wl,--no-rosegment,--no-eh-frame-hdr -o $@ $^
+
+$(BIN)/eh-split-phdr-control: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c | $(BIN)
+	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=bfd \
+		-Wl,--section-start=.eh_frame=0x500000 -o $@ $^
+
+$(BIN)/eh-split-phdr-sstrip: $(BIN)/eh-split-phdr-control tools/sstrip.py | $(BIN)
+	cp $< $@
+	python3 tools/sstrip.py -z $@
+
+$(BIN)/eh-omit-table: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c tools/patch_eh_hdr.py | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $(filter %.c,$^)
+	python3 tools/patch_eh_hdr.py $@
+
+$(BIN)/cfi-dwarf64: src/cfi/driver.c src/cfi/leaf.c src/cfi/dwarf64.S | $(BIN)
+	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
 
 $(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
 	gcc -O2 -g -o $@ $^

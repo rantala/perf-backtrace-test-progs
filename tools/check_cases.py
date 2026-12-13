@@ -205,6 +205,89 @@ def main():
         res = subprocess.run([args.bin / name, "1", "fde_nested_tail"], capture_output=True, text=True)
         check(res.returncode == 0, f"{name} fde_nested_tail: {res.stderr.strip()}")
 
+    # Verify zero-range FDE before live FDE, split PT_LOAD .eh_frame, omitted search table, and DWARF-64 .debug_frame.
+    zr = args.bin / "fde-zero-range"
+    zr_syms = function_ranges(zr)
+    zr_bridge = zr_syms["bridge"]
+    zr_raw = subprocess.check_output(["readelf", "-wfN", zr], text=True)
+    zr_fdes = [(int(lo, 16), int(hi, 16)) for lo, hi in re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", zr_raw)]
+    check(
+        ".eh_frame_hdr" not in subprocess.check_output(["readelf", "-WS", zr], text=True)
+        and (zr_bridge[0], zr_bridge[0]) in zr_fdes
+        and any(lo == zr_bridge[0] and hi >= zr_bridge[1] for lo, hi in zr_fdes)
+        and zr_fdes.index((zr_bridge[0], zr_bridge[0])) < next(
+            i for i, (lo, hi) in enumerate(zr_fdes) if lo == zr_bridge[0] and hi >= zr_bridge[1]
+        ),
+        f"{zr}: expected zero-range FDE before live FDE covering bridge",
+    )
+    check(subprocess.run([zr, "1"], capture_output=True).returncode == 0, f"{zr}: smoke run failed")
+
+    split_ctrl = args.bin / "eh-split-phdr-control"
+    split_secs = subprocess.check_output(["readelf", "-WS", split_ctrl], text=True)
+    m_eh = re.search(r"\.eh_frame\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)", split_secs)
+    m_hdr = re.search(r"\.eh_frame_hdr\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)", split_secs)
+    check(
+        m_eh is not None and m_hdr is not None
+        and (int(m_eh[1], 16) - int(m_eh[2], 16)) != (int(m_hdr[1], 16) - int(m_hdr[2], 16)),
+        f"{split_ctrl}: expected distinct vaddr-offset deltas for .eh_frame and .eh_frame_hdr",
+    )
+    split_sstrip = args.bin / "eh-split-phdr-sstrip"
+    check(
+        "Number of section headers:         0"
+        in subprocess.check_output(["readelf", "-h", split_sstrip], text=True),
+        f"{split_sstrip}: expected stripped section headers",
+    )
+    for b in (split_ctrl, split_sstrip):
+        check(subprocess.run([b, "1"], capture_output=True).returncode == 0, f"{b}: smoke run failed")
+
+    omit = args.bin / "eh-omit-table"
+    omit_secs = subprocess.check_output(["readelf", "-WS", omit], text=True)
+    m_ohdr = re.search(
+        r"^\s*\[\s*\d+\]\s+\.eh_frame_hdr\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)",
+        omit_secs,
+        re.M,
+    )
+    m_oeh = re.search(
+        r"^\s*\[\s*\d+\]\s+\.eh_frame\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)",
+        omit_secs,
+        re.M,
+    )
+    if m_ohdr and m_oeh:
+        hdr_va, hdr_off, hdr_sz = (int(v, 16) for v in m_ohdr.groups())
+        eh_va = int(m_oeh[1], 16)
+        hdr_bytes = omit.read_bytes()[hdr_off : hdr_off + hdr_sz]
+        ptr_ok = (
+            hdr_sz >= 8
+            and hdr_bytes[1] == 0x1B
+            and hdr_va + 4 + int.from_bytes(hdr_bytes[4:8], "little", signed=True) == eh_va
+        )
+        check(
+            hdr_sz >= 8 and hdr_bytes[0] == 1 and hdr_bytes[2] == 0xFF and hdr_bytes[3] == 0xFF and ptr_ok,
+            f"{omit}: expected v1 .eh_frame_hdr with DW_EH_PE_omit count/table and valid eh_frame_ptr",
+        )
+    else:
+        errors.append(f"{omit}: missing .eh_frame_hdr or .eh_frame section")
+    check(subprocess.run([omit, "1"], capture_output=True).returncode == 0, f"{omit}: smoke run failed")
+
+    d64 = args.bin / "cfi-dwarf64"
+    d64_eh, _, d64_dbg = subprocess.check_output(["objdump", "-WFN", d64], text=True).partition(
+        "Contents of the .debug_frame section:"
+    )
+    d64_bridge = function_ranges(d64)["bridge"]
+    check(
+        "ffffffffffffffff CIE" in d64_dbg
+        and any(
+            int(lo, 16) <= d64_bridge[0] and d64_bridge[1] <= int(hi, 16)
+            for lo, hi in re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", d64_dbg)
+        )
+        and not any(
+            int(lo, 16) <= d64_bridge[0] and d64_bridge[1] <= int(hi, 16)
+            for lo, hi in re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", d64_eh)
+        ),
+        f"{d64}: expected bridge covered only by a 64-bit DWARF .debug_frame CIE/FDE",
+    )
+    check(subprocess.run([d64, "1"], capture_output=True).returncode == 0, f"{d64}: smoke run failed")
+
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")
     saved_pc = re.search(r"\blea\s+.*\(%rip\),%rax\s+#\s+([0-9a-f]+)", code)

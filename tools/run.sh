@@ -73,7 +73,9 @@ if [ -n "$SCENARIO" ]; then
 			fde-nested:fde_nested_tail | fde-nested-control:fde_nested_tail | \
 			fde-nested-nohdr-inner:fde_nested | fde-nested-nohdr-inner:fde_nested_tail | \
 			fde-nested-nohdr-outer:fde_nested | fde-nested-nohdr-outer:fde_nested_tail | \
-			fde-overlap:fde_overlap | cfi-edge:fde_boundary | \
+			fde-overlap:fde_overlap | fde-zero-range:mixed_cfi | \
+			eh-split-phdr-control:mixed_cfi | eh-split-phdr-sstrip:mixed_cfi | \
+			eh-omit-table:mixed_cfi | cfi-dwarf64:mixed_cfi | cfi-edge:fde_boundary | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
@@ -249,7 +251,8 @@ for p in "$@"; do
 		edge-riscv64-zcmp | edge-riscv64-zcmp-wide | edge-riscv64-zcmt | \
 		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | \
 		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
-		cfi-register-* | fp-stride-* | fde-overlap | \
+		cfi-register-* | fp-stride-* | fde-overlap | fde-zero-range | \
+		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")

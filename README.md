@@ -91,6 +91,8 @@ individual case.
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
+(requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`, binutils,
+and `libffi` development files)
 and checks recursion, indirect virtual calls, callback frames, stack sizes,
 and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
 to verify which overlapping FDE the index selects. It exercises direct and
@@ -535,6 +537,30 @@ its cache, but fails when `fde_tail` is unwound first (or replayed alone
 with `perf script --time`). `fde-nested-nohdr-inner` and
 `fde-nested-nohdr-outer` omit `.eh_frame_hdr` with identical code and
 swapped FDE order in `.eh_frame`, exposing linear-scan order sensitivity.
+
+#### `.eh_frame_hdr` and CFI container edges
+
+Four fixtures using `SCENARIO=mixed_cfi` (`leaf → bridge → outer → main`)
+isolate table-container edge cases found in `libdw` and `libunwind`:
+
+- `eh-split-phdr-control` and `eh-split-phdr-sstrip` link `.eh_frame` at a
+  separate `PT_LOAD` segment (`vaddr - offset` differs from `.eh_frame_hdr`).
+  Stripping section headers (`sstrip`) forces lookup through `PT_GNU_EH_FRAME`
+  where unwinders that assume a shared `PT_LOAD` bias compute the wrong file
+  offset.
+- `eh-omit-table` patches `.eh_frame_hdr` (`tools/patch_eh_hdr.py`) with
+  `DW_EH_PE_omit` (`0xff`) for both FDE count and table encoding, requiring a
+  fallback from the header to a linear `.eh_frame` scan.
+- `fde-zero-range` emits an unindexed `.eh_frame` with a zero-length
+  (`start == end`) FDE immediately before the live FDE covering `bridge`.
+- `cfi-dwarf64` encodes `bridge`'s CFI only in a 64-bit DWARF v4
+  `.debug_frame` CIE/FDE (`0xffffffff` length escape and 64-bit CIE ID).
+
+```sh
+make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
+    bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64
+SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
+```
 
 #### Return address at the stack-dump limit
 
