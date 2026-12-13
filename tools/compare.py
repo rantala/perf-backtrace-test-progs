@@ -193,9 +193,12 @@ BOUNDED_STOP_SCENARIOS = {
 
 
 def perf_script(
-    perf, data, style=None, *, keep_ip=False, symfs=None, no_inline=False
+    perf, data, style=None, *, keep_ip=False, symfs=None, buildid_dir=None, no_inline=False
 ):
-    cmd = [perf, "script", "--ns"]
+    cmd = [perf]
+    if buildid_dir:
+        cmd.extend(["--buildid-dir", buildid_dir])
+    cmd.extend(["script", "--ns"])
     if no_inline:
         cmd.append("--no-inline")
     if symfs:
@@ -477,6 +480,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--perf", default="perf")
     ap.add_argument("--symfs", help="root containing the recorded executables and libraries")
+    ap.add_argument("--buildid-dir", help="perf build-id cache directory")
     ap.add_argument(
         "--no-inline", action="store_true", help="disable inline frame expansion"
     )
@@ -534,6 +538,7 @@ def main():
                     data,
                     style,
                     symfs=args.symfs,
+                    buildid_dir=args.buildid_dir,
                     no_inline=args.no_inline,
                 )
             except RuntimeError as err:
@@ -546,7 +551,7 @@ def main():
         if args.scenario in SCENARIOS:
             try:
                 sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, no_inline=args.no_inline
+                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
                 )
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
@@ -567,7 +572,7 @@ def main():
         if args.scenario in LANDMARK_SCENARIOS:
             try:
                 sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, no_inline=args.no_inline
+                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
                 )
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
@@ -594,7 +599,7 @@ def main():
             leaf_sym = allowed_spec[0]
             try:
                 sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, no_inline=args.no_inline
+                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
                 )
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
@@ -700,7 +705,7 @@ def main():
     if args.python:
         try:
             sampled, _ = perf_script(
-                args.perf, args.data[1], symfs=args.symfs, no_inline=args.no_inline
+                args.perf, args.data[1], symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
             )
         except RuntimeError as err:
             print(err, file=sys.stderr)

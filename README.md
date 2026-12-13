@@ -1064,6 +1064,24 @@ Both unwinders must also recover the matching caller. Increase `ROUNDS` for
 longer runs. The recording directory contains the PID and range files for
 rechecking with `tools/check_same_address.py`.
 
+### Local `debuginfod` separate `.debug_frame`
+
+`tools/run-debuginfod.sh` builds a stripped C executable and shared library
+whose workload functions have no runtime `.eh_frame` FDEs, no `.debug_frame`,
+and no `.gnu_debuglink` (only CRT startup objects retain `.eh_frame`), serves
+their split `.debug` files using `debuginfod -F` when installed (or
+`tools/debuginfod_server.py` on `127.0.0.1` otherwise), waits until both build
+IDs are indexed, and records twice into isolated `--buildid-dir` directories
+with explicit `PERF_CONFIG=/dev/null` and cleared `DEBUGINFOD_URLS` for the
+control. It verifies that the control fails to recover stripped callers while
+the `--debuginfod` replay recovers `c_shlib`, and runs `bin/dwfl-sources`
+directly against `DEBUGINFOD_URLS` if built. `RECORD_PERF` must be a `perf`
+binary built with `libdebuginfod` support (`HAVE_DEBUGINFOD_SUPPORT`).
+
+```sh
+RECORD_PERF=/usr/bin/perf PERF=/path/to/perf EVENT=cpu-clock:u tools/run-debuginfod.sh
+```
+
 ### Memory checking
 
 `tools/memcheck.py` runs `perf script` with each unwinder over the given
@@ -1090,8 +1108,6 @@ Further fixtures and tools that could be added.
 
 Programs and toolchains:
 
-- CFI only in separate debug information served by a local
-  `debuginfod -F` server.
 - A UPX-packed program, which unpacks itself into anonymous memory.
   Endpoint security software may kill and quarantine packed executables.
 

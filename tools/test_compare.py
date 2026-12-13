@@ -499,6 +499,17 @@ print('    401030 _start (/tmp/prog)')
         self.assertIn("no user frames", self.compare("empty.data", write=True, code=1))
         self.assertFalse(self.baseline.exists())
 
+    def test_buildid_dir_passed_before_script(self):
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "assert sys.argv[1:4] == ['--buildid-dir', '/tmp/bid', 'script'], sys.argv\n"
+            "print('123 1.0:')\n"
+            "print('    401000 spin (/tmp/prog)')\n"
+        )
+        self.perf.chmod(0o755)
+        self.compare("prog.data", "--buildid-dir", "/tmp/bid", write=True)
+
     def test_bounded_stop_scenario(self):
         self.perf.write_text(
             "#!/usr/bin/env python3\n"
