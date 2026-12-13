@@ -38,10 +38,14 @@ def frame_entries(binary):
     return entries
 
 
+def row_at(rows, pc):
+    return next((rules for addr, rules in reversed(rows) if addr <= pc), [])
+
+
 def frame_row(binary, pc):
     for start, end, rows in frame_entries(binary):
         if start <= pc < end:
-            return next((rules for addr, rules in reversed(rows) if addr <= pc), [])
+            return row_at(rows, pc)
     return []
 
 
@@ -71,6 +75,36 @@ def check_overlap(binary, check):
         len(ranges) == 2 and indexed == [ranges[0][1]]
         and start <= prefix < prefix_end == ranges[0][0] == tail < tail_end <= ranges[1][0],
         f"{binary}: expected both FDEs at the prefix and only the unindexed FDE at the tail",
+    )
+
+
+def check_nested(binary, check, *, control):
+    symbols = function_ranges(binary)
+    start, _ = symbols["bridge"]
+    prefix, prefix_end = symbols["fde_prefix"]
+    inner, inner_end = symbols["fde_inner"]
+    tail, tail_end = symbols["fde_tail"]
+    entries = []
+    for lo, hi, rows in frame_entries(binary):
+        if lo >= tail_end or hi <= start:
+            continue
+        entries.append((lo, hi))
+        # Check each covering FDE independently where their ranges overlap.
+        for pc in (prefix, inner, tail):
+            if lo <= pc < hi:
+                row = row_at(rows, pc)
+                check(row == ["rsp+48", "c-8"],
+                      f"{binary}: unexpected rules at {pc:#x} in FDE starting at {lo:#x}: {row}")
+    entries.sort()
+    unwind = subprocess.check_output(["llvm-readelf", "--unwind", binary], text=True)
+    locations = re.findall(r"initial_location: (0x\w+)\s+address:", unwind)
+    indexed = [int(pc, 16) for pc in locations if start <= int(pc, 16) < tail_end]
+    check(
+        start < prefix < prefix_end == inner < inner_end == tail < tail_end
+        and entries and entries[0][0] == start and entries[0][1] >= tail_end
+        and entries[1:] == ([] if control else [(inner, tail)])
+        and indexed == ([start] if control else [start, inner]),
+        f"{binary}: unexpected FDE ranges {entries} or index {indexed}",
     )
 
 
@@ -124,13 +158,14 @@ def main():
                 f"{corner}: {symbol} needs an rsp-based CFA in [{low}, {high}) at spin, got {row}",
             )
 
-    for variant in ("control", "fp", "frameless"):
-        binary = args.bin / f"cfi-bridge-{variant}"
+    for name in ("cfi-bridge-control", "cfi-bridge-fp", "cfi-bridge-frameless",
+                 "fp-stride-limit", "fp-stride-over", "fp-stride-control"):
+        binary = args.bin / name
         symbols = function_ranges(binary)
         entries = frame_entries(binary)
         for symbol in ("main", "outer", "leaf", "bridge"):
             start, end = symbols[symbol]
-            if symbol == "bridge" and variant != "control":
+            if symbol == "bridge" and not name.endswith("-control"):
                 check(
                     all(hi <= start or end <= lo for lo, hi, _ in entries),
                     f"{binary}: unexpected FDE in bridge",
@@ -140,10 +175,19 @@ def main():
                     any(lo <= start and end <= hi for lo, hi, _ in entries),
                     f"{binary}: missing FDE for {symbol}",
                 )
-        has_fp = re.search(r"\bmovq?\s+%rsp,%rbp", disassemble(binary, "bridge"))
-        check(bool(has_fp) == (variant != "frameless"), f"{binary}: unexpected bridge prologue")
+        code = disassemble(binary, "bridge")
+        has_fp = re.search(r"\bmovq?\s+%rsp,%rbp", code)
+        check(bool(has_fp) == (name != "cfi-bridge-frameless"), f"{binary}: unexpected bridge prologue")
+        if name.startswith("fp-stride-"):
+            stride = 16384 if name == "fp-stride-limit" else 16400
+            check(re.search(rf"\bsubq?\s+\${stride - 16:#x},%rsp", code),
+                  f"{binary}: unexpected stack allocation for {stride}-byte stride")
+            # The bridge checks the distance to the live caller's frame pointer.
+            subprocess.run([binary, "1"], check=True)
 
     check_overlap(args.bin / "fde-overlap", check)
+    check_nested(args.bin / "fde-nested", check, control=False)
+    check_nested(args.bin / "fde-nested-control", check, control=True)
 
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")

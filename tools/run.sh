@@ -49,6 +49,8 @@ if [ -n "$SCENARIO" ]; then
 			ffi-callback:ffi_win64 | ffi-callback:ffi_sysv | \
 			cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
 			cfi-bridge-control:mixed_cfi | cfi-bridge-fp:mixed_cfi | cfi-bridge-frameless:mixed_cfi | \
+			fp-stride-limit:mixed_cfi | fp-stride-over:mixed_cfi | fp-stride-control:mixed_cfi | \
+			fde-nested:fde_nested | fde-nested-control:fde_nested | \
 			fde-overlap:fde_overlap | cfi-edge:fde_boundary | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			cpp-*:coroutine_migrate | plugin-lifecycle:plugin_lifecycle | \
@@ -163,7 +165,8 @@ for p in "$@"; do
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;
-		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-register-* | fde-overlap) ;;
+		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-register-* | fp-stride-* | \
+		fde-overlap | fde-nested | fde-nested-control) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;

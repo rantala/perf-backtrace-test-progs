@@ -71,10 +71,12 @@ individual case.
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, and hot prologue/epilogue transitions |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
+| `fp-stride-{limit,over,control}` | frame-pointer fallback at 16 KiB and 16 bytes beyond it, with a matching full-CFI control |
 | `cfi-register-{swap,stack}` | two live CFA registers recovered from each other or from separate stack slots |
 | `namespace-hops` | four calls through two live instances of the same DSO, checked against each instance's address range |
 | `ffi-callback` | outbound libffi call and closure using either the Microsoft x64 or System V AMD64 ABI, requires libffi development headers |
 | `fde-overlap` | two FDEs at the same start address with different lengths and an index pointing to the shorter record |
+| `fde-nested`, `fde-nested-control` | three hot loops in one frame, with or without a second indexed FDE covering the middle loop |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle and unmapped return address |
 | `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, and two simultaneously mapped copies of `libplugin.so` with different build IDs and CFI |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
@@ -218,6 +220,25 @@ SCENARIO=mixed_cfi tools/run.sh cfi-bridge-control cfi-bridge-fp
 SCENARIO=mixed_cfi tools/run.sh cfi-bridge-frameless
 ```
 
+#### Frame-pointer fallback at 16 KiB
+
+These programs use the same `mixed_cfi` check. After unwinding `leaf`,
+the distance from the stack pointer in `bridge` to the saved value of
+`outer`'s frame pointer is 16,384 bytes in `limit` and 16,400 bytes in
+`over`. Both omit CFI for `bridge`. The control restores CFI at 16,400
+bytes. The bridge checks the distance at runtime and touches the whole
+allocation so perf can copy it. Use the default 65,528-byte stack dump.
+
+```sh
+make bin/fp-stride-limit bin/fp-stride-over bin/fp-stride-control
+SCENARIO=mixed_cfi tools/run.sh fp-stride-limit fp-stride-control
+SCENARIO=mixed_cfi tools/run.sh fp-stride-over
+```
+
+The x86-64 libunwind frame-pointer heuristic accepts up to 16 KiB.
+Expect a nonzero exit if either backend stops at `bridge` in the
+over-limit run. The two other runs should reach `outer` and `main`.
+
 #### Two FDEs with the same start address
 
 The two records agree on the unwind rules throughout their shared
@@ -231,6 +252,23 @@ the loops separately and requires samples in both.
 make bin/fde-overlap
 SCENARIO=fde_overlap tools/run.sh fde-overlap
 ```
+
+#### Nested FDEs with distinct start addresses
+
+One FDE covers three consecutive loops in the same frame. The nested
+build adds an indexed FDE for just the middle loop, with identical
+unwind rules. For a sample in `fde_tail`, the closest preceding index
+entry points to the expired inner record. The outer record still covers
+the sample. The control keeps the same loops with only the outer record.
+
+```sh
+make bin/fde-nested-control bin/fde-nested
+SCENARIO=fde_nested tools/run.sh fde-nested-control fde-nested
+```
+
+The checker requires samples in `fde_prefix`, `fde_inner` and `fde_tail`.
+Each must unwind directly to `outer` and then `main`. Skipping these
+callers fails the check even if the unwinder reaches `_start`.
 
 #### Return address at the stack-dump limit
 

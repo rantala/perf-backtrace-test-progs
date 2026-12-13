@@ -51,6 +51,11 @@ SCENARIOS = {
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "fde_overlap": (("fde_prefix", "outer", "main"), ("fde_tail", "outer", "main")),
+    "fde_nested": (
+        ("fde_prefix", "outer", "main"),
+        ("fde_inner", "outer", "main"),
+        ("fde_tail", "outer", "main"),
+    ),
     "fde_boundary": ("fde_boundary_leaf", "cfi_fde_boundary", "main"),
     "stack_dump": ("stack_dump_leaf", "cfi_stack_dump"),
     "stack_dump_short": ("stack_dump_leaf",),

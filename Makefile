@@ -53,6 +53,8 @@ MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
+FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
+FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
 M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
@@ -67,7 +69,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	cfi-edge cfi-edge-debugframe cfi-cycle dynamic-corner \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
-	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) $(BIN)/fde-overlap
+	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) $(FDE_CASES) $(FP_STRIDES)
 
 all: $(ALL)
 
@@ -76,7 +78,8 @@ toolchain-cases: $(TOOLCHAIN_CASES) $(UNWIND_CORNERS)
 m32-cases: $(M32_CASES)
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile fde-overlap) $(CFI_BRIDGES)
+	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile) \
+	$(CFI_BRIDGES) $(FDE_CASES) $(FP_STRIDES)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -244,6 +247,12 @@ build/frame/bridge-%.o: src/cfi/bridge.c | build/frame
 $(CFI_BRIDGES): $(BIN)/cfi-bridge-%: src/cfi/driver.c src/cfi/leaf.c build/frame/bridge-%.o | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
 
+$(BIN)/fp-stride-limit: STRIDE_FLAGS := -DSTRIDE=16384
+$(BIN)/fp-stride-over: STRIDE_FLAGS := -DSTRIDE=16400
+$(BIN)/fp-stride-control: STRIDE_FLAGS := -DSTRIDE=16400 -DWITH_CFI
+$(FP_STRIDES): src/cfi/driver.c src/cfi/leaf.c src/cfi/stride.S | $(BIN)
+	gcc -O2 -g $(FP) -fasynchronous-unwind-tables $(STRIDE_FLAGS) -o $@ $^
+
 $(BIN)/cfi-register-swap: REGISTER_MODE := 1
 $(BIN)/cfi-register-stack: REGISTER_MODE := 2
 $(BIN)/cfi-register-swap $(BIN)/cfi-register-stack: experiments/register-rules/main.c \
@@ -260,9 +269,11 @@ $(BIN)/ffi-callback: experiments/runtime/ffi_matrix.c | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -o $@ $< -lffi
 
 # Keep text VA equal to file offset to isolate FDE lookup from load-bias handling.
-$(BIN)/fde-overlap: src/cfi/driver.c src/cfi/overlap.s | $(BIN)
+$(BIN)/fde-nested: FDE_FLAGS := -Wa,--defsym,NESTED=1
+$(BIN)/fde-nested-control: FDE_FLAGS := -Wa,--defsym,NESTED=0
+$(FDE_CASES): src/cfi/driver.c src/cfi/overlap.s | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=lld \
-		-Wl,--no-rosegment -o $@ $^
+		-Wl,--no-rosegment $(FDE_FLAGS) -o $@ $^
 
 $(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
 	gcc -O2 -g -o $@ $^

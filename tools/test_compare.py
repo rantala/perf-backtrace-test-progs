@@ -255,6 +255,7 @@ else:
             for scenario, frames, diagnostic in (
                 ("mixed_cfi", ("leaf", "bridge", "_start"), "0/1 chains matched"),
                 ("fde_overlap", ("fde_prefix", "outer", "main", "_start"), "no samples in fde_tail"),
+                ("fde_nested", ("fde_prefix", "outer", "main", "_start"), "no samples in fde_inner"),
             ):
                 with self.subTest(scenario=scenario):
                     report = "123 1.234:\n" + "".join(f"    401000 {name} (/exe)\n" for name in frames)
