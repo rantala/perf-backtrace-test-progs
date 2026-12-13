@@ -590,10 +590,27 @@ $(BIN)/edge-riscv64-zcmt: src/riscv64/zcmt.S | $(BIN)
 $(BIN)/edge-riscv32-cjal: src/riscv32/cjal.S | $(BIN)
 	$(CROSS_RISCV32_CC) -march=rv32imac -mabi=ilp32 -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
+# Standalone edges. Clang is the default so they build without a libc sysroot.
+EDGE_S390X_CC ?= $(shell command -v s390x-linux-gnu-gcc >/dev/null && echo s390x-linux-gnu-gcc || echo "clang --target=s390x-linux-gnu -fuse-ld=lld")
+EDGE_LOONGARCH64_CC ?= $(shell command -v loongarch64-linux-gnu-gcc >/dev/null && echo loongarch64-linux-gnu-gcc || echo "clang --target=loongarch64-linux-gnu -fuse-ld=lld")
+EDGE_PPC64LE_CC ?= $(shell command -v powerpc64le-linux-gnu-gcc >/dev/null && echo powerpc64le-linux-gnu-gcc || echo "clang --target=powerpc64le-linux-gnu -fuse-ld=lld")
+
+$(BIN)/edge-s390x: src/s390x/edge.S | $(BIN)
+	$(EDGE_S390X_CC) -nostdlib -static -Wl,--no-eh-frame-hdr -o $@ $<
+
+$(BIN)/edge-loongarch64: src/loongarch64/edge.S | $(BIN)
+	$(EDGE_LOONGARCH64_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+
+$(BIN)/edge-ppc64le: src/ppc64le/edge.S | $(BIN)
+	$(EDGE_PPC64LE_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+
+check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le
+	python3 tools/check_cross.py $(BIN) edges
+
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases clean \
+.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases check-arch-edges clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:

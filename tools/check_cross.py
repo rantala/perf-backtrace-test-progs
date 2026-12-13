@@ -56,7 +56,8 @@ def function_ranges(binary):
         if len(fields) >= 8 and fields[3] == "FUNC":
             start = int(fields[1], 16)
             size = int(fields[2], 0)
-            name = fields[7].split("@", 1)[0]
+            # ELFv2 prints "[<localentry>: N]" before the section index.
+            name = fields[-1].split("@", 1)[0]
             if start and size:
                 ranges[name] = (start, start + size)
     return ranges
@@ -457,11 +458,102 @@ def check_edge(directory, arch):
                 sys.exit(f"{binary}: missing {label} symbol")
 
 
+def text_image(binary, headers):
+    text = re.search(r"\.text\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)", headers)
+    if not text:
+        sys.exit(f"{binary}: missing .text")
+    bias = int(text[1], 16) - int(text[2], 16)
+    return binary.read_bytes(), bias
+
+
+def covered(ranges, start, end):
+    return any(lo <= start and end <= hi for lo, hi in ranges)
+
+
+def overlaps(ranges, start, end):
+    return any(lo < end and start < hi for lo, hi in ranges)
+
+
+def check_s390x_edge(binary):
+    headers = check_elf_header(binary, "s390x")
+    if ".eh_frame_hdr" in headers or ".eh_frame" not in headers:
+        sys.exit(f"{binary}: expected .eh_frame without .eh_frame_hdr")
+    frames = frame_dump(binary)
+    ranges = frame_ranges(frames)
+    symbols = function_ranges(binary)
+    for name in ("spin", "_start"):
+        if not covered(ranges, *symbols[name]):
+            sys.exit(f"{binary}: missing CFI on {name}")
+    start, end = symbols["s390x_backchain"]
+    if overlaps(ranges, start, end):
+        sys.exit(f"{binary}: unexpected CFI on s390x_backchain")
+    data, bias = text_image(binary, headers)
+    code = data[start - bias : end - bias]
+    tramp = data[symbols["s390x_sigreturn_tramp"][0] - bias : symbols["s390x_sigreturn_tramp"][1] - bias]
+    if b"\xeb\xef\xf0\x70\x00\x24" not in code or b"\xe3\x10\xf0\x00\x00\x24" not in code:
+        sys.exit(f"{binary}: expected stmg r14,r15 and a back chain at 0(r15)")
+    if b"\xe3\xf0\xf0\x00\x00\x04" not in code:
+        sys.exit(f"{binary}: expected the frame to be restored from the back chain")
+    if tramp != b"\xa7\x19\x00\xad\x0a\x00":
+        sys.exit(f"{binary}: expected lghi r1,173; svc 0")
+
+
+def check_loongarch_edge(binary):
+    headers = check_elf_header(binary, "loongarch64")
+    frames = frame_dump(binary)
+    if "Return address column: 1" not in frames or "DW_CFA_def_cfa: r3 ofs 0" not in frames:
+        sys.exit(f"{binary}: CIE must start at r3 with ra in r1")
+    ranges = frame_ranges(frames)
+    symbols = function_ranges(binary)
+    for name in ("spin", "_start"):
+        if not covered(ranges, *symbols[name]):
+            sys.exit(f"{binary}: missing CFI on {name}")
+    start, end = symbols["la_frame"]
+    if overlaps(ranges, start, end):
+        sys.exit(f"{binary}: unexpected CFI on la_frame")
+    data, bias = text_image(binary, headers)
+    code = data[start - bias : end - bias]
+    if b"\x61\x20\xc0\x29" not in code or b"\x76\x00\xc0\x29" not in code or b"\x16\x00\x15\x00" not in code:
+        sys.exit(f"{binary}: expected ra and fp saved, then fp cleared")
+
+
+def check_ppc64le_edge(binary):
+    headers = output("readelf", "-hWS", binary)
+    for expected in ("ELF64", "PowerPC64", "2's complement, little endian"):
+        if expected not in headers:
+            sys.exit(f"{binary}: expected {expected!r} in ELF headers")
+    symbols_text = output("readelf", "-Ws", binary)
+    if "[<localentry>: 8]" not in symbols_text:
+        sys.exit(f"{binary}: ppc_entry local entry must be 8 bytes past the global entry")
+    frames = frame_dump(binary)
+    ranges = frame_ranges(frames)
+    symbols = function_ranges(binary)
+    start, end = symbols["ppc_entry"]
+    if not any(lo == start + 8 and end <= hi for lo, hi in ranges):
+        sys.exit(f"{binary}: CFI must begin at the local entry, not the TOC setup")
+    if any(lo < start + 8 and start < hi for lo, hi in ranges):
+        sys.exit(f"{binary}: the global entry must stay outside every FDE")
+    for name in ("spin", "_start"):
+        if not covered(ranges, *symbols[name]):
+            sys.exit(f"{binary}: missing CFI on {name}")
+
+
+def check_standalone_edges(directory):
+    check_s390x_edge(directory / "edge-s390x")
+    check_loongarch_edge(directory / "edge-loongarch64")
+    check_ppc64le_edge(directory / "edge-ppc64le")
+    print("s390x, loongarch64, and ppc64le edge checks passed.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("directory", type=Path, help="bin directory containing cross fixtures")
-    ap.add_argument("arch", choices=tuple(ARCH_ELF), help="architecture to verify")
+    ap.add_argument("arch", choices=(*ARCH_ELF, "edges"), help="architecture to verify")
     args = ap.parse_args()
+
+    if args.arch == "edges":
+        check_standalone_edges(args.directory)
+        return
 
     if args.arch == "m32":
         check_edge(args.directory, "m32")

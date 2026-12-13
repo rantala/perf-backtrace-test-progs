@@ -296,6 +296,25 @@ SCENARIO=c_jal tools/run.sh edge-riscv32-cjal
 - `zcmt` expects `spin → riscv_zcmt → _start`. `cm.jalt 32` writes `ra = pc+2` and loads the target from `jvt` index 32.
 - `c_jal` expects `spin → riscv_c_jal → _start` on RV32. `c.jal` is the other `pc+2` link. That 16-bit encoding is `c.addiw` on RV64.
 
+### s390x, LoongArch, and PowerPC64 ELFv2
+
+These three standalone binaries build with Clang when the GNU cross
+compiler is absent. `make check-arch-edges` checks them without a libc.
+
+```sh
+make check-arch-edges
+qemu-s390x bin/edge-s390x
+qemu-loongarch64 bin/edge-loongarch64
+qemu-ppc64le bin/edge-ppc64le
+SCENARIO=s390_backchain tools/run.sh edge-s390x
+SCENARIO=la_frame tools/run.sh edge-loongarch64
+SCENARIO=ppc_local tools/run.sh edge-ppc64le
+```
+
+- `s390_backchain` expects `spin → s390x_backchain → _start`. The wrapper stores the incoming `r15` at `0(r15)` and `r14`/`r15` in the caller's save area, then clears `r11`. The binary has `.eh_frame` and no `.eh_frame_hdr`. `s390x_sigreturn_tramp` is `lghi r1,173; svc 0`.
+- `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
+- `ppc_local` expects `spin → ppc_entry → _start`. The symbol's local entry is 8 bytes after the global entry. Those 8 bytes set up the TOC from `r12` and are outside every FDE.
+
 ### Checking CFI scenarios
 
 The register, namespace, and libffi cases each have a positive control.
