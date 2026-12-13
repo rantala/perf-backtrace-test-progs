@@ -107,12 +107,20 @@ def parse_valgrind(text):
             kind = re.sub(r" in loss record.*", "", kind)
 
 
-def run_one(perf, data, style, logdir, valgrind):
+def run_one(perf, data, style, logdir, valgrind, libunwind_dir=None, symfs=None):
     name = f"{os.path.basename(data).removesuffix('.data')}.{style}"
     with tempfile.NamedTemporaryFile("w", suffix=".perfconfig", delete=False) as cfg:
         cfg.write(f"[unwind]\n\tstyle = {style}\n")
     env = dict(os.environ, PERF_CONFIG=cfg.name, DEBUGINFOD_URLS="")
-    cmd = [perf, "script", "-i", data, "-F", "tid,time,ip,sym,dso"]
+    if libunwind_dir and style == "libunwind":
+        prev = env.get("LD_LIBRARY_PATH")
+        env["LD_LIBRARY_PATH"] = (
+            os.pathsep.join((libunwind_dir, prev)) if prev else libunwind_dir
+        )
+    cmd = [perf, "script"]
+    if symfs:
+        cmd.extend(["--symfs", symfs])
+    cmd.extend(["-i", data, "-F", "tid,time,ip,sym,dso"])
     if valgrind:
         cmd = [
             "valgrind",
@@ -153,6 +161,11 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--perf", default="perf")
+    ap.add_argument(
+        "--libunwind-dir",
+        help="directory prepended to LD_LIBRARY_PATH for libunwind runs",
+    )
+    ap.add_argument("--symfs", help="root containing recorded binaries and libraries")
     ap.add_argument("--valgrind", action="store_true", help="run perf under valgrind")
     ap.add_argument(
         "--logdir", help="keep each run's logs in a fresh subdirectory here"
@@ -162,6 +175,13 @@ def main():
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
 
+    libunwind_dir = None
+    if args.libunwind_dir:
+        libunwind_dir = os.path.realpath(args.libunwind_dir)
+        if not os.path.isdir(libunwind_dir):
+            ap.error(f"libunwind directory not found: {args.libunwind_dir}")
+        if not glob.glob(os.path.join(libunwind_dir, "libunwind*.so*")):
+            ap.error(f"no libunwind*.so* found in: {args.libunwind_dir}")
     if args.logdir:
         os.makedirs(args.logdir, exist_ok=True)
     logdir = tempfile.mkdtemp(prefix="perf-memcheck.", dir=args.logdir)
@@ -169,7 +189,17 @@ def main():
     failed = []
     with concurrent.futures.ThreadPoolExecutor(args.j) as ex:
         futs = [
-            ex.submit(run_one, args.perf, d, s, logdir, args.valgrind) for d, s in jobs
+            ex.submit(
+                run_one,
+                args.perf,
+                d,
+                s,
+                logdir,
+                args.valgrind,
+                libunwind_dir,
+                args.symfs,
+            )
+            for d, s in jobs
         ]
         for f in concurrent.futures.as_completed(futs):
             name, rc, err = f.result()

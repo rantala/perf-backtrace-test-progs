@@ -32,18 +32,35 @@ import sys
 from pathlib import Path
 
 args = sys.argv
-if args[1] == "version":
+sub_idx = 1
+if len(args) > 2 and args[1] == "--buildid-dir":
+    sub_idx = 3
+sub = args[sub_idx]
+if sub == "version":
     print("libunwind: [ on  ]")
+    print("libdw-dwarf-unwind: [ on  ]")
     sys.exit(0)
 data = args[args.index("-i") + 1]
-if args[1] == "evlist":
+if sub == "evlist":
     print("IP|CALLCHAIN" if data == "fp" else "IP|REGS_USER|STACK_USER")
     sys.exit(0)
-assert args[1] == "script" and "--ns" in args and "--no-inline" in args
+if sub == "report":
+    rust = Path(os.environ["LD_LIBRARY_PATH"].split(":")[0]).name == "rust"
+    print("# (Tip: random tip)" if rust else "# (Tip: other tip)")
+    print(" 100.00%  spin")
+    if data == "report_diff" and rust:
+        print("            |--caller_rust")
+    else:
+        print("            |--caller")
+    sys.exit(0)
+assert sub == "script" and "--ns" in args and "--no-inline" in args
 assert args[args.index("--symfs") + 1] == "/guest"
 rust = Path(os.environ["LD_LIBRARY_PATH"].split(":")[0]).name == "rust"
 raw = "--hide-call-graph" in args
-assert raw or "--unwind-style=libunwind" in args
+libdw = "--unwind-style=libdw" in args
+assert raw or libdw or "--unwind-style=libunwind" in args
+if data == "check_buildid":
+    assert "--buildid-dir" in args and args[args.index("--buildid-dir") + 1]
 if data == "broken" and rust:
     sys.exit("unwind failed")
 if data == "none":
@@ -59,7 +76,14 @@ for i in range(2):
         continue
     if i and rust and data == "bad":
         print("    malformed")
-    ip = "401012" if i and rust and data == "ip" else "401011"
+    if data == "rust_fix":
+        if rust or libdw:
+            print("    401011 cfi_reg_ra (/exe)")
+            print("    401020 main (/exe)")
+        else:
+            print("    401011 cfi_reg_ra (/exe)")
+        continue
+    ip = "401012" if i and rust and not libdw and data == "ip" else "401011"
     print(f"    {ip} caller (/exe)")
 """,
         )
@@ -69,19 +93,18 @@ for i in range(2):
         path.write_text(text)
         path.chmod(0o755)
 
-    def replay(self, *files):
+    def replay(self, *files, extra=(), use_ref_lib=True):
+        cmd = [
+            sys.executable,
+            Path(__file__).with_name("compare_libunwind.py"),
+            "--rust-lib",
+            self.root / "rust",
+        ]
+        if use_ref_lib:
+            cmd.extend(["--ref-lib", self.root / "ref"])
+        cmd.extend(["--symfs", "/guest", *extra, *files])
         return subprocess.run(
-            [
-                sys.executable,
-                Path(__file__).with_name("compare_libunwind.py"),
-                "--rust-lib",
-                self.root / "rust",
-                "--ref-lib",
-                self.root / "ref",
-                "--symfs",
-                "/guest",
-                *files,
-            ],
+            cmd,
             env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}"},
             text=True,
             capture_output=True,
@@ -108,7 +131,7 @@ for i in range(2):
     def test_empty_chain_is_a_present_sample(self):
         result = self.replay("empty")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Rust: <empty>", result.stdout)
+        self.assertIn("Rust:  <empty>", result.stdout)
         self.assertIn("samples with callers Rust/C 1/2", result.stdout)
 
     def test_invalid_reports_fail_and_batch_continues(self):
@@ -142,6 +165,75 @@ echo "libunwind-x86_64.so.11 => $(dirname "$0")/ref/libunwind-x86_64.so.11 (0x12
         result = self.replay("ok")
         self.assertEqual(result.returncode, 1)
         self.assertIn("expected", result.stderr)
+
+    def test_three_way_libdw_triage_and_allow_rust_wins(self):
+        strict = self.replay("rust_fix", extra=("--with-libdw", "--scenario", "reg_ra"))
+        self.assertEqual(strict.returncode, 1)
+        self.assertIn("[Rust==libdw]", strict.stdout)
+        self.assertIn("3-way Rust==libdw 2, C==libdw 0, all-differ 0", strict.stdout)
+        self.assertIn("rust_fix Rust: 2/2 chains matched", strict.stdout)
+        self.assertIn("rust_fix C: 0/2 chains matched", strict.stdout)
+
+        allowed = self.replay(
+            "rust_fix",
+            extra=(
+                "--with-libdw",
+                "--allow-rust-libdw-matches",
+                "--scenario",
+                "reg_ra",
+            ),
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+
+    def test_three_way_detects_rust_regression(self):
+        result = self.replay(
+            "ip", extra=("--with-libdw", "--allow-rust-libdw-matches")
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[C==libdw]", result.stdout)
+        self.assertIn("C==libdw 1", result.stdout)
+
+    def test_report_comparison_and_bench_and_buildid_dir(self):
+        ok = self.replay(
+            "check_buildid", extra=("--report", "--bench", "--no-buildid-cache")
+        )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("perf report matches", ok.stdout)
+        self.assertIn("bench: Rust", ok.stdout)
+
+        diff = self.replay("report_diff", extra=("--report",))
+        self.assertEqual(diff.returncode, 1)
+        self.assertIn("perf report differs", diff.stdout)
+        self.assertIn("+            |--caller_rust", diff.stdout)
+
+    def test_arch_selection_and_reference_perf(self):
+        (self.root / "rust" / "libunwind-arm.so.11").touch()
+        (self.root / "ref" / "libunwind-arm.so.11").touch()
+        self.script(
+            "ldd",
+            """#!/bin/sh
+first="${LD_LIBRARY_PATH%%:*}"
+echo "libunwind-x86_64.so.11 => $(dirname "$0")/rust/libunwind-x86_64.so.11 (0x1234)"
+echo "libunwind-arm.so.11 => $first/libunwind-arm.so.11 (0x5678)"
+""",
+        )
+        res = self.replay("ok", extra=("--arch", "arm"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("libunwind-arm.so.11:", res.stdout)
+
+        ref_perf = self.root / "ref-perf"
+        ref_perf.write_text(
+            "#!/bin/sh\n"
+            f'exec env LD_LIBRARY_PATH="{self.root}/ref" "{self.root}/perf" "$@"\n'
+        )
+        ref_perf.chmod(0o755)
+        res2 = self.replay(
+            "ok",
+            extra=("--arch", "arm", "--reference-perf", str(ref_perf)),
+            use_ref_lib=False,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertIn("reference perf", res2.stdout)
 
 
 if __name__ == "__main__":

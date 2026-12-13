@@ -65,6 +65,46 @@ class MemcheckTest(unittest.TestCase):
             ],
         )
 
+    def test_libunwind_dir_and_symfs_passed_through(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            libdir = root / "lu"
+            libdir.mkdir()
+            (libdir / "libunwind-x86_64.so.11").touch()
+            record = root / "seen.txt"
+            fake_perf = root / "perf"
+            fake_perf.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                f"with open({str(record)!r}, 'a') as f:\n"
+                "    cfg = open(os.environ['PERF_CONFIG']).read()\n"
+                "    style = 'libunwind' if 'libunwind' in cfg else 'libdw'\n"
+                "    f.write(f\"{style}|{os.environ.get('LD_LIBRARY_PATH', '')}|{' '.join(sys.argv[1:])}\\n\")\n"
+            )
+            fake_perf.chmod(0o755)
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("memcheck.py")),
+                    "--perf",
+                    str(fake_perf),
+                    "--libunwind-dir",
+                    str(libdir),
+                    "--symfs",
+                    "/guest",
+                    "-j",
+                    "1",
+                    "sample.data",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            lines = dict(line.split("|", 1) for line in record.read_text().splitlines())
+            self.assertTrue(lines["libunwind"].startswith(str(libdir.resolve())))
+            self.assertIn("--symfs /guest", lines["libunwind"])
+            self.assertIn("--symfs /guest", lines["libdw"])
+
 
 if __name__ == "__main__":
     unittest.main()
