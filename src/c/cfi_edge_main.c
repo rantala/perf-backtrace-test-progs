@@ -34,6 +34,10 @@ extern unsigned long cfi_val_expr(unsigned long n);
 extern unsigned long cfi_prologue_loop(unsigned long n);
 extern void cfi_fde_boundary(unsigned long n);
 extern unsigned long cfi_stack_dump(unsigned long n);
+extern unsigned long cfi_val_offset_outer(unsigned long n);
+extern unsigned long cfi_deref_size(unsigned long n);
+extern unsigned long cfi_def_cfa_after_expr(unsigned long n);
+extern unsigned long cfi_deep_state(unsigned long n);
 
 __attribute__((noinline, noreturn)) void fde_boundary_leaf(unsigned long n)
 {
@@ -57,6 +61,9 @@ int main(int argc, char **argv)
 		{ "remember", cfi_remember_state, 1 },
 		{ "val_expr", cfi_val_expr, 1 },
 		{ "prologue", cfi_prologue_loop, 4 },
+		{ "val_offset", cfi_val_offset_outer, 1 },
+		{ "def_cfa_after_expr", cfi_def_cfa_after_expr, 1 },
+		{ "deep_state", cfi_deep_state, 1 },
 	};
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	size_t first = 0, end = sizeof(scenarios) / sizeof(scenarios[0]);
@@ -66,6 +73,11 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (argc == 3) {
+		if (!strcmp(argv[2], "deref_size")) {
+			for (int r = 0; r < rounds; r++)
+				sink = cfi_deref_size(iters);
+			return 0;
+		}
 		if (!strcmp(argv[2], "fde_boundary")) {
 			if (rounds > 0)
 				cfi_fde_boundary(iters * (unsigned long)rounds);

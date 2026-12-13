@@ -4,6 +4,7 @@
 #   cfi_self_cycle:  CFA = rsp + 0, saved RIP points back to cfi_self_cycle
 #                    (tests cycle detection / max_stack termination)
 #   cfi_bad_ra:      saved RIP on stack is 0xdeadbeef00000000 (unmapped)
+#   cfi_missing_cfa: FDE defines no CFA rule at all (tests missing-cfa-rule)
 
 .text
 
@@ -48,5 +49,17 @@ cfi_bad_ra:
 	ret
 .cfi_endproc
 .size cfi_bad_ra, .-cfi_bad_ra
+
+.globl cfi_missing_cfa
+.type cfi_missing_cfa, @function
+cfi_missing_cfa:
+.cfi_startproc simple
+	# Intentionally omit every .cfi_def_cfa* rule so CFA stays undefined.
+	subq $8, %rsp
+	call spin
+	addq $8, %rsp
+	ret
+.cfi_endproc
+.size cfi_missing_cfa, .-cfi_missing_cfa
 
 .section .note.GNU-stack,"",@progbits
