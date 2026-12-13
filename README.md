@@ -117,6 +117,33 @@ by frame. Unnamed frames are compared by instruction pointer.
 
 followed by the most common difference patterns per program with an example.
 
+### Comparing Rust and C libunwind
+
+Use one dynamically linked perf executable to replay existing DWARF
+recordings with two builds of libunwind, passing the directories
+containing the Rust and reference libraries:
+
+```sh
+tools/compare_libunwind.py --perf /path/to/perf \
+    --rust-lib /path/to/rust-libunwind/lib \
+    --ref-lib /path/to/c-libunwind/lib \
+    data/*.data
+```
+
+Each directory must contain the libunwind shared libraries required by
+perf. The tool checks their paths with `ldd` and rejects comparisons that
+load the same library twice. Both runs select `--unwind-style=libunwind`
+and disable inline expansion and debuginfod. Use `--symfs DIR` to replay
+against a saved filesystem and `--examples N` to limit mismatch details.
+
+The comparison checks the full user-space IP, symbol and DSO for every
+frame, including named callers. A separate `--hide-call-graph` pass counts
+samples by TID, nanosecond timestamp and occurrence. Missing or extra
+samples, different chains, failed reports and recordings where either
+run recovers no callers give a nonzero exit status. Matching chains can
+still skip a live frame. Use the scenario checks below to verify callers
+independently.
+
 ### musl and glibc
 
 Build the same C workload and shared library against both libcs. The

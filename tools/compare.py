@@ -135,7 +135,7 @@ def perf_script(perf, data, style=None, *, keep_ip=False):
     return parse(out.stdout, keep_ip=keep_ip), elapsed
 
 
-def parse(text, *, keep_ip=False):
+def parse(text, *, keep_ip=False, strict=False):
     samples = {}
     occurrences = collections.Counter()
     frames = None
@@ -159,6 +159,8 @@ def parse(text, *, keep_ip=False):
             continue
         if not line.strip():
             frames = None
+        elif strict:
+            raise ValueError(f"unrecognized perf script output: {line!r}")
     return samples
 
 
