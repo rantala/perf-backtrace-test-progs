@@ -517,13 +517,24 @@ entry points to the expired inner record. The outer record still covers
 the sample. The control keeps the same loops with only the outer record.
 
 ```sh
-make bin/fde-nested-control bin/fde-nested
+make bin/fde-nested-control bin/fde-nested \
+    bin/fde-nested-nohdr-inner bin/fde-nested-nohdr-outer
 SCENARIO=fde_nested tools/run.sh fde-nested-control fde-nested
+SCENARIO=fde_nested_tail tools/run.sh fde-nested-control fde-nested
+SCENARIO=fde_nested_tail tools/run.sh fde-nested-nohdr-inner fde-nested-nohdr-outer
 ```
 
 The checker requires samples in `fde_prefix`, `fde_inner` and `fde_tail`.
 Each must unwind directly to `outer` and then `main`. Skipping these
 callers fails the check even if the unwinder reaches `_start`.
+
+`SCENARIO=fde_nested_tail` jumps straight into `fde_tail`, leaving the
+unwinder's FDE cache cold instead of warming it with `fde_prefix` first.
+On `fde-nested`, `libdw` recovers `fde_tail` after `fde_prefix` warms
+its cache, but fails when `fde_tail` is unwound first (or replayed alone
+with `perf script --time`). `fde-nested-nohdr-inner` and
+`fde-nested-nohdr-outer` omit `.eh_frame_hdr` with identical code and
+swapped FDE order in `.eh_frame`, exposing linear-scan order sensitivity.
 
 #### Return address at the stack-dump limit
 

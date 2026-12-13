@@ -70,6 +70,9 @@ if [ -n "$SCENARIO" ]; then
 			cfi-debug-bridge-hole:mixed_cfi | cfi-debug-bridge-side:mixed_cfi | \
 			fp-stride-limit:mixed_cfi | fp-stride-over:mixed_cfi | fp-stride-control:mixed_cfi | \
 			fde-nested:fde_nested | fde-nested-control:fde_nested | \
+			fde-nested:fde_nested_tail | fde-nested-control:fde_nested_tail | \
+			fde-nested-nohdr-inner:fde_nested | fde-nested-nohdr-inner:fde_nested_tail | \
+			fde-nested-nohdr-outer:fde_nested | fde-nested-nohdr-outer:fde_nested_tail | \
 			fde-overlap:fde_overlap | cfi-edge:fde_boundary | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
@@ -240,10 +243,13 @@ for p in "$@"; do
 					;;
 			esac
 			;;
+		fde-nested | fde-nested-control | fde-nested-nohdr-inner | fde-nested-nohdr-outer)
+			[ "$SCENARIO" = fde_nested_tail ] && workload+=("$SCENARIO")
+			;;
 		edge-riscv64-zcmp | edge-riscv64-zcmp-wide | edge-riscv64-zcmt | \
 		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | \
 		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
-		cfi-register-* | fp-stride-* | fde-overlap | fde-nested | fde-nested-control | \
+		cfi-register-* | fp-stride-* | fde-overlap | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")

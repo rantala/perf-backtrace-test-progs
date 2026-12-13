@@ -78,34 +78,45 @@ def check_overlap(binary, check):
     )
 
 
-def check_nested(binary, check, *, control):
+def check_nested(binary, check, *, control, nohdr=False, outer_first=False):
     symbols = function_ranges(binary)
     start, _ = symbols["bridge"]
     prefix, prefix_end = symbols["fde_prefix"]
     inner, inner_end = symbols["fde_inner"]
     tail, tail_end = symbols["fde_tail"]
-    entries = []
+    raw_entries = []
     for lo, hi, rows in frame_entries(binary):
         if lo >= tail_end or hi <= start:
             continue
-        entries.append((lo, hi))
+        raw_entries.append((lo, hi))
         # Check each covering FDE independently where their ranges overlap.
         for pc in (prefix, inner, tail):
             if lo <= pc < hi:
                 row = row_at(rows, pc)
                 check(row == ["rsp+48", "c-8"],
                       f"{binary}: unexpected rules at {pc:#x} in FDE starting at {lo:#x}: {row}")
-    entries.sort()
+    entries = sorted(raw_entries)
     unwind = subprocess.check_output(["llvm-readelf", "--unwind", binary], text=True)
     locations = re.findall(r"initial_location: (0x\w+)\s+address:", unwind)
     indexed = [int(pc, 16) for pc in locations if start <= int(pc, 16) < tail_end]
+    expected_indexed = [] if nohdr else ([start] if control else [start, inner])
     check(
         start < prefix < prefix_end == inner < inner_end == tail < tail_end
         and entries and entries[0][0] == start and entries[0][1] >= tail_end
         and entries[1:] == ([] if control else [(inner, tail)])
-        and indexed == ([start] if control else [start, inner]),
+        and indexed == expected_indexed,
         f"{binary}: unexpected FDE ranges {entries} or index {indexed}",
     )
+    if nohdr:
+        secs = subprocess.check_output(["readelf", "-WS", binary], text=True)
+        check(".eh_frame_hdr" not in secs, f"{binary}: unexpected .eh_frame_hdr")
+        expected_order = (
+            [entries[0], (inner, tail)] if outer_first else [(inner, tail), entries[0]]
+        )
+        check(
+            raw_entries == expected_order,
+            f"{binary}: expected raw FDE order {expected_order}, got {raw_entries}",
+        )
 
 
 def main():
@@ -188,6 +199,11 @@ def main():
     check_overlap(args.bin / "fde-overlap", check)
     check_nested(args.bin / "fde-nested", check, control=False)
     check_nested(args.bin / "fde-nested-control", check, control=True)
+    check_nested(args.bin / "fde-nested-nohdr-inner", check, control=False, nohdr=True, outer_first=False)
+    check_nested(args.bin / "fde-nested-nohdr-outer", check, control=False, nohdr=True, outer_first=True)
+    for name in ("fde-nested", "fde-nested-nohdr-inner", "fde-nested-nohdr-outer"):
+        res = subprocess.run([args.bin / name, "1", "fde_nested_tail"], capture_output=True, text=True)
+        check(res.returncode == 0, f"{name} fde_nested_tail: {res.stderr.strip()}")
 
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")

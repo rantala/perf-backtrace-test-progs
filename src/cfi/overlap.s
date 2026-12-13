@@ -12,6 +12,8 @@ bridge:
 	movq %rdi, %rcx
 .ifdef NESTED
 	movq %rdi, %rdx
+	cmpl $0, fde_tail_only(%rip)
+	jne fde_tail
 .endif
 .size bridge, .-bridge
 
@@ -76,6 +78,14 @@ fde_tail:
 	.balign 4, 0
 2:
 .endm
+.ifdef OUTER_FIRST
+bridge_fde bridge, .Lend, 1
+.ifdef NESTED
+.if NESTED
+bridge_fde fde_inner, fde_tail
+.endif
+.endif
+.else
 .ifdef NESTED
 .if NESTED
 bridge_fde fde_inner, fde_tail
@@ -84,5 +94,6 @@ bridge_fde fde_inner, fde_tail
 bridge_fde bridge, fde_tail
 .endif
 bridge_fde bridge, .Lend, 1
+.endif
 
 .section .note.GNU-stack,"",@progbits

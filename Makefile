@@ -63,7 +63,7 @@ CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
-FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control)
+FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
 SECOND_RX := $(addprefix $(BIN)/second-rx-,segment control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
@@ -387,6 +387,8 @@ $(BIN)/ffi-callback: experiments/runtime/ffi_matrix.c | $(BIN)
 # Keep text VA equal to file offset to isolate FDE lookup from load-bias handling.
 $(BIN)/fde-nested: FDE_FLAGS := -Wa,--defsym,NESTED=1
 $(BIN)/fde-nested-control: FDE_FLAGS := -Wa,--defsym,NESTED=0
+$(BIN)/fde-nested-nohdr-inner: FDE_FLAGS := -Wa,--defsym,NESTED=1 -Wl,--no-eh-frame-hdr
+$(BIN)/fde-nested-nohdr-outer: FDE_FLAGS := -Wa,--defsym,NESTED=1,--defsym,OUTER_FIRST=1 -Wl,--no-eh-frame-hdr
 $(FDE_CASES): src/cfi/driver.c src/cfi/overlap.s | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=lld \
 		-Wl,--no-rosegment $(FDE_FLAGS) -o $@ $^

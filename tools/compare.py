@@ -79,6 +79,7 @@ SCENARIOS = {
         ("fde_inner", "outer", "main"),
         ("fde_tail", "outer", "main"),
     ),
+    "fde_nested_tail": ("fde_tail", "outer", "main"),
     "fde_boundary": ("fde_boundary_leaf", "cfi_fde_boundary", "main"),
     "stack_dump": ("stack_dump_leaf", "cfi_stack_dump"),
     "stack_dump_short": ("stack_dump_leaf",),
