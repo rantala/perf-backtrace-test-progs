@@ -52,4 +52,45 @@ x86_sigreturn_int80:
 	int $0x80
 .size x86_sigreturn_tramp, .-x86_sigreturn_tramp
 
+# --- 4. CFI-less FP frame whose caller cleared %ebp = 0 ---
+# Exercises elfutils backends/i386_unwind.c rejecting prev_fp == 0 even when
+# *(fp + 4) is a valid return address into a CFI-covered caller.
+.p2align 4
+.globl x86_ebp_zero_caller
+.type x86_ebp_zero_caller, @function
+x86_ebp_zero_caller:
+	.cfi_startproc
+	pushl %ebp
+	.cfi_def_cfa_offset 8
+	.cfi_offset %ebp, -8
+	movl 8(%esp), %eax
+	xorl %ebp, %ebp
+	subl $4, %esp
+	.cfi_adjust_cfa_offset 4
+	pushl %eax
+	.cfi_adjust_cfa_offset 4
+	call x86_ebp_zero_outer
+	addl $8, %esp
+	.cfi_adjust_cfa_offset -8
+	popl %ebp
+	.cfi_restore %ebp
+	.cfi_def_cfa_offset 4
+	ret
+	.cfi_endproc
+.size x86_ebp_zero_caller, .-x86_ebp_zero_caller
+
+.p2align 4
+.globl x86_ebp_zero_outer
+.type x86_ebp_zero_outer, @function
+x86_ebp_zero_outer:
+	pushl %ebp
+	movl %esp, %ebp
+	subl $4, %esp
+	pushl 8(%ebp)
+	call spin
+	addl $8, %esp
+	popl %ebp
+	ret
+.size x86_ebp_zero_outer, .-x86_ebp_zero_outer
+
 .section .note.GNU-stack,"",@progbits

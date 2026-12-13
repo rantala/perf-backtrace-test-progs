@@ -448,10 +448,17 @@ def check_edge(directory, arch):
         frames = output("readelf", "-wf", binary)
         symbols = function_ranges(binary)
         eh_ranges = frame_ranges(frames)
-        for name in ("x86_ebp_below_sp", "x86_rt_sigreturn_tramp", "x86_sigreturn_tramp"):
+        for name in (
+            "x86_ebp_below_sp",
+            "x86_ebp_zero_outer",
+            "x86_rt_sigreturn_tramp",
+            "x86_sigreturn_tramp",
+        ):
             start, end = symbols[name]
             if any(lo < end and start < hi for lo, hi in eh_ranges):
                 sys.exit(f"{binary}: unexpected CFI on {name}")
+        if not covered(eh_ranges, *symbols["x86_ebp_zero_caller"]):
+            sys.exit(f"{binary}: missing CFI on x86_ebp_zero_caller")
         syms_text = output("readelf", "-Ws", binary)
         for label in ("x86_rt_sigreturn_int80", "x86_sigreturn_mov", "x86_sigreturn_int80"):
             if label not in syms_text:

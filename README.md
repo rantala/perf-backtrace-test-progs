@@ -242,7 +242,7 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 | `c-gcc-O2-debugframe-split-m32` | separate `.debug` files located through each object's `.gnu_debuglink` |
 | `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
 | `corner-gcc-O2-m32`, `corner-clang-O2-m32`, `corner-gcc-O2-fp-m32` | `corner` with i386 plugins in `bin/m32/` |
-| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`) and custom CFI-less RT/legacy signal restorers (`sa_restorer`) |
+| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`), custom CFI-less RT/legacy signal restorers (`sa_restorer`), and a CFI-less FP frame with caller `%ebp == 0` (`ebp_zero_outer`) |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
 Ubuntu). `M32` replaces the default `-m32` flag, for example to add

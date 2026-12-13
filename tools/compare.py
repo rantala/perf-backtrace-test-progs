@@ -97,6 +97,13 @@ SCENARIOS = {
     "expr_addr": ("spin", "cfi_expr_addr", "main"),
     "cfa_exotic": ("spin", "cfi_cfa_exotic", "cfi_cfa_exotic_outer", "main"),
     "noreturn_end": ("noreturn_spin", "noreturn_caller", "main"),
+    "ebp_zero_outer": (
+        "spin",
+        "x86_ebp_zero_outer",
+        "x86_ebp_zero_caller",
+        "scenario_ebp_zero_outer",
+        "main",
+    ),
     "setloc_debugframe": ("spin", "setloc_bridge", "setloc_outer", "main"),
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),

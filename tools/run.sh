@@ -89,6 +89,7 @@ if [ -n "$SCENARIO" ]; then
 			c-gcc-O2-align8-buildid:c_shlib | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_shlib | \
 			c-*-m32:c_signal | c-*-m32:c_pthread | c-*-m32:c_shlib | \
+			edge-m32:ebp_zero_outer | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
 			go-preempt:go_preempt | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \

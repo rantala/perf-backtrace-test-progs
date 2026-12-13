@@ -28,6 +28,7 @@ static volatile unsigned long sink;
 static unsigned long iters = 2000000;
 
 extern unsigned long x86_ebp_below_sp(unsigned long n);
+extern unsigned long x86_ebp_zero_caller(unsigned long n);
 extern void x86_rt_sigreturn_tramp(void);
 extern void x86_sigreturn_tramp(void);
 
@@ -59,6 +60,12 @@ NOINLINE void scenario_ebp_below_sp(int rounds)
 {
 	for (int r = 0; r < rounds; r++)
 		sink += x86_ebp_below_sp(iters);
+}
+
+NOINLINE void scenario_ebp_zero_outer(int rounds)
+{
+	for (int r = 0; r < rounds; r++)
+		sink += x86_ebp_zero_caller(iters);
 }
 
 NOINLINE void scenario_sa_restorer(int rounds)
@@ -96,7 +103,8 @@ int main(int argc, char **argv)
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	const char *scenario = argc > 2 ? argv[2] : NULL;
 
-	if (scenario && strcmp(scenario, "ebp_below_sp") && strcmp(scenario, "sa_restorer")) {
+	if (scenario && strcmp(scenario, "ebp_below_sp") &&
+	    strcmp(scenario, "sa_restorer") && strcmp(scenario, "ebp_zero_outer")) {
 		fprintf(stderr, "Unknown scenario: %s\n", scenario);
 		return 2;
 	}
@@ -106,5 +114,7 @@ int main(int argc, char **argv)
 		scenario_ebp_below_sp(rounds);
 	if (!scenario || !strcmp(scenario, "sa_restorer"))
 		scenario_sa_restorer(rounds);
+	if (!scenario || !strcmp(scenario, "ebp_zero_outer"))
+		scenario_ebp_zero_outer(rounds);
 	return 0;
 }
