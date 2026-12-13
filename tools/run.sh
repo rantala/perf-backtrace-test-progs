@@ -44,6 +44,8 @@ if [ -n "$SCENARIO" ]; then
 	for p in "$@"; do
 		case $p:$SCENARIO in
 			cfi-edge:signal_entry | cfi-edge:reg_ra | \
+			edge-riscv64:nocfi_fp | edge-riscv64:vec_epilogue | \
+			edge-riscv64:c_jalr | edge-riscv64:save_restore | edge-riscv64-zcmp:zcmp | \
 			cfi-edge:val_offset | cfi-edge:deref_size | \
 			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
@@ -92,7 +94,10 @@ fi
 if [ $# -eq 0 ]; then
 	for f in bin/*; do
 		[ -f "$f" ] || continue
-		case $f in *.so | *.debug | *.dbg | bin/jitmove) ;; *) set -- "$@" "${f#bin/}" ;; esac
+		case $f in
+			*.so | *.debug | *.dbg | bin/jitmove | bin/edge-riscv64-zcmp) ;;
+			*) set -- "$@" "${f#bin/}" ;;
+		esac
 	done
 fi
 
@@ -150,7 +155,7 @@ for p in "$@"; do
 		exec-replace-nohdr-before)
 			workload+=("$ROUNDS" "$PWD/bin/exec-replace-nohdr-after")
 			;;
-		second-rx-segment | second-rx-control) ;;
+		second-rx-segment | second-rx-control | edge-riscv64-zcmp) ;;
 		*) workload+=("$ROUNDS") ;;
 	esac
 	if [ -n "$LOADER" ]; then
@@ -215,7 +220,7 @@ for p in "$@"; do
 					;;
 			esac
 			;;
-		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
+		edge-riscv64-zcmp | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fde-overlap | fde-nested | fde-nested-control | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)

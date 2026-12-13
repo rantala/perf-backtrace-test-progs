@@ -553,8 +553,18 @@ $(BIN)/edge-aarch64: src/aarch64/edge_main.c src/aarch64/edge.S | $(BIN)
 $(BIN)/edge-armhf: src/arm/edge_main.c src/arm/edge.S | $(BIN)
 	$(CROSS_ARMHF_CC) -O2 -g -marm -mfpu=vfpv3-d16 -fno-optimize-sibling-calls -o $@ $^
 
-$(BIN)/edge-riscv64: src/riscv64/edge_main.c src/riscv64/edge.S | $(BIN)
-	$(CROSS_RISCV64_CC) -O2 -g -fno-optimize-sibling-calls -o $@ $^
+build/riscv64/save_restore.o: src/riscv64/save_restore.c
+	mkdir -p $(@D)
+	$(CROSS_RISCV64_CC) -Os -g0 $(NOCFI) -msave-restore -c -o $@ $<
+
+$(BIN)/edge-riscv64: src/riscv64/edge_main.c src/riscv64/edge.S build/riscv64/save_restore.o | $(BIN)
+	$(CROSS_RISCV64_CC) -O2 -g -fasynchronous-unwind-tables -fno-optimize-sibling-calls -o $@ $^
+
+# Zcmp reuses Zcd encodings, so keep RV64GC startup code and libc out.
+cross-riscv64: $(BIN)/edge-riscv64-zcmp
+
+$(BIN)/edge-riscv64-zcmp: src/riscv64/zcmp.S | $(BIN)
+	$(CROSS_RISCV64_CC) -march=rv64imafd_zca -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
 clean:
 	rm -rf $(BIN) build

@@ -4,6 +4,8 @@
  * RV64 unwinding edge cases (paired with src/riscv64/edge.S):
  *   nocfi_fp:     main > riscv_nocfi_fp (no CFI, s0 FP) > spin
  *   vec_epilogue: main > riscv_vec_epilogue (def_cfa_expression + remember_state) > spin
+ *   c_jalr:       main > riscv_c_jalr (two-byte indirect call) > spin
+ *   save_restore: main > riscv_save_restore (libgcc save/restore helpers) > spin
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +17,8 @@ static unsigned long iters = 2000000;
 
 extern unsigned long riscv_nocfi_fp(unsigned long n);
 extern unsigned long riscv_vec_epilogue(unsigned long n);
+extern unsigned long riscv_c_jalr(unsigned long n);
+extern unsigned long riscv_save_restore(unsigned long n);
 extern void riscv_sigreturn_tramp(void);
 
 __attribute__((noinline)) unsigned long spin(unsigned long n)
@@ -32,7 +36,8 @@ int main(int argc, char **argv)
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	const char *scenario = argc > 2 ? argv[2] : NULL;
 
-	if (scenario && strcmp(scenario, "nocfi_fp") && strcmp(scenario, "vec_epilogue")) {
+	if (scenario && strcmp(scenario, "nocfi_fp") && strcmp(scenario, "vec_epilogue") &&
+	    strcmp(scenario, "c_jalr") && strcmp(scenario, "save_restore")) {
 		fprintf(stderr, "Unknown scenario: %s\n", scenario);
 		return 2;
 	}
@@ -43,6 +48,10 @@ int main(int argc, char **argv)
 			sink += riscv_nocfi_fp(iters);
 		if (!scenario || !strcmp(scenario, "vec_epilogue"))
 			sink += riscv_vec_epilogue(iters);
+		if (!scenario || !strcmp(scenario, "c_jalr"))
+			sink += riscv_c_jalr(iters);
+		if (!scenario || !strcmp(scenario, "save_restore"))
+			sink += riscv_save_restore(iters);
 	}
 	return 0;
 }

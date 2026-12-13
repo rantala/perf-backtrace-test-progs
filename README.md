@@ -226,7 +226,7 @@ for an i386 process can fail even with `.eh_frame` present.
 `make cross-<arch>` builds the C workload, its shared library (`-O2`, `-fp`,
 `-debugframe`, `-debugframe-split`, `-no-eh-frame-hdr`, plus `-nocfi` on
 `riscv64`), and architecture-specific edge fixtures (`edge-aarch64`,
-`edge-armhf`, `edge-riscv64`) for `aarch64`, `riscv64`, `armhf`, `s390x`, and
+`edge-armhf`, `edge-riscv64`, `edge-riscv64-zcmp`) for `aarch64`, `riscv64`, `armhf`, `s390x`, and
 `loongarch64`. Override compilers with `CROSS_<ARCH>_CC` and verify ELF
 headers, `.debug_frame` coverage, debuglink CRCs, `.ARM.exidx`, and custom CFI
 offline with `make check-cross-<arch>` (`tools/check_cross.py`):
@@ -239,7 +239,33 @@ make check-cross-armhf
 
 - `edge-aarch64` (`src/aarch64/edge.S`): SVE frame with `UNW_AARCH64_VG` (DWARF reg 46) in a CFA expression, frameless leaf with `x29 = 0` and live `x30`, and CFI-less `rt_sigreturn` trampoline (`svc #0`).
 - `edge-armhf` (`src/arm/edge.S`): A32 → Thumb-2 → A32 interworking with LR saved in VFP `s0` (`.cfi_register 14, 64`), `.ARM.exidx` `.cantunwind` leaf, and EABI `rt_sigreturn` trampoline.
-- `edge-riscv64` (`src/riscv64/edge.S`): CFI-less `s0` frame-pointer leaf, `def_cfa_expression` + `remember_state`/`def_cfa_offset` epilogue pattern, and `ecall` `rt_sigreturn` trampoline.
+- `edge-riscv64` covers an `s0` frame without CFI (`nocfi_fp`), a CFA expression across a saved and restored epilogue state (`vec_epilogue`), an `rt_sigreturn` trampoline and the two RV64GC cases below.
+- `edge-riscv64-zcmp` runs a fixed workload on **RV64 with Zcmp**. Zcmp shares encodings with Zcd, so this standalone executable uses no RV64GC loader or libc. The runner skips it during automatic discovery.
+
+#### RISC-V fallback unwinding
+
+Each check requires every sample in `spin` to include the wrapper and its
+caller in order. The wrappers have no CFI. Run these on RV64GC with a
+dual-backend perf build.
+
+```sh
+SCENARIO=c_jalr tools/run.sh edge-riscv64
+SCENARIO=save_restore tools/run.sh edge-riscv64
+```
+
+- `c_jalr` expects `spin → riscv_c_jalr → main`. The two-byte call sets `ra` to `pc+2`. Subtracting four lands on the preceding `c.sdsp`.
+- `save_restore` expects `spin → riscv_save_restore → main`. The compiler uses `-msave-restore` to call a libgcc save helper through `t0` (x5). The helper has already returned when `spin` runs.
+
+Run `SCENARIO=zcmp tools/run.sh edge-riscv64-zcmp` only on a Zcmp target.
+The expected chain is `spin → riscv_zcmp → _start`. The instruction
+`cm.push {ra,s0}, -16` saves `ra` at CFA−16 and `s0` at CFA−8. The wrapper
+clears `s0` before calling `spin` and returns with `cm.popret`.
+
+For an execution smoke test without perf, use QEMU with Zcd disabled.
+
+```sh
+qemu-riscv64 -cpu rv64,c=false,zca=true,zcd=false,zcmp=true bin/edge-riscv64-zcmp
+```
 
 ### Checking CFI scenarios
 

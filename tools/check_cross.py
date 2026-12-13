@@ -124,6 +124,57 @@ def check_workload(binary, arch, variant, names):
                 sys.exit(f"{binary}: missing .debug_frame coverage for {name}")
 
 
+def check_riscv_edge(binary, *, zcmp=False):
+    headers = check_elf_header(binary, "riscv64")
+    frames = frame_dump(binary)
+    ranges = frame_ranges(frames)
+    symbols = function_ranges(binary)
+    # Only the wrapper should need fallback unwinding.
+    for name in ("spin", "_start" if zcmp else "main"):
+        if name not in symbols:
+            sys.exit(f"{binary}: missing function symbol {name}")
+        start, end = symbols[name]
+        if not any(lo <= start and end <= hi for lo, hi in ranges):
+            sys.exit(f"{binary}: missing CFI on {name}")
+
+    # Read linked bytes directly. Older disassemblers decode Zcmp as Zcd.
+    text = re.search(r"\.text\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)", headers)
+    if not text:
+        sys.exit(f"{binary}: missing .text")
+    bias = int(text[1], 16) - int(text[2], 16)
+    data = binary.read_bytes()
+
+    def nocfi(name):
+        if name not in symbols:
+            sys.exit(f"{binary}: missing function symbol {name}")
+        start, end = symbols[name]
+        if any(lo < end and start < hi for lo, hi in ranges):
+            sys.exit(f"{binary}: unexpected CFI on {name}")
+        return data[start - bias : end - bias]
+
+    if zcmp:
+        code = nocfi("riscv_zcmp")
+        if not code.startswith(b"\x52\xb8") or not code.endswith(b"\x52\xbe"):
+            sys.exit(f"{binary}: expected cm.push/cm.popret with {{ra,s0}} and a 16-byte frame")
+        return
+
+    if "DW_CFA_def_cfa_expression" not in frames or "DW_CFA_remember_state" not in frames:
+        sys.exit(f"{binary}: missing riscv_vec_epilogue CFI directives")
+    nocfi("riscv_nocfi_fp")
+    nocfi("riscv_sigreturn_tramp")
+    if b"\x06\xe4\x82\x92" not in nocfi("riscv_c_jalr"):
+        sys.exit(f"{binary}: expected c.sdsp ra,8(sp) followed by c.jalr t0")
+    code = nocfi("riscv_save_restore")
+    # The linker can relax auipc + jalr t0 to jal t0.
+    first = int.from_bytes(code[:4], "little")
+    second = int.from_bytes(code[4:8], "little")
+    if first & 0xfff != 0x2ef and not (first & 0x7f == 0x17 and second & 0x7fff == 0x2e7):
+        sys.exit(f"{binary}: missing save helper call via t0")
+    for helper in ("save", "restore"):
+        if not any(name.startswith(f"__riscv_{helper}_") for name in symbols):
+            sys.exit(f"{binary}: missing __riscv_{helper}_ helper")
+
+
 def check_edge(directory, arch):
     if arch == "aarch64":
         binary = directory / "edge-aarch64"
@@ -152,17 +203,8 @@ def check_edge(directory, arch):
         if "arm_sigreturn_svc_insn" not in output("readelf", "-Ws", binary):
             sys.exit(f"{binary}: missing arm_sigreturn_svc_insn label")
     elif arch == "riscv64":
-        binary = directory / "edge-riscv64"
-        check_elf_header(binary, arch)
-        frames = output("readelf", "-wf", binary)
-        if "DW_CFA_def_cfa_expression" not in frames or "DW_CFA_remember_state" not in frames:
-            sys.exit(f"{binary}: missing riscv_vec_epilogue CFI directives")
-        symbols = function_ranges(binary)
-        eh_ranges = frame_ranges(frames)
-        for name in ("riscv_nocfi_fp", "riscv_sigreturn_tramp"):
-            start, end = symbols[name]
-            if any(lo < end and start < hi for lo, hi in eh_ranges):
-                sys.exit(f"{binary}: unexpected CFI on {name}")
+        check_riscv_edge(directory / "edge-riscv64")
+        check_riscv_edge(directory / "edge-riscv64-zcmp", zcmp=True)
     elif arch == "m32":
         binary = directory / "edge-m32"
         check_elf_header(binary, arch)

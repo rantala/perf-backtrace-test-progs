@@ -4,6 +4,7 @@
 #   riscv_nocfi_fp:       CFI-less function with standard frame pointer (s0)
 #   riscv_vec_epilogue:   def_cfa_expression followed by remember_state + def_cfa_offset
 #   riscv_sigreturn_ecall: CFI-less Linux rt_sigreturn trampoline (li a7, 139; ecall)
+#   riscv_c_jalr:         CFI-less indirect call with a two-byte link offset
 
 .text
 
@@ -70,5 +71,19 @@ riscv_sigreturn_tramp:
 riscv_sigreturn_ecall_insn:
 	ecall
 .size riscv_sigreturn_tramp, .-riscv_sigreturn_tramp
+
+# --- 4. A fixed ra-4 lookup would land on the save, not the call. ---
+.p2align 2
+.globl riscv_c_jalr
+.type riscv_c_jalr, @function
+riscv_c_jalr:
+	lla t0, spin
+	addi sp, sp, -16
+	c.sdsp ra, 8(sp)
+	c.jalr t0
+	ld ra, 8(sp)
+	addi sp, sp, 16
+	ret
+.size riscv_c_jalr, .-riscv_c_jalr
 
 .section .note.GNU-stack,"",@progbits
