@@ -445,13 +445,21 @@ SCENARIO=vsyscall PERF=/path/to/perf tools/run.sh fallback-edge
 make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after
 SCENARIO=exec_after PERF=/path/to/perf tools/run.sh exec-replace-before exec-replace-nohdr-before
 
-make bin/second-rx-segment bin/second-rx-control bin/cache-stress
+make bin/second-rx-segment bin/second-rx-control bin/noncontig-dso bin/cache-stress
 SCENARIO=second_rx PERF=/path/to/perf tools/run.sh second-rx-control second-rx-segment
+SCENARIO=noncontig_dso PERF=/path/to/perf tools/run.sh noncontig-dso
 SCENARIO=cache_stress PERF=/path/to/perf tools/run.sh cache-stress
 
 PERF=/path/to/perf tools/run-stale-buildid.sh
 PERF=/path/to/perf tools/run-entry-start.sh
 ```
+
+`noncontig-dso` places `noncontig_far_leaf` in a second executable `PT_LOAD`
+segment of `libnoncontig.so` at `vaddr = 0x200000` (with a smaller file
+offset), maps an anonymous page into the virtual gap between the two
+segments, and calls `main -> noncontig_outer -> noncontig_cb ->
+noncontig_far_leaf`. This tests module load-bias handling when a shared
+library has non-contiguous executable segments with `p_vaddr != p_offset`.
 
 #### Return PC at an FDE boundary
 

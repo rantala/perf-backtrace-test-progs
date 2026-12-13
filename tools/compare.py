@@ -108,6 +108,7 @@ SCENARIOS = {
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
     "exec_after": ("exec_leaf", "exec_mid", "exec_outer", "main"),
+    "noncontig_dso": ("noncontig_far_leaf", "noncontig_cb", "noncontig_outer", "main"),
 }
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),

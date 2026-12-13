@@ -632,6 +632,29 @@ def main():
     rx_loads = [line for line in rx_phdrs.splitlines() if "LOAD" in line and "R E" in line]
     check(len(rx_loads) >= 2, f"second-rx-segment: expected >=2 RX PT_LOAD segments, got {len(rx_loads)}")
 
+    nc_dso = args.bin / "libnoncontig.so"
+    nc_phdrs = subprocess.check_output(["readelf", "-lW", nc_dso], text=True)
+    nc_rx_segs = []
+    for line in nc_phdrs.splitlines():
+        m = re.match(
+            r"^\s*LOAD\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x[0-9a-f]+\s+0x[0-9a-f]+\s+0x([0-9a-f]+)\s+R E\b",
+            line,
+        )
+        if m:
+            off, va, memsz = (int(v, 16) for v in m.groups())
+            nc_rx_segs.append((off, va, va + memsz))
+    nc_syms = function_ranges(nc_dso)
+    far_lo, far_hi = nc_syms["noncontig_far_leaf"]
+    out_lo, out_hi = nc_syms["noncontig_outer"]
+    check(
+        len(nc_rx_segs) >= 2
+        and any(va == 0x200000 and va != off and va <= far_lo and far_hi <= end for off, va, end in nc_rx_segs)
+        and any(va != 0x200000 and va <= out_lo and out_hi <= end for off, va, end in nc_rx_segs),
+        f"{nc_dso}: expected separate RX PT_LOAD at vaddr 0x200000 (vaddr != offset) covering noncontig_far_leaf, got {nc_rx_segs}",
+    )
+    nc_res = subprocess.run([args.bin / "noncontig-dso", "1"], capture_output=True, text=True)
+    check(nc_res.returncode == 0, f"noncontig-dso: {nc_res.stderr.strip()}")
+
     for align8 in (args.bin / "c-gcc-O2-align8-buildid", args.bin / "libwork-gcc-O2-align8-buildid.so"):
         align8_secs = subprocess.check_output(["readelf", "-WS", align8], text=True)
         m = re.search(
