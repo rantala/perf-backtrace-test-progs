@@ -498,6 +498,16 @@ check-dwfl-sources: $(BIN)/dwfl-sources $(BIN)/cfi-bridge-fp $(BIN)/cfi-debug-br
 	$(BIN)/dwfl-sources --delay-ms 30 -- $(BIN)/cfi-debug-bridge-both 50 | grep -q 'outer.*\[dwarf\]'
 	$(BIN)/dwfl-sources --delay-ms 30 -- $(BIN)/c-gcc-O2 50 c_pthread | grep -q 'thread_fn.*\[eh_frame\]'
 
+$(BIN)/dwflst-sample: tools/dwflst_sample.c | $(BIN)
+	gcc -O2 -g -Wall -Wextra -o $@ $< -ldw -lelf
+
+check-dwflst-sample: $(BIN)/dwflst-sample $(BIN)/cfi-bridge-fp $(BIN)/cfi-expr-edge
+	$(BIN)/dwflst-sample --delay-ms 30 -- $(BIN)/cfi-bridge-fp 50 | grep -q 'outer.*\[ebl\]'
+	$(BIN)/dwflst-sample --delay-ms 30 -- $(BIN)/cfi-expr-edge 50 expr_addr | grep -q 'main.*\[dwarf\]'
+
+check-dwflst-boundary: $(BIN)/dwflst-sample $(BIN)/cfi-bridge-control
+	$(BIN)/dwflst-sample --delay-ms 30 --boundary-check --strict -- $(BIN)/cfi-bridge-control 50 | grep -q '^boundary-check: PASS'
+
 RUST_SRC := src/rust/src/main.rs src/rust/Cargo.toml
 CARGO := cargo build --quiet --manifest-path src/rust/Cargo.toml
 
@@ -755,7 +765,7 @@ clean:
 	rm -rf $(BIN) build
 
 .PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases \
-	check-arch-edges check-host-edges check-more-edges check-bolt check-dwfl-sources clean \
+	check-arch-edges check-host-edges check-more-edges check-bolt check-dwfl-sources check-dwflst-sample check-dwflst-boundary clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:

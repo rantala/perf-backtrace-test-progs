@@ -640,15 +640,26 @@ SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
   (`pc - 1`) inline frame expansion across unwinders (`SCENARIO=cpp_inlines`).
 - `make bin/dwfl-sources` (requires `libdw` >= 0.193) builds a small helper
   that uses `dwfl_frame_unwound_source()` to print whether `libdwfl` produced
-  each frame from `[eh_frame]`, `[dwarf]`, or `[ebl]` frame-pointer fallback:
+  each frame from `[eh_frame]`, `[dwarf]`, or `[ebl]` frame-pointer fallback.
+- `make bin/dwflst-sample` (requires `libdw` >= 0.194 on x86-64) captures a
+  live register + stack snapshot from a child process's leader thread (and
+  warns to `stderr` if the process is multithreaded) and unwinds it directly
+  through `dwflst_sample_getframes()`. `--boundary-check` places a truncated
+  stack snapshot flush against a `PROT_NONE` guard page so a saved return
+  address straddles `stack_size`, testing whether `sample_memory_read()` bounds
+  its 8-byte word read (pass `--strict` to exit nonzero on `SIGSEGV`).
+  `check-dwfl-sources`, `check-dwflst-sample`, and `check-dwflst-boundary` are
+  manual/optional targets requiring `libdw-dev` (not run in GitHub Actions CI):
 
 ```sh
 make bin/inlines-cpp
 SCENARIO=cpp_inlines tools/run.sh inlines-cpp
 
-make check-dwfl-sources
+make check-dwfl-sources check-dwflst-sample
+make check-dwflst-boundary   # strict: fails with OOB-READ on unpatched elfutils
 bin/dwfl-sources --delay-ms 30 -- bin/cfi-bridge-fp 50
 bin/dwfl-sources --delay-ms 30 -- bin/cfi-debug-bridge-both 50
+bin/dwflst-sample --delay-ms 30 --boundary-check --strict -- bin/cfi-bridge-control 50
 ```
 
 #### Return address at the stack-dump limit

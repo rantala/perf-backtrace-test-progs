@@ -122,7 +122,8 @@ if [ $# -eq 0 ]; then
 			*.so | *.debug | *.dbg | bin/jitmove | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
 			bin/edge-s390x | bin/edge-loongarch64 | bin/edge-ppc64le | \
-			bin/edge-armhf-exidx | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | bin/dwfl-sources) ;;
+			bin/edge-armhf-exidx | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | \
+			bin/dwfl-sources | bin/dwflst-sample) ;;
 			*) set -- "$@" "${f#bin/}" ;;
 		esac
 	done
