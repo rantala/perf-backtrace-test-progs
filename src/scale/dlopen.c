@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 #include <dlfcn.h>
 #include <stdio.h>
-#include <stdlib.h>
+#include "rounds.h"
 #include "work.h"
 
 static unsigned long spin(unsigned long seed)
@@ -14,7 +14,7 @@ static unsigned long spin(unsigned long seed)
 
 int main(int argc, char **argv)
 {
-	int rounds = argc > 1 ? atoi(argv[1]) : 1;
+	int rounds = scale_rounds(argc, argv);
 
 	for (int r = 0; r < rounds; r++) {
 		for (int i = 0; i < 10000; i++) {

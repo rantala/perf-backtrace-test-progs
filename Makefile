@@ -489,13 +489,13 @@ $(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit
 .PHONY: scale
 scale: $(addprefix $(BIN)/,scale-functions scale-threads scale-dlopen)
 
-$(BIN)/scale-functions: src/scale/functions.c src/scale/functions.S | $(BIN)
-	gcc -O2 -g -DFUNCTIONS=100000 -o $@ $^
+$(BIN)/scale-functions: src/scale/functions.c src/scale/functions.S src/scale/rounds.h | $(BIN)
+	gcc -O2 -g -DFUNCTIONS=100000 -o $@ $(filter %.c %.S,$^)
 
-$(BIN)/scale-threads: src/scale/threads.c | $(BIN)
+$(BIN)/scale-threads: src/scale/threads.c src/scale/rounds.h | $(BIN)
 	gcc -O2 -g -pthread -o $@ $<
 
-$(BIN)/scale-dlopen: src/scale/dlopen.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so
+$(BIN)/scale-dlopen: src/scale/dlopen.c src/scale/rounds.h src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so
 	gcc -O2 -g -Isrc/c -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)

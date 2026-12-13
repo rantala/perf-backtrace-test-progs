@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compare import classify, complete, fmt, landmark_function, parse
+from compare import baseline_summary, check_baseline, classify, complete, fmt, landmark_function, parse
 
 
 class CompareTest(unittest.TestCase):
@@ -427,6 +427,17 @@ print('    401030 _start (/tmp/prog)')
         for text in ("same_pct dropped", "complete_lu_pct dropped", "unknown_lu_pct rose",
                      "diverge_pct rose"):
             self.assertIn(text, errors)
+
+    def test_zero_tolerance_detects_one_difference_in_20001(self):
+        counts = {"libunwind": 20001, "libdw": 20001}
+        row = dict(name="prog", n=20001, unpaired=0, depth=counts, done=counts,
+                   unknown_samples={"libunwind": 0, "libdw": 0},
+                   kinds={"same": 20001, "diverge": 0, "libunwind shorter": 0, "libdw shorter": 0})
+        self.baseline.write_text(json.dumps(baseline_summary([row], None)))
+        row["kinds"].update(same=20000, diverge=1)
+        summary = baseline_summary([row], None)
+        self.assertEqual(len(check_baseline(self.baseline, summary, 0)), 2)
+        self.assertEqual(check_baseline(self.baseline, summary, 0.005), [])
 
     def test_tolerance_and_invalid_baseline(self):
         self.compare("prog.data", write=True)

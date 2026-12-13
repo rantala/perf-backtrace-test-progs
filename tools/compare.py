@@ -13,6 +13,7 @@ import argparse
 import collections
 import contextlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -371,14 +372,14 @@ def row_summary(row):
     kinds = row["kinds"]
     return {
         "samples": row["n"],
-        "same_pct": round(100.0 * kinds["same"] / n, 2),
-        "lu_lt_dw_pct": round(100.0 * kinds["libunwind shorter"] / n, 2),
-        "dw_lt_lu_pct": round(100.0 * kinds["libdw shorter"] / n, 2),
-        "diverge_pct": round(100.0 * kinds["diverge"] / n, 2),
-        "complete_lu_pct": round(100.0 * row["done"]["libunwind"] / n, 2),
-        "complete_dw_pct": round(100.0 * row["done"]["libdw"] / n, 2),
-        "unknown_lu_pct": round(100.0 * row["unknown_samples"]["libunwind"] / n, 2),
-        "unknown_dw_pct": round(100.0 * row["unknown_samples"]["libdw"] / n, 2),
+        "same_pct": 100.0 * kinds["same"] / n,
+        "lu_lt_dw_pct": 100.0 * kinds["libunwind shorter"] / n,
+        "dw_lt_lu_pct": 100.0 * kinds["libdw shorter"] / n,
+        "diverge_pct": 100.0 * kinds["diverge"] / n,
+        "complete_lu_pct": 100.0 * row["done"]["libunwind"] / n,
+        "complete_dw_pct": 100.0 * row["done"]["libdw"] / n,
+        "unknown_lu_pct": 100.0 * row["unknown_samples"]["libunwind"] / n,
+        "unknown_dw_pct": 100.0 * row["unknown_samples"]["libdw"] / n,
         "avg_depth_lu": round(row["depth"]["libunwind"] / n, 2),
         "avg_depth_dw": round(row["depth"]["libdw"] / n, 2),
     }
@@ -422,9 +423,9 @@ def check_baseline(path, summary, tolerance):
             new = cur[metric]
             higher_is_better = metric in BASELINE_MIN_METRICS
             change = old - new if higher_is_better else new - old
-            if change > tolerance + 1e-9:
+            if change > tolerance and not math.isclose(change, tolerance, rel_tol=1e-12):
                 direction = "dropped" if higher_is_better else "rose"
-                errors.append(f"{name}: {metric} {direction} from {old:.2f}% to {new:.2f}%")
+                errors.append(f"{name}: {metric} {direction} from {old:.9g}% to {new:.9g}%")
     return errors
 
 

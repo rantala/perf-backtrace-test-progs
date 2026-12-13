@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 #include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include "rounds.h"
 
 static pthread_barrier_t ready;
 static int rounds = 1;
@@ -47,8 +47,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "SCALE_THREADS must be between 1 and 1000\n");
 		return 2;
 	}
-	if (argc > 1)
-		rounds = atoi(argv[1]);
+	rounds = scale_rounds(argc, argv);
 	check(pthread_barrier_init(&ready, NULL, n), "pthread_barrier_init");
 	check(pthread_attr_init(&attr), "pthread_attr_init");
 	check(pthread_attr_setstacksize(&attr, 256 * 1024), "pthread_attr_setstacksize");

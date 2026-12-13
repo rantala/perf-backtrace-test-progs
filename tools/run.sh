@@ -23,7 +23,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PERF=${PERF:-perf}
 RECORD_PERF=${RECORD_PERF:-$PERF}
-scale_rounds=${ROUNDS:-1}
+scale_rounds=${ROUNDS-1}
 ROUNDS=${ROUNDS:-200}
 FREQ=${FREQ:-997}
 STACK=${STACK:-65528}
@@ -153,7 +153,13 @@ for p in "$@"; do
 	[ -n "${NORECORD:-}" ] && break
 	workload=("bin/$p")
 	case $p in
-		scale-*) workload+=("$scale_rounds") ;;
+		scale-*)
+			if ! [[ $scale_rounds =~ ^[1-9][0-9]{0,9}$ ]] || (( scale_rounds > 2147483647 )); then
+				echo "ROUNDS must be a positive integer up to 2147483647" >&2
+				exit 2
+			fi
+			workload+=("$scale_rounds")
+			;;
 		namespace-hops)
 			workload+=("$PWD/bin/libns-hop.so")
 			if [ "$SCENARIO" = namespace_single ]; then workload+=(--single); fi

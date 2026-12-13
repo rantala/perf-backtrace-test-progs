@@ -33,6 +33,8 @@ def summarize(samples):
 
 
 def report(perf, prefix):
+    if not Path(f"{prefix}.complete").is_file():
+        raise ValueError(f"{prefix}: incomplete recording set, record all three modes again")
     print(f"{Path(prefix).name:<22} {'samples':>8} {'depth':>8} {'caller':>9} {'root':>9}")
     for mode in ("dwarf", "fp", "fp,defer"):
         data = f"{prefix}.{mode}.data"

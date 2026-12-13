@@ -97,8 +97,8 @@ to verify which overlapping FDE the index selects. It exercises direct and
 explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
 cases, and verifies that `corner` reports a failed child exec.
 These checks need no perf sampling permissions. GitHub Actions runs
-`make check-cases` and `python3 -m unittest discover -s tools` on pushes
-and pull requests.
+`check-cases`, `check-bolt`, `check-more-edges`, `check-m32-cases` and the
+Python unit tests on pushes and pull requests.
 
 ### Reordered and split functions
 
@@ -745,7 +745,9 @@ The script verifies the recorded modes with `perf evlist -v` and reports
 mean user depth and the shares of samples with a caller and a recognized
 stack root. It uses perf's default DWARF backend, ordinary frame pointers
 and deferred frame pointers, with inline expansion disabled. Recordings
-go under `$DATA/defer` (default `data/defer`).
+go under `$DATA/defer` (default `data/defer`). The script uses `flock` to
+serialize access per program. Replay requires the `.complete` marker
+written after all three recordings succeed.
 
 ### Checking callers against branch records
 
