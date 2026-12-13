@@ -97,16 +97,24 @@ def check(args):
             ok = False
             continue
         for phase, (name, hits) in phases.items():
-            callers = 0
+            leaves = callers = 0
             for key, frame in hits.items():
                 chain = samples.get(key, ())
-                if (
-                    len(chain) >= 2
-                    and chain[0][:2] == (name, frame[1])
-                    and chain[1][0] == "jitmove_caller"
-                ):
+                if not chain or chain[0][:2] != (name, frame[1]):
+                    continue
+                leaves += 1
+                if len(chain) >= 2 and chain[1][0] == "jitmove_caller":
                     callers += 1
             print(f"  {style} {phase}: jitmove_caller {callers}/{len(hits)}")
+            if args.strict:
+                expected_callers = len(hits) if phase == "before" else 0
+                if leaves != len(hits) or callers != expected_callers:
+                    print(
+                        f"{style} {phase}: expected {len(hits)} matching leaves and "
+                        f"{expected_callers} callers, got {leaves} and {callers}",
+                        file=sys.stderr,
+                    )
+                    ok = False
     return ok
 
 
@@ -114,9 +122,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--perf", default="perf")
     parser.add_argument("--reuse", action="store_true", help="check two loads at one address")
+    parser.add_argument("--strict", action="store_true", help="require callers only before reuse")
     parser.add_argument("data", type=Path, help="injected perf.data")
     parser.add_argument("ranges", type=Path, help="the workload's before/after address ranges")
     args = parser.parse_args()
+    if args.strict and not args.reuse:
+        parser.error("--strict requires --reuse")
     try:
         return 0 if check(args) else 1
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:

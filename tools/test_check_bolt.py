@@ -24,6 +24,19 @@ class BoltCheckTest(unittest.TestCase):
     def check(self, symbols=SYMBOLS, fdes=SYMBOLS.values(), names=("spin", "main")):
         check_layout("exe", HEADERS, symbols, fdes, names, split=True)
 
+    def test_unsplit_dso(self):
+        symbols = {"lib_inner": SYMBOLS["spin"], "lib_outer": SYMBOLS["main"]}
+        check_layout("dso", HEADERS, symbols, symbols.values(), symbols)
+        with self.assertRaisesRegex(SystemExit, "FDE covering lib_outer"):
+            check_layout("dso", HEADERS, symbols, [symbols["lib_inner"]], symbols)
+
+    def test_missing_sections(self):
+        for section in (".bolt.org.text", ".note.bolt_info", ".text"):
+            headers = HEADERS.replace(f"] {section} ", "] .removed ")
+            message = "missing .text" if section == ".text" else "missing BOLT"
+            with self.subTest(section=section), self.assertRaisesRegex(SystemExit, message):
+                check_layout("exe", headers, SYMBOLS, SYMBOLS.values(), ["spin"])
+
     def test_order(self):
         self.check()
         with self.assertRaisesRegex(SystemExit, "order"):

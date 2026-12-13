@@ -380,8 +380,8 @@ def row_summary(row):
         "complete_dw_pct": 100.0 * row["done"]["libdw"] / n,
         "unknown_lu_pct": 100.0 * row["unknown_samples"]["libunwind"] / n,
         "unknown_dw_pct": 100.0 * row["unknown_samples"]["libdw"] / n,
-        "avg_depth_lu": round(row["depth"]["libunwind"] / n, 2),
-        "avg_depth_dw": round(row["depth"]["libdw"] / n, 2),
+        "avg_depth_lu": row["depth"]["libunwind"] / n,
+        "avg_depth_dw": row["depth"]["libdw"] / n,
     }
 
 
@@ -400,12 +400,12 @@ def baseline_summary(rows, scenario):
     return {"version": 1, "scenario": scenario, "entries": entries}
 
 
-def check_baseline(path, summary, tolerance):
+def check_baseline(path, summary, tolerance, depth_tolerance=None):
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("version") != 1 or not data.get("entries"):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
         raise ValueError(f"{path}: unsupported or empty baseline")
-    expected = data["entries"]
-    if not isinstance(expected, dict) or "scenario" not in data:
+    expected = data.get("entries")
+    if not isinstance(expected, dict) or not expected or "scenario" not in data:
         raise ValueError(f"{path}: invalid baseline")
     if data["scenario"] != summary["scenario"]:
         raise ValueError(f"{path}: expected scenario {data['scenario']!r}")
@@ -416,16 +416,22 @@ def check_baseline(path, summary, tolerance):
             errors.append(f"{name}: missing from baseline")
             continue
         base = expected[name]
-        for metric in BASELINE_MIN_METRICS + BASELINE_MAX_METRICS:
+        metrics = BASELINE_MIN_METRICS + BASELINE_MAX_METRICS
+        if depth_tolerance is not None:
+            metrics += ("avg_depth_lu", "avg_depth_dw")
+        for metric in metrics:
+            depth = metric.startswith("avg_depth_")
             old = base.get(metric) if isinstance(base, dict) else None
-            if type(old) not in (int, float) or not 0 <= old <= 100:
+            if type(old) not in (int, float) or not 0 <= old < math.inf or (not depth and old > 100):
                 raise ValueError(f"{path}: missing or invalid {name} {metric}")
             new = cur[metric]
-            higher_is_better = metric in BASELINE_MIN_METRICS
+            higher_is_better = depth or metric in BASELINE_MIN_METRICS
             change = old - new if higher_is_better else new - old
-            if change > tolerance and not math.isclose(change, tolerance, rel_tol=1e-12):
+            limit = depth_tolerance if depth else tolerance
+            if change > limit and not math.isclose(change, limit, rel_tol=1e-12):
                 direction = "dropped" if higher_is_better else "rose"
-                errors.append(f"{name}: {metric} {direction} from {old:.9g}% to {new:.9g}%")
+                unit = " frames" if depth else "%"
+                errors.append(f"{name}: {metric} {direction} from {old:.9g}{unit} to {new:.9g}{unit}")
     return errors
 
 
@@ -459,10 +465,17 @@ def main():
         default=5.0,
         help="allowed percentage-point drift against --baseline (default: 5.0)",
     )
+    ap.add_argument(
+        "--depth-tolerance", type=float, metavar="FRAMES",
+        help="also check for a drop in mean depth beyond this many frames",
+    )
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
     if not 0 <= args.tolerance <= 100:
         ap.error("--tolerance must be between 0 and 100")
+    if args.depth_tolerance is not None:
+        if not args.baseline or not 0 <= args.depth_tolerance < math.inf:
+            ap.error("--depth-tolerance requires --baseline and a finite nonnegative value")
     paired_jit = args.v8 or args.python
     if paired_jit and len(args.data) != 2:
         option = "--v8" if args.v8 else "--python"
@@ -657,7 +670,7 @@ def main():
                 args.write_baseline.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
                 print(f"\nWrote baseline to {args.write_baseline}.")
             else:
-                errors = check_baseline(args.baseline, summary, args.tolerance)
+                errors = check_baseline(args.baseline, summary, args.tolerance, args.depth_tolerance)
                 if errors:
                     sys.exit("Baseline regressions:\n" + "\n".join(errors))
                 print(f"\nBaseline check passed (tolerance {args.tolerance:g} percentage points).")

@@ -97,8 +97,8 @@ to verify which overlapping FDE the index selects. It exercises direct and
 explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
 cases, and verifies that `corner` reports a failed child exec.
 These checks need no perf sampling permissions. GitHub Actions runs
-`check-cases`, `check-bolt`, `check-more-edges`, `check-m32-cases` and the
-Python unit tests on pushes and pull requests.
+`check-cases`, `check-bolt`, `check-arch-edges`, `check-more-edges`,
+`check-m32-cases` and the Python unit tests on pushes and pull requests.
 
 ### Reordered and split functions
 
@@ -151,10 +151,11 @@ tools/compare.py --scenario c_shlib --baseline shlib.json --tolerance 2 data/*.c
 
 The check fails if agreement or completion drops, or if divergence,
 shorter chains or samples containing unknown frames increase by more than
-the tolerance (default 5 percentage points). Sample counts and mean depths
-are informational. Missing, extra or duplicate recording names, empty
-recordings, unpaired samples and reports without user frames fail the
-check. Scenario checks still apply.
+the tolerance (default 5 percentage points). Add `--depth-tolerance 0.5`
+to fail if either unwinder loses more than half a frame on average. By
+default, mean depths and sample counts are informational. Missing, extra
+or duplicate recording names, empty recordings, unpaired samples and
+reports without user frames fail the check. Scenario checks still apply.
 
 ### Reporting time at scale
 
@@ -747,7 +748,9 @@ stack root. It uses perf's default DWARF backend, ordinary frame pointers
 and deferred frame pointers, with inline expansion disabled. Recordings
 go under `$DATA/defer` (default `data/defer`). The script uses `flock` to
 serialize access per program. Replay requires the `.complete` marker
-written after all three recordings succeed.
+written after all three recordings succeed. Depth, caller and root rates
+are report-only. An incomplete set, wrong mode or report without any user
+frames fails the check.
 
 ### Checking callers against branch records
 
@@ -900,7 +903,11 @@ phase to resolve to its own symbol and generated ELF file. It checks
 (`jitmove.pseudo` lines 11 and 21). Only the first function has unwind
 information. The second uses a larger frame, so reusing the first
 function's CFI would read the wrong stack slot. Caller recovery is
-reported separately for each phase.
+reported separately for each phase. Add `--strict` after `--reuse` to
+require both unwinders to show the matching JIT leaf in every sample
+and recover `jitmove_caller` in every first-phase sample and no
+second-phase samples. This tests that specific unwinding behavior.
+An unwinder with a fallback can recover a caller without CFI.
 
 ### Same virtual address in two processes
 

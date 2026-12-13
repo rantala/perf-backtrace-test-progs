@@ -455,6 +455,30 @@ print('    401030 _start (/tmp/prog)')
         self.baseline.write_text(json.dumps(data))
         self.assertIn("invalid", self.compare("prog.data", code=1))
 
+    def test_malformed_baselines(self):
+        self.compare("prog.data", write=True)
+        summary = json.loads(self.baseline.read_text())
+        for bad in ({"version": 2}, {"version": True}, {"entries": ["prog"]}, {"entries": {}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.baseline.write_text(json.dumps({**summary, **bad}))
+                check_baseline(self.baseline, summary, 5)
+        for value in (True, -1, 101, "100", None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "same_pct"):
+                data = json.loads(json.dumps(summary))
+                data["entries"]["prog"]["same_pct"] = value
+                self.baseline.write_text(json.dumps(data))
+                check_baseline(self.baseline, summary, 5)
+
+    def test_optional_mean_depth_check(self):
+        self.compare("prog.data", write=True)
+        self.perf.write_text(self.perf.read_text().replace("print('    401020 main (/tmp/prog)')", ""))
+        self.compare("prog.data")
+        self.compare("prog.data", "--depth-tolerance", "1")
+        errors = self.compare("prog.data", "--depth-tolerance", "0.99", code=1)
+        self.assertIn("avg_depth_lu dropped", errors)
+        self.assertIn("avg_depth_dw dropped", errors)
+        self.compare("prog.data", "--depth-tolerance", "inf", code=2)
+
     def test_recording_set_and_scenario(self):
         self.compare("prog.data", "--scenario", "reg_ra", write=True)
         self.compare("prog.data", "--scenario", "reg_ra")

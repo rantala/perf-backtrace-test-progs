@@ -19,6 +19,8 @@ def check_layout(binary, headers, symbols, fdes, names, *, split=False):
     }
     if ".bolt.org.text" not in sections or ".note.bolt_info" not in headers:
         sys.exit(f"{binary}: missing BOLT sections")
+    if ".text" not in sections:
+        sys.exit(f"{binary}: missing .text section")
 
     def check_function(name, ranges):
         if name not in symbols or not covered(ranges, *symbols[name]):

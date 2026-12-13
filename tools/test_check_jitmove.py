@@ -2,10 +2,11 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from check_jitmove import check_elf, phase_hits, read_ranges
+from check_jitmove import check, check_elf, phase_hits, read_ranges
 
 
 class CheckJitmoveTest(unittest.TestCase):
@@ -30,6 +31,34 @@ class CheckJitmoveTest(unittest.TestCase):
         after = phase_hits(samples, 40, 43, start + 1, 0)
         self.assertEqual(list(before), [keys[1]])
         self.assertEqual(list(after), [keys[2]])
+
+    @patch("builtins.print")
+    @patch("check_jitmove.check_elf")
+    @patch("check_jitmove.perf_script")
+    def test_strict_reuse_checks_both_phases_and_both_unwinders(self, perf, _elf, _print):
+        ranges = Mock()
+        ranges.read_text.return_value = "before 100 120 10\nafter 100 120 20\n"
+        args = Namespace(reuse=True, strict=True, ranges=ranges, data=Path("jit.data"), perf="perf")
+        before = ("1", "0.000000015", 0)
+        after = ("1", "0.000000025", 0)
+        leaves = {
+            before: [("jitmove_spin", "jitted-1-1.so", 0x110)],
+            after: [("jitreuse_spin", "jitted-1-2.so", 0x110)],
+        }
+        caller = ("jitmove_caller", "jitmove", 0x400000)
+        good = {before: leaves[before] + [caller], after: leaves[after]}
+        for report, expected in (
+            (good, True),
+            (leaves, False),
+            ({**good, after: leaves[after] + [caller]}, False),
+            ({**good, after: []}, False),
+        ):
+            with self.subTest(report=report):
+                perf.side_effect = [(leaves, 0), (good, 0), (report, 0)]
+                self.assertEqual(check(args), expected)
+        args.strict = False
+        perf.side_effect = [(leaves, 0), (good, 0), ({}, 0)]
+        self.assertTrue(check(args))
 
     @patch("check_jitmove.subprocess.check_output")
     def test_replacement_does_not_inherit_metadata(self, output):

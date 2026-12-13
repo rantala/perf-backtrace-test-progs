@@ -16,10 +16,12 @@ STACK=${STACK:-65528}
 EVENT=${EVENT:-cycles:u}
 DATA=${DATA:-data}
 
-if (( $# > 1 )) || [[ $# == 1 && $1 != --reuse ]]; then
-	echo "Usage: $0 [--reuse]" >&2
-	exit 2
-fi
+workload_args=()
+case "$#:${1:-}:${2:-}" in
+	0::) ;;
+	1:--reuse: | 2:--reuse:--strict) workload_args+=(--reuse) ;;
+	*) echo "Usage: $0 [--reuse [--strict]]" >&2; exit 2 ;;
+esac
 
 if [[ ! -x $workload ]]; then
 	echo "Build the workload with make bin/jitmove" >&2
@@ -35,7 +37,7 @@ echo "JIT recording directory: $run_dir"
 	cd "$run_dir"
 	# The workload timestamps its jitdump with CLOCK_MONOTONIC.
 	"$record_path" record -q --clockid mono -e "$EVENT" -F "$FREQ" \
-		--call-graph "dwarf,$STACK" -o jitmove.raw.data -- "$workload" "$@" "$ROUNDS" > ranges.txt
+		--call-graph "dwarf,$STACK" -o jitmove.raw.data -- "$workload" "${workload_args[@]}" "$ROUNDS" > ranges.txt
 	"$record_path" inject --jit -i jitmove.raw.data -o jitmove.jit.data
 )
 python3 tools/check_jitmove.py --perf "$PERF" "$@" "$run_dir/jitmove.jit.data" "$run_dir/ranges.txt"
