@@ -538,6 +538,56 @@ def check_ppc64le_edge(binary):
             sys.exit(f"{binary}: missing CFI on {name}")
 
 
+def check_arm_exidx_hole(binary):
+    headers = output("readelf", "-h", binary)
+    if "ELF32" not in headers or "ARM" not in headers:
+        sys.exit(f"{binary}: expected an ELF32 ARM binary")
+    exidx = output("readelf", "-u", binary)
+    first = re.search(r"^0x([0-9a-f]+) <", exidx, re.M)
+    if not first:
+        sys.exit(f"{binary}: missing .ARM.exidx entries")
+    symbols = function_ranges(binary)
+    if symbols["before_exidx"][0] >= int(first[1], 16):
+        sys.exit(f"{binary}: .ARM.exidx must start after before_exidx")
+
+
+def check_x32_edge(binary):
+    headers = output("readelf", "-hWS", binary)
+    if "ELF32" not in headers or "Advanced Micro Devices X86-64" not in headers:
+        sys.exit(f"{binary}: expected ELF32 and EM_X86_64")
+    data, bias = text_image(binary, headers)
+    symbols = function_ranges(binary)
+    start, end = symbols["_start"]
+    if b"\xe8" not in data[start - bias : end - bias]:
+        sys.exit(f"{binary}: expected _start to call spin")
+
+
+def check_gcs_edge(binary):
+    headers = check_elf_header(binary, "aarch64")
+    data, bias = text_image(binary, headers)
+    symbols = function_ranges(binary)
+    start, end = symbols["gcs_frame"]
+    # gcsstr x30, [sp]
+    if b"\xfe\x0f\x1f\xd9" not in data[start - bias : end - bias]:
+        sys.exit(f"{binary}: expected gcsstr x30, [sp]")
+
+
+def check_cfi_jump(binary):
+    frames = frame_dump(binary)
+    if len(frame_ranges(frames)) < 2:
+        sys.exit(f"{binary}: expected Clang CFI to emit multiple FDEs")
+    if "go" not in function_ranges(binary):
+        sys.exit(f"{binary}: missing the indirect-call function")
+
+
+def check_more_edges(directory):
+    check_arm_exidx_hole(directory / "edge-armhf-exidx")
+    check_x32_edge(directory / "edge-x32")
+    check_gcs_edge(directory / "edge-aarch64-gcs")
+    check_cfi_jump(directory / "cfi-jump")
+    print("armhf exidx hole, x32, GCS, and Clang CFI checks passed.")
+
+
 def check_standalone_edges(directory):
     check_s390x_edge(directory / "edge-s390x")
     check_loongarch_edge(directory / "edge-loongarch64")
@@ -548,8 +598,12 @@ def check_standalone_edges(directory):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("directory", type=Path, help="bin directory containing cross fixtures")
-    ap.add_argument("arch", choices=(*ARCH_ELF, "edges"), help="architecture to verify")
+    ap.add_argument("arch", choices=(*ARCH_ELF, "edges", "more"), help="architecture to verify")
     args = ap.parse_args()
+
+    if args.arch == "more":
+        check_more_edges(args.directory)
+        return
 
     if args.arch == "edges":
         check_standalone_edges(args.directory)

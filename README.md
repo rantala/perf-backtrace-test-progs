@@ -328,6 +328,17 @@ SCENARIO=tlsdesc tools/run.sh tlsdesc
 - `rseq_abort` expects `spin → rseq_abort → main`. The kernel restarts a critical section at `rseq_abort`, whose preceding word is the rseq signature. A restart can show that pc with the critical section's registers.
 - `tlsdesc` expects `spin → tls_touch → main`. The access uses `-mtls-dialect=gnu2`, so a sample can also land in the loader's TLSDESC stub between `tls_touch` and `main`.
 
+### exidx hole, x32, GCS, and Clang CFI
+
+```sh
+make check-more-edges
+```
+
+- `edge-armhf-exidx` leaves `before_exidx` before the first `.ARM.exidx` entry, the hole glibc has at the start of armhf `.text`.
+- `edge-x32` is ELFCLASS32 and `EM_X86_64`. `qemu-i386` rejects it. perf must not use the i386 unwinder.
+- `edge-aarch64-gcs` stores `x30` with `gcsstr`. The guarded control stack is outside the ordinary stack dump. qemu-aarch64 raises SIGILL on that instruction.
+- `cfi-jump` is Clang `-fsanitize=cfi` with LLD. That producer has emitted nested FDEs and then omitted the outer record from `.eh_frame_hdr`.
+
 ### Checking CFI scenarios
 
 The register, namespace, and libffi cases each have a positive control.

@@ -66,6 +66,7 @@ SCENARIOS = {
     "outermost": ("spin", "context_fn", "start_context"),
     "rseq_abort": ("spin", "rseq_abort", "main"),
     "tlsdesc": ("spin", "tls_touch", "main"),
+    "cfi_jump": ("go", "main"),
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "c_shlib": ("spin", "shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main"),

@@ -52,6 +52,7 @@ if [ -n "$SCENARIO" ]; then
 			edge-s390x:s390_backchain | edge-loongarch64:la_frame | \
 			edge-ppc64le:ppc_local | \
 			outermost:outermost | rseq-abort:rseq_abort | tlsdesc:tlsdesc | \
+			cfi-jump:cfi_jump | \
 			cfi-edge:val_offset | cfi-edge:deref_size | \
 			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
@@ -103,7 +104,8 @@ if [ $# -eq 0 ]; then
 		case $f in
 			*.so | *.debug | *.dbg | bin/jitmove | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
-			bin/edge-s390x | bin/edge-loongarch64 | bin/edge-ppc64le) ;;
+			bin/edge-s390x | bin/edge-loongarch64 | bin/edge-ppc64le | \
+			bin/edge-armhf-exidx | bin/edge-x32 | bin/edge-aarch64-gcs) ;;
 			*) set -- "$@" "${f#bin/}" ;;
 		esac
 	done

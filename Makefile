@@ -627,10 +627,27 @@ $(BIN)/edge-ppc64le: src/ppc64le/edge.S | $(BIN)
 check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le
 	python3 tools/check_cross.py $(BIN) edges
 
+$(BIN)/edge-armhf-exidx: src/arm/exidx_hole.S | $(BIN)
+	clang --target=arm-linux-gnueabihf -marm -nostdlib -static -fuse-ld=lld -o $@ $<
+
+$(BIN)/edge-x32: src/x32/edge.S | $(BIN)
+	clang --target=x86_64-linux-gnux32 -mx32 -nostdlib -static -o $@ $<
+
+$(BIN)/edge-aarch64-gcs: src/aarch64/gcs.S | $(BIN)
+	clang --target=aarch64-linux-gnu -fuse-ld=lld -march=armv9-a+gcs -nostdlib -static -o $@ $<
+
+$(BIN)/cfi-jump: src/cfi/jump.c | $(BIN)
+	clang -O2 -flto -fsanitize=cfi -fvisibility=hidden -fuse-ld=lld -o $@ $<
+
+check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-x32 $(BIN)/edge-aarch64-gcs $(BIN)/cfi-jump
+	python3 tools/check_cross.py $(BIN) more
+	$(BIN)/cfi-jump 1 cfi_jump
+
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases check-arch-edges check-host-edges clean \
+.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases \
+	check-arch-edges check-host-edges check-more-edges clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:
