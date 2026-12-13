@@ -588,13 +588,33 @@ SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-ran
     `DW_CFA_def_cfa_offset_sf`, `DW_CFA_GNU_args_size`, and
     `DW_CFA_GNU_negative_offset_extended` recovering the caller's `%rbp` from
     `CFA+8`.
+- `cfi-encoding-edge` exercises CIE encodings, `DW_CFA_restore`, and DWARF
+  expression evaluator limits:
+  - `restore`: `DW_CFA_restore %rbp` before calling `spin`, resetting `%rbp`
+    to the compiler CIE's unspecified rule (shown as `u` by `readelf -wF`,
+    treated by x86-64 ABI unwinders as `same_value` for `cfi_restore_outer`).
+  - `loop_ok`, `skip_end`, `steps_over`: backward-branching CFA expressions
+    (40-iteration loop ending at `DW_OP_nop`, `DW_OP_skip` targeting one byte
+    past the last opcode, and a 1200-iteration loop of ~6000 steps exceeding
+    `libdw`'s `0x1000`-step cap).
+  - `stack_mid`, `stack_over`: 70-deep (between `libunwind`'s 64-slot and
+    `libdw`'s 256-slot stack limits) and 260-deep push/pop (above both limits;
+    evaluates to `rsp + 48` if unbounded, checked for clean bounded stop by
+    `compare.py`) CFA expressions.
+  - `eh_aug`, `zpr_uleb`, `sdata2`, `aligned`: custom `.debug_frame` CIEs for
+    legacy non-`z` `"eh"` augmentation, `"zPR"` with `DW_EH_PE_uleb128`
+    personality, `DW_EH_PE_sdata2`, and `DW_EH_PE_aligned` starting at
+    `4 mod 8` (decoded cleanly by `libdw`, mis-decoded by GNU `readelf`).
 - `noreturn-end` compiles a C `__attribute__((noreturn))` call at the very
   last byte of `noreturn_caller` with `-falign-functions=1` so the saved
   return PC lands on byte 0 of the adjacent `dummy_after()` function.
 
 ```sh
-make bin/cfi-expr-edge bin/noreturn-end
+make bin/cfi-expr-edge bin/cfi-encoding-edge bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
+for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned; do
+    SCENARIO=$s tools/run.sh cfi-encoding-edge
+done
 SCENARIO=noreturn_end tools/run.sh noreturn-end
 ```
 

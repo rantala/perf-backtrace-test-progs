@@ -57,7 +57,13 @@ if [ -n "$SCENARIO" ]; then
 			cfi-edge:val_offset | cfi-edge:deref_size | \
 			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
 			cfi-expr-edge:expr_bra | cfi-expr-edge:expr_addr | \
-			cfi-expr-edge:cfa_exotic | noreturn-end:noreturn_end | \
+			cfi-expr-edge:cfa_exotic | \
+			cfi-encoding-edge:restore | cfi-encoding-edge:loop_ok | \
+			cfi-encoding-edge:skip_end | cfi-encoding-edge:steps_over | \
+			cfi-encoding-edge:stack_mid | cfi-encoding-edge:stack_over | \
+			cfi-encoding-edge:eh_aug | cfi-encoding-edge:zpr_uleb | \
+			cfi-encoding-edge:sdata2 | cfi-encoding-edge:aligned | \
+			noreturn-end:noreturn_end | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
 			namespace-hops:namespace_hops | namespace-hops:namespace_single | \
 			ffi-callback:ffi_win64 | ffi-callback:ffi_sysv | \

@@ -326,6 +326,85 @@ def main():
         res = subprocess.run([expr_bin, "1", sc], capture_output=True, text=True)
         check(res.returncode == 0, f"{expr_bin} {sc}: {res.stderr.strip()}")
 
+    # Verify cfi-encoding-edge (CIE encodings, DW_CFA_restore, DWARF expr bounds).
+    enc_bin = args.bin / "cfi-encoding-edge"
+    enc_syms = function_ranges(enc_bin)
+    enc_frames = subprocess.check_output(["readelf", "-wfN", enc_bin], text=True)
+    rest_blk = fde_block(enc_frames, *enc_syms["cfi_restore_inner"])
+    check("DW_CFA_restore: r6 (rbp)" in rest_blk, f"{enc_bin}: cfi_restore_inner FDE missing DW_CFA_restore rbp")
+    rest_call = re.search(
+        r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <spin>$",
+        disassemble(enc_bin, "cfi_restore_inner"),
+        re.M,
+    )
+    rest_row = frame_row(enc_bin, int(rest_call[1], 16)) if rest_call else []
+    check(
+        rest_row and rest_row[0] == "rsp+48",
+        f"{enc_bin}: cfi_restore_inner at call spin expected CFA rsp+48, got {rest_row}",
+    )
+    for fn in (
+        "cfi_expr_loop_ok",
+        "cfi_expr_skip_end",
+        "cfi_expr_steps_over",
+        "cfi_expr_stack_mid",
+        "cfi_expr_stack_over",
+    ):
+        blk = fde_block(enc_frames, *enc_syms[fn])
+        check("DW_CFA_def_cfa_expression" in blk, f"{enc_bin}: {fn} FDE missing DW_CFA_def_cfa_expression")
+    check(
+        enc_syms["cfi_sdata2"][0] < 0x8000,
+        f"{enc_bin}: cfi_sdata2 address {enc_syms['cfi_sdata2'][0]:#x} exceeds signed 16-bit range",
+    )
+    for token in (
+        'Augmentation:          "eh"',
+        'Augmentation:          "zPR"',
+        "Augmentation data:     01 00 00",
+        "Augmentation data:     0a",
+        "Augmentation data:     50",
+    ):
+        check(token in enc_frames, f"{enc_bin}: missing {token} in unwind tables")
+    # Directly verify the DW_EH_PE_aligned FDE sits at 4 mod 8 inside .debug_frame
+    # with a 4-byte zero pad followed by cfi_aligned's exact 8-byte start address
+    # (GNU readelf mis-decodes aligned FDEs while libdw decodes them correctly).
+    enc_secs = subprocess.check_output(["readelf", "-WS", enc_bin], text=True)
+    m_dbg = re.search(
+        r"^\s*\[\s*\d+\]\s+\.debug_frame\s+\S+\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)",
+        enc_secs,
+        re.M,
+    )
+    if m_dbg:
+        dbg_off, dbg_sz = int(m_dbg[1], 16), int(m_dbg[2], 16)
+        dbg_data = enc_bin.read_bytes()[dbg_off : dbg_off + dbg_sz]
+        al_cie = dbg_data.find(b"zR\x00\x01\x78\x10\x01\x50")
+        check(al_cie >= 9, f"{enc_bin}: missing DW_EH_PE_aligned CIE in .debug_frame")
+        if al_cie >= 9:
+            cie_start = al_cie - 9
+            cie_len = int.from_bytes(dbg_data[cie_start : cie_start + 4], "little")
+            fde_off = cie_start + 4 + cie_len
+            fde_pad = dbg_data[fde_off + 8 : fde_off + 12]
+            fde_pc = int.from_bytes(dbg_data[fde_off + 12 : fde_off + 20], "little")
+            check(
+                fde_off % 8 == 4 and fde_pad == b"\x00\x00\x00\x00" and fde_pc == enc_syms["cfi_aligned"][0],
+                f"{enc_bin}: aligned FDE at off={fde_off:#x} pad={fde_pad.hex()} pc={fde_pc:#x}, "
+                f"expected 4-mod-8 zero-padded pc={enc_syms['cfi_aligned'][0]:#x}",
+            )
+    else:
+        errors.append(f"{enc_bin}: missing .debug_frame section")
+    for sc in (
+        "restore",
+        "loop_ok",
+        "skip_end",
+        "steps_over",
+        "stack_mid",
+        "stack_over",
+        "eh_aug",
+        "zpr_uleb",
+        "sdata2",
+        "aligned",
+    ):
+        res = subprocess.run([enc_bin, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{enc_bin} {sc}: {res.stderr.strip()}")
+
     # Verify noreturn-end places call noreturn_spin at the exact end of noreturn_caller before dummy_after.
     nr_bin = args.bin / "noreturn-end"
     nr_syms = function_ranges(nr_bin)

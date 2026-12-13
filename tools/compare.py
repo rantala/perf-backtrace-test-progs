@@ -96,6 +96,15 @@ SCENARIOS = {
     "expr_bra": ("spin", "cfi_expr_bra", "main"),
     "expr_addr": ("spin", "cfi_expr_addr", "main"),
     "cfa_exotic": ("spin", "cfi_cfa_exotic", "cfi_cfa_exotic_outer", "main"),
+    "restore": ("spin", "cfi_restore_inner", "cfi_restore_outer", "main"),
+    "loop_ok": ("spin", "cfi_expr_loop_ok", "main"),
+    "skip_end": ("spin", "cfi_expr_skip_end", "main"),
+    "steps_over": ("spin", "cfi_expr_steps_over", "main"),
+    "stack_mid": ("spin", "cfi_expr_stack_mid", "main"),
+    "eh_aug": ("spin", "cfi_eh_aug", "main"),
+    "zpr_uleb": ("spin", "cfi_zpr_uleb", "main"),
+    "sdata2": ("spin", "cfi_sdata2", "main"),
+    "aligned": ("spin", "cfi_aligned", "main"),
     "noreturn_end": ("noreturn_spin", "noreturn_caller", "main"),
     "ebp_zero_outer": (
         "spin",
@@ -174,6 +183,12 @@ LANDMARK_SCENARIOS = {
     "nofile_memfd_exec": ("nofile_spin", "nofile_mid", "nofile_exec_child", "main"),
     "nofile_memfd_exec_newid": ("nofile_spin", "nofile_mid", "nofile_exec_child", "main"),
     "pac_leaf": ("pac_leaf", "pac_spin", "lib_inner", "lib_outer", "pac_cross_dso", "main"),
+}
+# Scenarios that intentionally exceed unwinder safety limits or terminate at
+# a user-context root: each backend must keep the sample present and stop at
+# or within the allowed frames without fabricating extra callers.
+BOUNDED_STOP_SCENARIOS = {
+    "stack_over": ("spin", "cfi_expr_stack_over"),
 }
 
 
@@ -467,7 +482,9 @@ def main():
     )
     checks = ap.add_mutually_exclusive_group()
     checks.add_argument(
-        "--scenario", choices=(*SCENARIOS, *LANDMARK_SCENARIOS), help="report scenario chains"
+        "--scenario",
+        choices=(*SCENARIOS, *LANDMARK_SCENARIOS, *BOUNDED_STOP_SCENARIOS),
+        help="report scenario chains",
     )
     checks.add_argument("--v8", action="store_true", help="compare a raw and injected V8 profile")
     checks.add_argument(
@@ -571,6 +588,58 @@ def main():
                             "newline_dso",
                         ),
                     ):
+                        checks_ok = False
+        if args.scenario in BOUNDED_STOP_SCENARIOS:
+            allowed_spec = BOUNDED_STOP_SCENARIOS[args.scenario]
+            leaf_sym = allowed_spec[0]
+            try:
+                sampled, _ = perf_script(
+                    args.perf, data, symfs=args.symfs, no_inline=args.no_inline
+                )
+            except RuntimeError as err:
+                print(f"{name}: {err}", file=sys.stderr)
+                checks_ok = False
+            else:
+                scenario_keys = sorted(
+                    key for key, chain in sampled.items() if chain and chain[0][0] == leaf_sym
+                )
+                for style, (samples, _) in reports.items():
+                    if not scenario_keys:
+                        print(f"{name} {style}: no samples in {leaf_sym}")
+                        checks_ok = False
+                        continue
+                    require_min = 1
+                    bounded = 0
+                    empty_cnt = 0
+                    missing = 0
+                    bad = None
+                    for key in scenario_keys:
+                        if key not in samples:
+                            missing += 1
+                            continue
+                        syms = tuple(frame[0] for frame in samples[key])
+                        if not syms:
+                            empty_cnt += 1
+                        matches = (
+                            require_min <= len(syms) <= len(allowed_spec)
+                            and all(
+                                (sym in exp if isinstance(exp, tuple) else sym == exp)
+                                for sym, exp in zip(syms, allowed_spec)
+                            )
+                        )
+                        if matches:
+                            bounded += 1
+                        elif bad is None:
+                            bad = syms
+                    extra = f" ({empty_cnt} empty)" if empty_cnt else ""
+                    print(f"{name} {style}: {bounded}/{len(scenario_keys)} samples stopped cleanly{extra}")
+                    if missing:
+                        print(f"  missing {missing} sample(s) from {style} output")
+                        checks_ok = False
+                    if bad is not None:
+                        fmt_spec = " < ".join("/".join(e) if isinstance(e, tuple) else e for e in allowed_spec)
+                        print(f"  allowed prefix: {fmt_spec}")
+                        print(f"  observed: {' < '.join(bad) or '<empty>'}")
                         checks_ok = False
         if len(reports) < len(STYLES):
             continue

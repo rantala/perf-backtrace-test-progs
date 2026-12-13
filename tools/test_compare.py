@@ -499,6 +499,55 @@ print('    401030 _start (/tmp/prog)')
         self.assertIn("no user frames", self.compare("empty.data", write=True, code=1))
         self.assertFalse(self.baseline.exists())
 
+    def test_bounded_stop_scenario(self):
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "if '--hide-call-graph' in sys.argv:\n"
+            "    print('123 1.0:    401000 spin (/tmp/prog)')\n"
+            "    sys.exit(0)\n"
+            "print('123 1.0:')\n"
+            "if 'libdw' in Path(os.environ['PERF_CONFIG']).read_text():\n"
+            "    print('    401000 spin (/tmp/prog)')\n"
+            "    print('    401010 cfi_expr_stack_over (/tmp/prog)')\n"
+        )
+        self.perf.chmod(0o755)
+        cmd = [
+            sys.executable,
+            str(Path(__file__).with_name("compare.py")),
+            "--perf",
+            str(self.perf),
+            "--scenario",
+            "stack_over",
+            "prog.data",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        # Default mode requires at least the leaf frame (empty libunwind chain fails).
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("prog libunwind: 0/1 samples stopped cleanly (1 empty)", res.stdout)
+        self.assertIn("prog libdw: 1/1 samples stopped cleanly", res.stdout)
+        self.perf.write_text(
+            self.perf.read_text()
+            + "    print('    401020 bogus_caller (/tmp/prog)')\n"
+        )
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("prog libdw: 0/1 samples stopped cleanly", res.stdout)
+
+        # Omitted sample key must NOT be treated as a clean empty stop.
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if '--hide-call-graph' in sys.argv:\n"
+            "    print('123 1.0:    401000 spin (/tmp/prog)')\n"
+            "    sys.exit(0)\n"
+            "# Emit nothing (sample omitted from unwinder output)\n"
+        )
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("missing 1 sample(s)", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
