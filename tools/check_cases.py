@@ -328,6 +328,131 @@ def main():
                 ids.append(match[1])
     check(len(set(ids)) == 2, "same-basename plugins must have distinct build IDs")
 
+    # Verify new x86-64 DWARF / CFI edge cases (val_offset, deref_size, def_cfa_after_expr, deep_state).
+    for name in ("cfi-edge", "cfi-edge-debugframe"):
+        binary = args.bin / name
+        raw_frames = subprocess.check_output(["readelf", "-wf", binary], text=True)
+        for token in (
+            "DW_CFA_val_offset",
+            "DW_CFA_val_offset_sf",
+            "DW_OP_deref_size: 3",
+            "DW_OP_deref_size: 5",
+            "DW_CFA_def_cfa_register",
+            "DW_CFA_remember_state",
+        ):
+            check(token in raw_frames, f"{binary}: missing {token} in unwind tables")
+
+    cycle_frames = subprocess.check_output(["readelf", "-wf", args.bin / "cfi-cycle"], text=True)
+    cycle_syms = subprocess.check_output(["readelf", "-Ws", args.bin / "cfi-cycle"], text=True)
+    check("cfi_missing_cfa" in cycle_syms, "cfi-cycle: missing cfi_missing_cfa symbol")
+    check("FDE" in cycle_frames, "cfi-cycle: missing FDE entries")
+
+    # Verify DW_CFA_set_loc in libsetloc.so .debug_frame and sized 'z' augmentation in cfi-sized-aug.
+    setloc_dso = args.bin / "libsetloc.so"
+    setloc_frames = subprocess.check_output(["readelf", "-wf", setloc_dso], text=True)
+    check("DW_CFA_set_loc:" in setloc_frames, f"{setloc_dso}: missing DW_CFA_set_loc in .debug_frame")
+    check(
+        subprocess.run([args.bin / "cfi-setloc-debugframe", "1"], capture_output=True).returncode == 0,
+        "cfi-setloc-debugframe failed smoke run",
+    )
+
+    sized_aug = args.bin / "cfi-sized-aug"
+    sized_frames = subprocess.check_output(["readelf", "-wf", sized_aug], text=True)
+    check(
+        re.search(r"Augmentation data:\s+1b 07 03\b", sized_frames) is not None,
+        f"{sized_aug}: expected extra bytes in sized 'zR' CIE augmentation",
+    )
+    check(
+        subprocess.run([sized_aug, "1"], capture_output=True).returncode == 0,
+        "cfi-sized-aug failed smoke run",
+    )
+
+    # Verify CFI-less fallback-edge symbols have no FDE coverage and run cleanly.
+    fallback = args.bin / "fallback-edge"
+    fb_syms = subprocess.check_output(["readelf", "-Ws", fallback], text=True)
+    fb_frames = frame_entries(fallback)
+    for fn in ("nocfi_rt_sigreturn", "nocfi_proepi_frame", "nocfi_lazy_plt_stub"):
+        m = re.search(rf"^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+FUNC\s+\S+\s+\S+\s+\S+\s+{fn}$", fb_syms, re.M)
+        check(m is not None, f"{fallback}: missing FUNC symbol {fn}")
+        if m:
+            lo = int(m[1], 16)
+            hi = lo + int(m[2])
+            check(
+                not any(s < hi and lo < e for s, e, _ in fb_frames),
+                f"{fallback}: unexpected CFI coverage for {fn}",
+            )
+    for sc in ("sa_restorer", "proepi", "lazy_plt", "vsyscall"):
+        res = subprocess.run([fallback, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{fallback} {sc}: {res.stderr.strip()}")
+
+    # Verify promoted debug-bridge, post-exec, second-RX, align8-buildid, newline_dso, and cache-stress.
+    for variant, expect_eh, expect_dbg in (
+        ("eh", True, False),
+        ("both", False, True),
+        ("hole", False, False),
+    ):
+        b = args.bin / f"cfi-debug-bridge-{variant}"
+        eh, _, dbg = subprocess.check_output(["objdump", "-WFN", b], text=True).partition(
+            "Contents of the .debug_frame section:"
+        )
+        m = re.search(r"^\s*\d+:\s+([0-9a-f]+)\s+(\d+)\s+FUNC\s+\S+\s+\S+\s+\S+\s+bridge$",
+                      subprocess.check_output(["readelf", "-Ws", b], text=True), re.M)
+        check(m is not None, f"{b}: missing bridge symbol")
+        if m:
+            lo = int(m[1], 16)
+            hi = lo + int(m[2])
+            has_eh = any(int(a, 16) <= lo and hi <= int(z, 16)
+                         for a, z in re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", eh))
+            has_dbg = any(int(a, 16) <= lo and hi <= int(z, 16)
+                          for a, z in re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", dbg))
+            check(has_eh == expect_eh and has_dbg == expect_dbg,
+                  f"{b}: bridge CFI eh={has_eh} dbg={has_dbg}, expected {expect_eh}/{expect_dbg}")
+    side = args.bin / "cfi-debug-bridge-side"
+    side_dbg = args.bin / "cfi-debug-bridge-side.debug"
+    check(side_dbg.is_file(), "missing cfi-debug-bridge-side.debug")
+    if side_dbg.is_file():
+        link = subprocess.check_output(["readelf", "-wkN", side], text=True)
+        check(side_dbg.name in link, f"{side}: missing .gnu_debuglink to {side_dbg.name}")
+        side_frames = subprocess.check_output(["objdump", "-WFN", side_dbg], text=True)
+        check("Contents of the .debug_frame section:" in side_frames,
+              f"{side_dbg}: missing .debug_frame section")
+
+    for prefix in ("exec-replace", "exec-replace-nohdr"):
+        res = subprocess.run(
+            [args.bin / f"{prefix}-before", "1", (args.bin / f"{prefix}-after").resolve()],
+            capture_output=True,
+            text=True,
+        )
+        check(res.returncode == 0, f"{prefix}: {res.stderr.strip()}")
+    nohdr_secs = subprocess.check_output(["readelf", "-WS", args.bin / "exec-replace-nohdr-after"], text=True)
+    check(".eh_frame_hdr" not in nohdr_secs, "exec-replace-nohdr-after: unexpected .eh_frame_hdr")
+
+    rx_phdrs = subprocess.check_output(["readelf", "-lW", args.bin / "second-rx-segment"], text=True)
+    rx_loads = [line for line in rx_phdrs.splitlines() if "LOAD" in line and "R E" in line]
+    check(len(rx_loads) >= 2, f"second-rx-segment: expected >=2 RX PT_LOAD segments, got {len(rx_loads)}")
+
+    for align8 in (args.bin / "c-gcc-O2-align8-buildid", args.bin / "libwork-gcc-O2-align8-buildid.so"):
+        align8_secs = subprocess.check_output(["readelf", "-WS", align8], text=True)
+        m = re.search(
+            r"\.note\.align8\.build-id\s+NOTE\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)",
+            align8_secs,
+        )
+        check(m is not None and int(m[1]) == 8, f"{align8}: expected 8-byte aligned .note.align8.build-id")
+        notes = subprocess.run(["readelf", "-n", align8], capture_output=True, text=True, check=False)
+        check(
+            notes.returncode == 0 and "Warning:" not in notes.stderr and "Build ID:" in notes.stdout,
+            f"{align8}: malformed 8-byte build-ID note: {notes.stderr.strip()}",
+        )
+
+    res = subprocess.run([args.bin / "dynamic-corner", "1", "newline_dso"], capture_output=True, text=True)
+    check(res.returncode == 0, f"dynamic-corner newline_dso: {res.stderr.strip()}")
+
+    stress = args.bin / "cache-stress"
+    stress_syms = subprocess.check_output(["readelf", "-Ws", stress], text=True)
+    stress_fns = re.findall(r"\bstress_fn_\d{4}\b", stress_syms)
+    check(len(stress_fns) >= 300, f"{stress}: expected >=300 stress_fn_* symbols, got {len(stress_fns)}")
+    check(subprocess.run([stress, "1"], capture_output=True).returncode == 0, "cache-stress failed smoke run")
+
     if errors:
         sys.exit("\n".join(errors))
     print("Workload call, stack, CFI, and loader checks passed.")

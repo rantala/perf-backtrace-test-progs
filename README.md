@@ -59,6 +59,7 @@ individual case.
 | `c-gcc-O2-debugframe-{zlib-gnu,zstd}` | legacy `.zdebug_frame` or Zstandard-compressed `.debug_frame` in the executable and shared library |
 | `c-gcc-O2-debugframe-{dwarf4,dwarf5}` | `.debug_frame` v3 (`-gdwarf-4`) vs v4 (`-gdwarf-5`, with `address_size`/`segment_selector_size` CIE fields) |
 | `c-gcc-O2-stripped`, `c-gcc-O2-minidebuginfo` | `strip --strip-all` (no `.symtab`, `.eh_frame` intact) and stripped with embedded XZ `.gnu_debugdata` MiniDebugInfo |
+| `c-gcc-O2-align8-buildid` | C workload and shared library with an 8-byte aligned `.note.gnu.build-id` section (`src/c/align8_buildid.S`) |
 | `c-gcc-O2-debugframe-mold-{split,objcopy}` | same mold-linked workload with `.debug_frame` in a native `.dbg` file or an objcopy `.debug` file |
 | `c-gcc-O2-no-eh-frame-hdr` | dynamic PIE and shared library with `.eh_frame` and no index |
 | `c-gcc-O2-cfi-{exe,dso}` | frame pointers in both objects, with CFI for workload code only in the executable (`exe`) or only in `libwork` (`dso`) |
@@ -69,16 +70,23 @@ individual case.
 | `corner-gcc-O2-stackclash` | `corner.c` built with `-fstack-clash-protection` (stack probing loops in large frames) |
 | `frame-lld-{near,far}` | identical fixed-length assembly workload with 32-bit or 64-bit `.eh_frame_hdr` table entries |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
-| `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, and hot prologue/epilogue transitions |
+| `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, `DW_CFA_val_offset`/`DW_CFA_val_offset_sf`, `DW_OP_deref_size` widths 3 and 5, `DW_CFA_def_cfa_register` after a CFA expression, 8-deep state stack with 32 explicit register rules, and hot prologue/epilogue transitions |
+| `cfi-setloc-debugframe` | PIE executable and `.debug_frame`-only `libsetloc.so` using `DW_CFA_set_loc` with an absolute address past the call site |
+| `cfi-sized-aug` | hand-crafted `.eh_frame` CIE whose `'zR'` augmentation length includes two trailing bytes (`DW_CFA_undefined %rbx`) |
+| `fallback-edge` | CFI-less x86-64 fallback cases: custom `SA_RESTORER` (`nocfi_rt_sigreturn`), prologue/epilogue instruction decoding (`proepi`), lazy-PLT stub (`lazy_plt`), and `[vsyscall]` (`vsyscall`) |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
+| `cfi-debug-bridge-{eh,both,hole,side}` | `.eh_frame` for `driver`/`leaf` with `bridge` in `.eh_frame`, embedded `.debug_frame`, stripped, or split `.debug` sidecar |
 | `fp-stride-{limit,over,control}` | frame-pointer fallback at 16 KiB and 16 bytes beyond it, with a matching full-CFI control |
 | `cfi-register-{swap,stack}` | two live CFA registers recovered from each other or from separate stack slots |
 | `namespace-hops` | four calls through two live instances of the same DSO, checked against each instance's address range |
 | `ffi-callback` | outbound libffi call and closure using either the Microsoft x64 or System V AMD64 ABI, requires libffi development headers |
 | `fde-overlap` | two FDEs at the same start address with different lengths and an index pointing to the shorter record |
 | `fde-nested`, `fde-nested-control` | three hot loops in one frame, with or without a second indexed FDE covering the middle loop |
-| `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle and unmapped return address |
-| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, and two simultaneously mapped copies of `libplugin.so` with different build IDs and CFI |
+| `exec-replace-{before,after}`, `exec-replace-nohdr-{before,after}` | indexed and `--no-eh-frame-hdr` PIE workloads that `execv()` into a second image under the same TID (leader or `--worker` pthread) |
+| `second-rx-{segment,control}` | non-PIE workload with its hot leaf in a second distant RX `PT_LOAD` segment vs contiguous text control |
+| `cache-stress` | generated workload calling 300 distinct functions in round-robin order (`tools/gen_cache_stress.py`) to exceed 128-slot CFI caches |
+| `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle, unmapped return address, and FDE with no CFA rule (`missing_cfa`) |
+| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, two simultaneously mapped copies of `libplugin.so`, and an explicit `newline_dso` scenario with a space and newline in the DSO filename |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 
@@ -106,7 +114,9 @@ perf must be built with both libdw and libunwind (`LIBUNWIND=1`). Set
 record with another perf).
 
 `compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
-`unwind.style=libdw` with nanosecond timestamps. It pairs samples by TID,
+`unwind.style=libdw` with nanosecond timestamps, disabling debuginfod. Pass
+`--symfs DIR` to replay against a saved rootfs and `--no-inline` to disable
+inline frame expansion. It pairs samples by TID,
 timestamp, and occurrence of that pair, then compares user space chains frame
 by frame. Unnamed frames are compared by instruction pointer.
 
@@ -127,14 +137,25 @@ containing the Rust and reference libraries:
 tools/compare_libunwind.py --perf /path/to/perf \
     --rust-lib /path/to/rust-libunwind/lib \
     --ref-lib /path/to/c-libunwind/lib \
+    --with-libdw --no-buildid-cache --report --bench \
     data/*.data
 ```
 
 Each directory must contain the libunwind shared libraries required by
-perf. The tool checks their paths with `ldd` and rejects comparisons that
-load the same library twice. Both runs select `--unwind-style=libunwind`
-and disable inline expansion and debuginfod. Use `--symfs DIR` to replay
-against a saved filesystem and `--examples N` to limit mismatch details.
+perf (or just `libunwind-<arch>.so*` when `--arch <arch>` is selected).
+Alternatively, pass `--reference-perf PATH` instead of `--ref-lib` to compare
+against a separate perf binary or target runner. The tool checks library paths
+with `ldd` and rejects comparisons that load the same library twice. Both runs
+select `--unwind-style=libunwind` and disable inline expansion and debuginfod.
+Use `--symfs DIR` to replay against a saved filesystem, `--buildid-dir DIR` or
+`--no-buildid-cache` to isolate `PERF_BUILDID_DIR`, `--report` to also diff
+`perf report --stdio`, `--bench` to print wall/CPU time and peak RSS, and
+`--examples N` to limit mismatch details.
+
+Pass `--with-libdw` to classify every Rust/C difference against `libdw`
+(`Rust==libdw`, `C==libdw`, or `all-differ`), and `--allow-rust-libdw-matches`
+when testing fixtures where the Rust build intentionally fixes a pinned C
+libunwind bug. Pass `--scenario NAME` to check expected chains on every replay.
 
 The comparison checks the full user-space IP, symbol and DSO for every
 frame, including named callers. A separate `--hide-call-graph` pass counts
@@ -175,6 +196,7 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 | `c-gcc-O2-debugframe-m32` | workload CFI only in the executable's and shared library's `.debug_frame` |
 | `c-gcc-O2-debugframe-split-m32` | separate `.debug` files located through each object's `.gnu_debuglink` |
 | `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
+| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`) and custom CFI-less RT/legacy signal restorers (`sa_restorer`) |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
 Ubuntu). `M32` replaces the default `-m32` flag, for example to add
@@ -199,6 +221,26 @@ works with `c-gcc-O2` and `c-musl-O2`. On x86-64, check the ordinary
 `c-gcc-O2-m32` control first. A perf build that selects the wrong backend
 for an i386 process can fail even with `.eh_frame` present.
 
+### Cross-compiled multi-architecture fixtures
+
+`make cross-<arch>` builds the C workload, its shared library (`-O2`, `-fp`,
+`-debugframe`, `-debugframe-split`, `-no-eh-frame-hdr`, plus `-nocfi` on
+`riscv64`), and architecture-specific edge fixtures (`edge-aarch64`,
+`edge-armhf`, `edge-riscv64`) for `aarch64`, `riscv64`, `armhf`, `s390x`, and
+`loongarch64`. Override compilers with `CROSS_<ARCH>_CC` and verify ELF
+headers, `.debug_frame` coverage, debuglink CRCs, `.ARM.exidx`, and custom CFI
+offline with `make check-cross-<arch>` (`tools/check_cross.py`):
+
+```sh
+make check-cross-aarch64
+make check-cross-riscv64
+make check-cross-armhf
+```
+
+- `edge-aarch64` (`src/aarch64/edge.S`): SVE frame with `UNW_AARCH64_VG` (DWARF reg 46) in a CFA expression, frameless leaf with `x29 = 0` and live `x30`, and CFI-less `rt_sigreturn` trampoline (`svc #0`).
+- `edge-armhf` (`src/arm/edge.S`): A32 → Thumb-2 → A32 interworking with LR saved in VFP `s0` (`.cfi_register 14, 64`), `.ARM.exidx` `.cantunwind` leaf, and EABI `rt_sigreturn` trampoline.
+- `edge-riscv64` (`src/riscv64/edge.S`): CFI-less `s0` frame-pointer leaf, `def_cfa_expression` + `remember_state`/`def_cfa_offset` epilogue pattern, and `ecall` `rt_sigreturn` trampoline.
+
 ### Checking CFI scenarios
 
 The register, namespace, and libffi cases each have a positive control.
@@ -220,7 +262,8 @@ misses an expected chain. The namespace and callback programs use fixed
 workloads. Additional controls and seven standalone cases have their own
 recording and replay instructions. [Experiment guide](experiments/README.md)
 
-Record one scenario with `SCENARIO=signal_entry` or `SCENARIO=reg_ra`.
+Record one scenario with `SCENARIO=signal_entry`, `reg_ra`, `val_offset`,
+`deref_size`, `def_cfa_after_expr`, or `deep_state`.
 The runner accepts `cfi-edge` and `cfi-edge-debugframe` and saves the recording
 as `data/<program>.<scenario>.data`. Each backend must recover the expected
 sequence from `spin` through `main` in every sample in `spin`. A mismatch
@@ -230,9 +273,29 @@ During the call to `spin` in `reg_ra`, the stack return-address slot is
 cleared. Recovering `main` requires the return address held in `%rbx`.
 
 ```sh
-make bin/cfi-edge
+make bin/cfi-edge bin/cfi-setloc-debugframe bin/cfi-sized-aug bin/fallback-edge
 SCENARIO=signal_entry PERF=/path/to/perf tools/run.sh cfi-edge
-tools/compare.py --perf /path/to/perf --scenario signal_entry data/cfi-edge.signal_entry.data
+SCENARIO=val_offset PERF=/path/to/perf tools/run.sh cfi-edge
+SCENARIO=setloc_debugframe PERF=/path/to/perf tools/run.sh cfi-setloc-debugframe
+SCENARIO=sized_aug PERF=/path/to/perf tools/run.sh cfi-sized-aug
+SCENARIO=sa_restorer PERF=/path/to/perf tools/run.sh fallback-edge
+SCENARIO=proepi PERF=/path/to/perf tools/run.sh fallback-edge
+SCENARIO=lazy_plt PERF=/path/to/perf tools/run.sh fallback-edge
+SCENARIO=vsyscall PERF=/path/to/perf tools/run.sh fallback-edge
+```
+
+#### Post-`exec`, second RX segment, stale build-IDs, and `_start` entry
+
+```sh
+make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after
+SCENARIO=exec_after PERF=/path/to/perf tools/run.sh exec-replace-before exec-replace-nohdr-before
+
+make bin/second-rx-segment bin/second-rx-control bin/cache-stress
+SCENARIO=second_rx PERF=/path/to/perf tools/run.sh second-rx-control second-rx-segment
+SCENARIO=cache_stress PERF=/path/to/perf tools/run.sh cache-stress
+
+PERF=/path/to/perf tools/run-stale-buildid.sh
+PERF=/path/to/perf tools/run-entry-start.sh
 ```
 
 #### Return PC at an FDE boundary

@@ -31,6 +31,8 @@ CANCEL_FRAME_RE = re.compile(
 )
 PYTHON_FRAME_RE = re.compile(r"^py::(py_spin|py_callback|py_outer):")
 KERNEL_START = 0xFFFF800000000000
+VSYSCALL_START = 0xFFFFFFFFFF600000
+VSYSCALL_END = 0xFFFFFFFFFF601000
 # Outermost frames of a complete user space stack.
 ROOT_RE = re.compile(
     r"^(_start|clone3?|__clone3?|start_thread|__start_context|"
@@ -60,8 +62,31 @@ SCENARIOS = {
     "fde_boundary": ("fde_boundary_leaf", "cfi_fde_boundary", "main"),
     "stack_dump": ("stack_dump_leaf", "cfi_stack_dump"),
     "stack_dump_short": ("stack_dump_leaf",),
+    "val_offset": (
+        "spin",
+        "cfi_val_offset_inner",
+        "cfi_val_offset_mid",
+        "cfi_val_offset_outer",
+        "main",
+    ),
+    "deref_size": ("spin", "cfi_deref_size", "main"),
+    "def_cfa_after_expr": ("spin", "cfi_def_cfa_after_expr", "main"),
+    "deep_state": ("spin", "cfi_deep_state", "main"),
+    "setloc_debugframe": ("spin", "setloc_bridge", "setloc_outer", "main"),
+    "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
+    "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
+    "exec_after": ("exec_leaf", "exec_mid", "exec_outer", "main"),
 }
 LANDMARK_SCENARIOS = {
+    "second_rx": ("phase_b_leaf", "after_main_caller", "main"),
+    "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
+    "proepi": (
+        ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main"),
+        ("nocfi_epi_pop", "call_with_zero_rbp", "scenario_proepi", "main"),
+    ),
+    "vsyscall": ("[unknown]", "call_vsyscall_zero_rbp", "scenario_vsyscall", "main"),
+    "newline_dso": ("spin", "scenario_newline_dso", "main"),
+    "cache_stress": ("stress_leaf", "stress_dispatch", "main"),
     "ffi_win64": ("ffi_spin", "ffi_handler", "ms_host", "matrix_outer", "main"),
     "ffi_sysv": ("ffi_spin", "ffi_handler", "sysv_host", "matrix_outer", "main"),
     "ocaml_effect": ("ocaml_spin", "effect_body", "resume_effect", "scenario_effect"),
@@ -109,9 +134,16 @@ LANDMARK_SCENARIOS = {
 }
 
 
-def perf_script(perf, data, style=None, *, keep_ip=False):
-    cmd = [perf, "script", "--ns", "-i", data, "-F", "tid,time,ip,sym,dso"]
-    env = os.environ.copy()
+def perf_script(
+    perf, data, style=None, *, keep_ip=False, symfs=None, no_inline=False
+):
+    cmd = [perf, "script", "--ns"]
+    if no_inline:
+        cmd.append("--no-inline")
+    if symfs:
+        cmd.extend(["--symfs", symfs])
+    cmd.extend(["-i", data, "-F", "tid,time,ip,sym,dso"])
+    env = dict(os.environ, DEBUGINFOD_URLS="")
     config = (
         tempfile.NamedTemporaryFile("w", suffix=".perfconfig")
         if style
@@ -153,7 +185,7 @@ def parse(text, *, keep_ip=False, strict=False):
         if m and frames is not None:
             pc, symbol, dso = m.groups()
             ip = int(pc, 16)
-            if ip < KERNEL_START:
+            if ip < KERNEL_START or VSYSCALL_START <= ip < VSYSCALL_END:
                 address = ip if keep_ip or symbol == "[unknown]" else None
                 frames.append((symbol, dso, address))
             continue
@@ -307,6 +339,10 @@ def report_v8(raw, injected):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--perf", default="perf")
+    ap.add_argument("--symfs", help="root containing the recorded executables and libraries")
+    ap.add_argument(
+        "--no-inline", action="store_true", help="disable inline frame expansion"
+    )
     checks = ap.add_mutually_exclusive_group()
     checks.add_argument(
         "--scenario", choices=(*SCENARIOS, *LANDMARK_SCENARIOS), help="report scenario chains"
@@ -336,7 +372,13 @@ def main():
         reports = {}
         for style in STYLES:
             try:
-                reports[style] = perf_script(args.perf, data, style)
+                reports[style] = perf_script(
+                    args.perf,
+                    data,
+                    style,
+                    symfs=args.symfs,
+                    no_inline=args.no_inline,
+                )
             except RuntimeError as err:
                 if not (args.scenario or paired_jit):
                     sys.exit(str(err))
@@ -346,7 +388,9 @@ def main():
             jit_reports.append(reports)
         if args.scenario in SCENARIOS:
             try:
-                sampled, _ = perf_script(args.perf, data)
+                sampled, _ = perf_script(
+                    args.perf, data, symfs=args.symfs, no_inline=args.no_inline
+                )
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
@@ -365,7 +409,9 @@ def main():
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
             try:
-                sampled, _ = perf_script(args.perf, data)
+                sampled, _ = perf_script(
+                    args.perf, data, symfs=args.symfs, no_inline=args.no_inline
+                )
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
@@ -373,8 +419,15 @@ def main():
                 for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
                     if not report_landmarks(
                         name, reports, sampled, expected,
-                        required=args.scenario in ("plugin_lifecycle", "coroutine_migrate",
-                                                   "ffi_win64", "ffi_sysv"),
+                        required=args.scenario in (
+                            "plugin_lifecycle",
+                            "coroutine_migrate",
+                            "ffi_win64",
+                            "ffi_sysv",
+                            "second_rx",
+                            "cache_stress",
+                            "newline_dso",
+                        ),
                     ):
                         checks_ok = False
         if len(reports) < len(STYLES):
@@ -431,7 +484,9 @@ def main():
         checks_ok = False
     if args.python:
         try:
-            sampled, _ = perf_script(args.perf, args.data[1])
+            sampled, _ = perf_script(
+                args.perf, args.data[1], symfs=args.symfs, no_inline=args.no_inline
+            )
         except RuntimeError as err:
             print(err, file=sys.stderr)
             checks_ok = False

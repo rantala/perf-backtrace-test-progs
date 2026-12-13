@@ -44,18 +44,31 @@ if [ -n "$SCENARIO" ]; then
 	for p in "$@"; do
 		case $p:$SCENARIO in
 			cfi-edge:signal_entry | cfi-edge:reg_ra | \
+			cfi-edge:val_offset | cfi-edge:deref_size | \
+			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
 			namespace-hops:namespace_hops | namespace-hops:namespace_single | \
 			ffi-callback:ffi_win64 | ffi-callback:ffi_sysv | \
 			cfi-edge-debugframe:signal_entry | cfi-edge-debugframe:reg_ra | \
+			cfi-edge-debugframe:val_offset | cfi-edge-debugframe:deref_size | \
+			cfi-edge-debugframe:def_cfa_after_expr | cfi-edge-debugframe:deep_state | \
+			cfi-setloc-debugframe:setloc_debugframe | cfi-sized-aug:sized_aug | \
+			fallback-edge:sa_restorer | fallback-edge:proepi | \
+			fallback-edge:lazy_plt | fallback-edge:vsyscall | \
 			cfi-bridge-control:mixed_cfi | cfi-bridge-fp:mixed_cfi | cfi-bridge-frameless:mixed_cfi | \
+			cfi-debug-bridge-eh:mixed_cfi | cfi-debug-bridge-both:mixed_cfi | \
+			cfi-debug-bridge-hole:mixed_cfi | cfi-debug-bridge-side:mixed_cfi | \
 			fp-stride-limit:mixed_cfi | fp-stride-over:mixed_cfi | fp-stride-control:mixed_cfi | \
 			fde-nested:fde_nested | fde-nested-control:fde_nested | \
 			fde-overlap:fde_overlap | cfi-edge:fde_boundary | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
+			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
+			second-rx-segment:second_rx | second-rx-control:second_rx | \
+			dynamic-corner:newline_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | plugin-lifecycle:plugin_lifecycle | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_shlib | \
+			c-gcc-O2-align8-buildid:c_shlib | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_shlib | \
 			c-*-m32:c_signal | c-*-m32:c_pthread | c-*-m32:c_shlib | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
@@ -131,6 +144,13 @@ for p in "$@"; do
 		ffi-callback)
 			if [ "$SCENARIO" = ffi_sysv ]; then workload+=(sysv both); else workload+=(ms both); fi
 			;;
+		exec-replace-before)
+			workload+=("$ROUNDS" "$PWD/bin/exec-replace-after")
+			;;
+		exec-replace-nohdr-before)
+			workload+=("$ROUNDS" "$PWD/bin/exec-replace-nohdr-after")
+			;;
+		second-rx-segment | second-rx-control) ;;
 		*) workload+=("$ROUNDS") ;;
 	esac
 	if [ -n "$LOADER" ]; then
@@ -163,8 +183,41 @@ for p in "$@"; do
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;
-		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-register-* | fp-stride-* | \
-		fde-overlap | fde-nested | fde-nested-control) ;;
+		fallback-edge)
+			case $SCENARIO in
+				proepi)
+					event_args=(-c 1)
+					for sym in nocfi_pro_mid nocfi_epi_add nocfi_epi_pop; do
+						addr=$(nm "bin/$p" | awk -v sym="$sym" '$3 == sym { print $1 }')
+						if [ -z "$addr" ]; then
+							echo "$sym not found in bin/$p" >&2
+							exit 1
+						fi
+						event_args+=(-e "mem:0x$addr:x")
+					done
+					workload=(bin/fallback-edge 8 proepi)
+					;;
+				lazy_plt)
+					addr=$(nm "bin/$p" | awk '$3 == "nocfi_lazy_plt_stub" { print $1 }')
+					if [ -z "$addr" ]; then
+						echo "nocfi_lazy_plt_stub not found in bin/$p" >&2
+						exit 1
+					fi
+					event_args=(-c 1 -e "mem:0x$addr:x")
+					workload=(bin/fallback-edge 8 lazy_plt)
+					;;
+				vsyscall)
+					event_args=(-c 10 -e page-faults)
+					workload=(bin/fallback-edge 5 vsyscall)
+					;;
+				*)
+					[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
+					;;
+			esac
+			;;
+		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
+		cfi-register-* | fp-stride-* | fde-overlap | fde-nested | fde-nested-control | \
+		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;

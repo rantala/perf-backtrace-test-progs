@@ -15,6 +15,12 @@ GCCGO_LINKER ?= gold
 OCAMLOPT ?= ocamlopt
 MUSL_CC ?= musl-gcc
 AARCH64_CC ?= gcc
+CROSS_AARCH64_CC ?= aarch64-linux-gnu-gcc
+CROSS_RISCV64_CC ?= riscv64-linux-gnu-gcc
+CROSS_ARMHF_CC ?= arm-linux-gnueabihf-gcc
+CROSS_S390X_CC ?= s390x-linux-gnu-gcc
+CROSS_LOONGARCH64_CC ?= loongarch64-linux-gnu-gcc
+CROSS_OBJCOPY ?= $(LLVM_OBJCOPY)
 M32 ?= -m32
 OBJCOPY ?= objcopy
 STRIP ?= strip
@@ -53,24 +59,31 @@ MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
+CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control)
+EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
+SECOND_RX := $(addprefix $(BIN)/second-rx-,segment control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
 M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32 \
-	c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32)
+	c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32 \
+	edge-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
+CROSS_ARCHES := aarch64 riscv64 armhf s390x loongarch64
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
-	c-gcc-O2-stripped c-gcc-O2-minidebuginfo \
+	c-gcc-O2-stripped c-gcc-O2-minidebuginfo c-gcc-O2-align8-buildid \
 	c-gcc-O2-no-eh-frame-hdr c-gcc-O2-static-pie \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
 	corner-gcc-O2-stackclash \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
-	cfi-edge cfi-edge-debugframe cfi-cycle dynamic-corner \
+	cfi-edge cfi-edge-debugframe cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
+	fallback-edge dynamic-corner cache-stress \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
-	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) $(FDE_CASES) $(FP_STRIDES)
+	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) \
+	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -80,10 +93,12 @@ m32-cases: $(M32_CASES)
 
 check-m32-cases: m32-cases
 	python3 tools/check_m32.py $(BIN)
+	python3 tools/check_cross.py $(BIN) m32
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile) \
-	$(CFI_BRIDGES) $(FDE_CASES) $(FP_STRIDES)
+	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-setloc-debugframe \
+	cfi-sized-aug fallback-edge dynamic-corner cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -142,8 +157,8 @@ cc = $(if $(filter musl-O2,$(1)),$(MUSL_CC),$(if $(filter clang-%,$(1)),clang,gc
 
 # Move the debug sections (including .debug_frame) of $(1) to $(1).debug.
 define split_debug
-	$(OBJCOPY) --only-keep-debug $(1) $(1).debug
-	$(OBJCOPY) --strip-debug --add-gnu-debuglink=$(1).debug $(1)
+	$(if $(2),$(2),$(OBJCOPY)) --only-keep-debug $(1) $(1).debug
+	$(if $(2),$(2),$(OBJCOPY)) --strip-debug --add-gnu-debuglink=$(1).debug $(1)
 endef
 
 # Embed an XZ-compressed MiniDebugInfo (.gnu_debugdata) ELF in a stripped binary.
@@ -158,6 +173,14 @@ endef
 
 $(BIN):
 	mkdir -p $@
+
+$(BIN)/libwork-gcc-O2-align8-buildid.so: src/c/libwork.c src/c/work.h src/c/align8_buildid.S | $(BIN)
+	gcc -O2 -g -DALIGN8_DSO -Wl,--build-id=none -fPIC -shared \
+		-Wl,-soname,libwork-gcc-O2-align8-buildid.so -o $@ src/c/libwork.c src/c/align8_buildid.S
+
+$(BIN)/c-gcc-O2-align8-buildid: src/c/workload.c src/c/work.h src/c/align8_buildid.S $(BIN)/libwork-gcc-O2-align8-buildid.so | $(BIN)
+	gcc -O2 -g -Wl,--build-id=none -pthread -o $@ src/c/workload.c src/c/align8_buildid.S \
+		-L$(BIN) -l:libwork-gcc-O2-align8-buildid.so -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/libwork-%.so: src/c/libwork.c src/c/work.h | $(BIN)
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -fPIC -shared -Wl,-soname,libwork-$*.so -o $@ $<
@@ -254,6 +277,72 @@ build/frame/bridge-%.o: src/cfi/bridge.c | build/frame
 
 $(CFI_BRIDGES): $(BIN)/cfi-bridge-%: src/cfi/driver.c src/cfi/leaf.c build/frame/bridge-%.o | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+build/frame/dbg-driver.o: src/cfi/driver.c | build/frame
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -c -o $@ $<
+
+build/frame/dbg-leaf.o: src/cfi/leaf.c | build/frame
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -c -o $@ $<
+
+build/frame/dbg-bridge-eh.o: src/cfi/bridge.c | build/frame
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -c -o $@ $<
+
+build/frame/dbg-bridge-debug.o: src/cfi/bridge.c | build/frame
+	gcc -O2 -g -fomit-frame-pointer $(NOCFI) -c -o $@ $<
+
+$(BIN)/cfi-debug-bridge-eh: build/frame/dbg-driver.o build/frame/dbg-leaf.o build/frame/dbg-bridge-eh.o | $(BIN)
+	gcc -o $@ $^
+
+$(BIN)/cfi-debug-bridge-both: build/frame/dbg-driver.o build/frame/dbg-leaf.o build/frame/dbg-bridge-debug.o | $(BIN)
+	gcc -o $@ $^
+
+$(BIN)/cfi-debug-bridge-hole: $(BIN)/cfi-debug-bridge-both | $(BIN)
+	$(OBJCOPY) --remove-section .debug_frame $< $@
+
+$(BIN)/cfi-debug-bridge-side $(BIN)/cfi-debug-bridge-side.debug &: $(BIN)/cfi-debug-bridge-both | $(BIN)
+	cp $< $(BIN)/cfi-debug-bridge-side
+	$(call split_debug,$(BIN)/cfi-debug-bridge-side)
+
+$(BIN)/libsetloc.so: src/cfi/setloc_dso.S | $(BIN)
+	gcc -O2 -g -fPIC -shared $(NOCFI) -o $@ $<
+
+$(BIN)/cfi-setloc-debugframe: src/cfi/setloc_main.c $(BIN)/libsetloc.so | $(BIN)
+	gcc -O2 -g $(NOCFI) -o $@ $< -L$(BIN) -lsetloc -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/cfi-sized-aug: src/cfi/sized_aug_main.c src/cfi/sized_aug.S | $(BIN)
+	gcc -O2 -g -fuse-ld=lld -o $@ $^
+
+$(BIN)/fallback-edge: src/c/fallback_edge.c src/c/fallback_asm.S | $(BIN)
+	gcc -O2 -g -no-pie -fno-optimize-sibling-calls -o $@ $^
+
+$(BIN)/exec-replace-before: src/c/exec_replace.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -pthread -DEXEC_ROLE=0 -o $@ $<
+
+$(BIN)/exec-replace-after: src/c/exec_replace.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -DEXEC_ROLE=1 -o $@ $<
+
+$(BIN)/exec-replace-nohdr-before: src/c/exec_replace.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -pthread -Wl,--no-eh-frame-hdr -DEXEC_ROLE=0 -o $@ $<
+
+$(BIN)/exec-replace-nohdr-after: src/c/exec_replace.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -Wl,--no-eh-frame-hdr -DEXEC_ROLE=1 -o $@ $<
+
+$(BIN)/second-rx-segment: experiments/mappings/phase.c experiments/mappings/spin.S | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -no-pie -Wl,--build-id=sha1 \
+		-DPHASE=2 -Wl,--section-start=.phase_leaf=0x500000 -o $@ $^ -pthread
+
+$(BIN)/second-rx-control: experiments/mappings/phase.c experiments/mappings/spin.S experiments/mappings/contiguous.ld | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -no-pie -Wl,--build-id=sha1 \
+		-DPHASE=2 -Wl,-T,experiments/mappings/contiguous.ld -o $@ experiments/mappings/phase.c experiments/mappings/spin.S -pthread
+
+build/cache-stress/stress.c: tools/gen_cache_stress.py
+	python3 tools/gen_cache_stress.py --count 300 -o $@
+
+$(BIN)/cache-stress: build/cache-stress/stress.c | $(BIN)
+	gcc -O2 -g -fno-optimize-sibling-calls -o $@ $<
+
+$(BIN)/edge-m32: src/x86/edge_main.c src/x86/edge.S | $(BIN)
+	gcc -O2 -g $(M32) -o $@ $^
 
 $(BIN)/fp-stride-limit: STRIDE_FLAGS := -DSTRIDE=16384
 $(BIN)/fp-stride-over: STRIDE_FLAGS := -DSTRIDE=16400
@@ -413,9 +502,64 @@ $(PAC_PROGRAMS): src/aarch64/pac.c src/c/work.h | $(BIN)
 $(BIN)/pac-aarch64-control $(BIN)/pac-aarch64-exe: $(BIN)/libpac-unsigned.so
 $(BIN)/pac-aarch64-dso: $(BIN)/libpac-signed.so
 
+# Parameterized cross-compiled C + shared-library workloads and arch edge fixtures.
+CROSS_VARIANTS-common := O2 O2-fp O2-debugframe O2-debugframe-split O2-no-eh-frame-hdr
+CROSS_VARIANTS-riscv64 := $(CROSS_VARIANTS-common) O2-nocfi
+
+CROSS_CFLAGS-O2                  := -O2 -g
+CROSS_CFLAGS-O2-fp               := -O2 -g -fno-omit-frame-pointer
+CROSS_CFLAGS-O2-debugframe       := -O2 -g $(NOCFI)
+CROSS_CFLAGS-O2-debugframe-split := -O2 -g $(NOCFI)
+CROSS_CFLAGS-O2-no-eh-frame-hdr  := -O2 -g
+CROSS_LDFLAGS-O2-no-eh-frame-hdr := -Wl,--no-eh-frame-hdr
+CROSS_CFLAGS-O2-nocfi            := -O2 -g0 -fno-omit-frame-pointer $(NOCFI)
+
+CROSS_CC-aarch64     = $(CROSS_AARCH64_CC)
+CROSS_CC-riscv64     = $(CROSS_RISCV64_CC)
+CROSS_CC-armhf       = $(CROSS_ARMHF_CC)
+CROSS_CC-s390x       = $(CROSS_S390X_CC)
+CROSS_CC-loongarch64 = $(CROSS_LOONGARCH64_CC)
+
+CROSS_OBJCOPY-aarch64     ?= $(or $(shell command -v aarch64-linux-gnu-objcopy),$(CROSS_OBJCOPY))
+CROSS_OBJCOPY-riscv64     ?= $(or $(shell command -v riscv64-linux-gnu-objcopy),$(CROSS_OBJCOPY))
+CROSS_OBJCOPY-armhf       ?= $(or $(shell command -v arm-linux-gnueabihf-objcopy),$(CROSS_OBJCOPY))
+CROSS_OBJCOPY-s390x       ?= $(or $(shell command -v s390x-linux-gnu-objcopy),$(CROSS_OBJCOPY))
+CROSS_OBJCOPY-loongarch64 ?= $(or $(shell command -v loongarch64-linux-gnu-objcopy),$(CROSS_OBJCOPY))
+
+define cross_rules
+CROSS_TARGETS-$(1) := $$(addprefix $$(BIN)/c-$(1)-,$$(if $$(CROSS_VARIANTS-$(1)),$$(CROSS_VARIANTS-$(1)),$$(CROSS_VARIANTS-common))) \
+	$$(if $$(filter $(1),aarch64 armhf riscv64),$$(BIN)/edge-$(1))
+
+$$(BIN)/libwork-$(1)-%.so: src/c/libwork.c src/c/work.h | $$(BIN)
+	$$(CROSS_CC-$(1)) $$(CROSS_CFLAGS-$$*) $$(CROSS_LDFLAGS-$$*) -fPIC -shared -Wl,-soname,libwork-$(1)-$$*.so -o $$@ $$<
+	$$(if $$(filter O2-debugframe-split,$$*),$$(call split_debug,$$@,$$(CROSS_OBJCOPY-$(1))))
+
+$$(BIN)/c-$(1)-%: src/c/workload.c src/c/work.h $$(BIN)/libwork-$(1)-%.so
+	$$(CROSS_CC-$(1)) $$(CROSS_CFLAGS-$$*) $$(CROSS_LDFLAGS-$$*) -pthread -o $$@ $$< \
+		-L$$(BIN) -l:libwork-$(1)-$$*.so -Wl,-rpath,'$$$$ORIGIN'
+	$$(if $$(filter O2-debugframe-split,$$*),$$(call split_debug,$$@,$$(CROSS_OBJCOPY-$(1))))
+
+cross-$(1): $$(CROSS_TARGETS-$(1))
+
+check-cross-$(1): cross-$(1)
+	python3 tools/check_cross.py $$(BIN) $(1)
+endef
+
+$(foreach a,$(CROSS_ARCHES),$(eval $(call cross_rules,$(a))))
+
+$(BIN)/edge-aarch64: src/aarch64/edge_main.c src/aarch64/edge.S | $(BIN)
+	$(CROSS_AARCH64_CC) -O2 -g -fno-optimize-sibling-calls -o $@ $^
+
+$(BIN)/edge-armhf: src/arm/edge_main.c src/arm/edge.S | $(BIN)
+	$(CROSS_ARMHF_CC) -O2 -g -marm -mfpu=vfpv3-d16 -fno-optimize-sibling-calls -o $@ $^
+
+$(BIN)/edge-riscv64: src/riscv64/edge_main.c src/riscv64/edge.S | $(BIN)
+	$(CROSS_RISCV64_CC) -O2 -g -fno-optimize-sibling-calls -o $@ $^
+
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases clean
+.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases clean \
+	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:
