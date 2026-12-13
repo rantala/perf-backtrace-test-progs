@@ -51,6 +51,7 @@ if [ -n "$SCENARIO" ]; then
 			edge-riscv64-zcmt:zcmt | edge-riscv32-cjal:c_jal | \
 			edge-s390x:s390_backchain | edge-loongarch64:la_frame | \
 			edge-ppc64le:ppc_local | \
+			outermost:outermost | rseq-abort:rseq_abort | tlsdesc:tlsdesc | \
 			cfi-edge:val_offset | cfi-edge:deref_size | \
 			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \

@@ -483,6 +483,26 @@ $(BIN)/skid: src/c/skid.c | $(BIN)
 $(BIN)/fault-entry: src/fault/workload.c src/fault/targets.s | $(BIN)
 	gcc -O2 -g -o $@ $^
 
+$(BIN)/outermost: src/outer/outer.c src/outer/outer.S | $(BIN)
+	gcc -O2 -g -fno-optimize-sibling-calls -o $@ $^
+
+$(BIN)/rseq-abort: src/rseq/rseq.c src/rseq/rseq.S | $(BIN)
+	gcc -O2 -g -fno-optimize-sibling-calls -o $@ $^
+
+$(BIN)/libtlsdesc.so: src/tls/libtls.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -mtls-dialect=gnu2 -o $@ $<
+
+$(BIN)/tlsdesc: src/tls/tlsdesc.c $(BIN)/libtlsdesc.so | $(BIN)
+	gcc -O2 -g -mtls-dialect=gnu2 -fno-optimize-sibling-calls -o $@ $< \
+		-L$(BIN) -l:libtlsdesc.so -Wl,-rpath,'$$ORIGIN'
+
+check-host-edges: $(BIN)/outermost $(BIN)/rseq-abort $(BIN)/tlsdesc
+	readelf -wf $(BIN)/outermost | grep -q 'DW_CFA_undefined: r16'
+	readelf -r $(BIN)/libtlsdesc.so | grep -q TLSDESC
+	$(BIN)/outermost 1 outermost
+	$(BIN)/rseq-abort 1 rseq_abort
+	$(BIN)/tlsdesc 1 tlsdesc
+
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml
 	$(OCAMLOPT) -g -c -o build/ocaml/workload.cmx src/ocaml/workload.ml
@@ -610,7 +630,7 @@ check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases check-arch-edges clean \
+.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases check-arch-edges check-host-edges clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:

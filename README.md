@@ -315,6 +315,19 @@ SCENARIO=ppc_local tools/run.sh edge-ppc64le
 - `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
 - `ppc_local` expects `spin → ppc_entry → _start`. The symbol's local entry is 8 bytes after the global entry. Those 8 bytes set up the TOC from `r12` and are outside every FDE.
 
+### Outermost frames, rseq, and TLSDESC
+
+```sh
+make check-host-edges
+SCENARIO=outermost tools/run.sh outermost
+SCENARIO=rseq_abort tools/run.sh rseq-abort
+SCENARIO=tlsdesc tools/run.sh tlsdesc
+```
+
+- `outermost` expects exactly `spin → context_fn → start_context`. `start_context` marks `%rip` undefined, the same marker glibc and musl put on `_start`, `clone`, and `__start_context`. A further frame is a failed chain.
+- `rseq_abort` expects `spin → rseq_abort → main`. The kernel restarts a critical section at `rseq_abort`, whose preceding word is the rseq signature. A restart can show that pc with the critical section's registers.
+- `tlsdesc` expects `spin → tls_touch → main`. The access uses `-mtls-dialect=gnu2`, so a sample can also land in the loader's TLSDESC stub between `tls_touch` and `main`.
+
 ### Checking CFI scenarios
 
 The register, namespace, and libffi cases each have a positive control.

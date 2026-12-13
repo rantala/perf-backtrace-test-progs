@@ -63,6 +63,9 @@ SCENARIOS = {
     "s390_backchain": ("spin", "s390x_backchain", "_start"),
     "la_frame": ("spin", "la_frame", "_start"),
     "ppc_local": ("spin", "ppc_entry", "_start"),
+    "outermost": ("spin", "context_fn", "start_context"),
+    "rseq_abort": ("spin", "rseq_abort", "main"),
+    "tlsdesc": ("spin", "tls_touch", "main"),
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "c_shlib": ("spin", "shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main"),
@@ -417,7 +420,7 @@ def main():
                 for style, (samples, _) in reports.items():
                     if not check_scenario(
                         label, style, samples, scenario_keys, expected,
-                        exact=args.scenario == "stack_dump_short",
+                        exact=args.scenario in ("stack_dump_short", "outermost"),
                     ):
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
