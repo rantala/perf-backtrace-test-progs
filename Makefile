@@ -56,7 +56,8 @@ CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
-M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32)
+M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32 \
+	c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
@@ -76,6 +77,9 @@ all: $(ALL)
 toolchain-cases: $(TOOLCHAIN_CASES) $(UNWIND_CORNERS)
 
 m32-cases: $(M32_CASES)
+
+check-m32-cases: m32-cases
+	python3 tools/check_m32.py $(BIN)
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	cfi-cycle cfi-edge cfi-edge-debugframe dynamic-corner cpp-gcc-O2 cpp-clang-O2 nofile) \
@@ -129,6 +133,10 @@ $(foreach v,lld gas bbsections,$(eval LDFLAGS-clang-O2-$(v) := -fuse-ld=lld))
 CFLAGS-gcc-O2-m32    = -O2 -g $(M32)
 CFLAGS-clang-O2-m32  = -O2 -g $(M32)
 CFLAGS-gcc-O2-fp-m32 = -O2 -g $(FP) $(M32)
+CFLAGS-gcc-O2-debugframe-m32       = $(CFLAGS-gcc-O2-debugframe) $(M32)
+CFLAGS-gcc-O2-debugframe-split-m32 = $(CFLAGS-gcc-O2-debugframe-split) $(M32)
+SPLIT-gcc-O2-debugframe-split-m32  := 1
+CFLAGS-gcc-O2-debugframe-gz-m32    = $(CFLAGS-gcc-O2-debugframe-gz) $(M32)
 
 cc = $(if $(filter musl-O2,$(1)),$(MUSL_CC),$(if $(filter clang-%,$(1)),clang,gcc))
 
@@ -408,6 +416,6 @@ $(BIN)/pac-aarch64-dso: $(BIN)/libpac-signed.so
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases same-address check-cases clean
+.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases clean
 .SECONDARY:
 .DELETE_ON_ERROR:

@@ -50,6 +50,7 @@ SCENARIOS = {
     "reg_ra": ("spin", "cfi_reg_ra", "main"),
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
+    "c_shlib": ("spin", "shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main"),
     "fde_overlap": (("fde_prefix", "outer", "main"), ("fde_tail", "outer", "main")),
     "fde_nested": (
         ("fde_prefix", "outer", "main"),

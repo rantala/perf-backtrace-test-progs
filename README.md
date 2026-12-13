@@ -145,6 +145,9 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 |---|---|
 | `c-gcc-O2-m32`, `c-clang-O2-m32` | `.eh_frame` CFI |
 | `c-gcc-O2-fp-m32` | frame pointers in addition to CFI |
+| `c-gcc-O2-debugframe-m32` | workload CFI only in the executable's and shared library's `.debug_frame` |
+| `c-gcc-O2-debugframe-split-m32` | separate `.debug` files located through each object's `.gnu_debuglink` |
+| `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
 Ubuntu). `M32` replaces the default `-m32` flag, for example to add
@@ -154,7 +157,20 @@ Ubuntu). `M32` replaces the default `-m32` flag, for example to add
 make m32-cases
 PERF=/path/to/perf tools/run.sh c-gcc-O2 c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32
 PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
+make check-m32-cases
+PERF=/path/to/perf SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
+    c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32
 ```
+
+`check-m32-cases` checks the ELF class, debug links and checksums, compression
+and FDE coverage of the callback chain without sampling. Keep the two
+`.debug` files next to their binaries for replay.
+
+`c_shlib` requires every sample in `spin` to unwind through `shlib_cb`,
+`lib_inner`, `lib_outer`, `scenario_shlib` and `main` in order. It also
+works with `c-gcc-O2` and `c-musl-O2`. On x86-64, check the ordinary
+`c-gcc-O2-m32` control first. A perf build that selects the wrong backend
+for an i386 process can fail even with `.eh_frame` present.
 
 ### Checking CFI scenarios
 

@@ -130,8 +130,10 @@ int main(int argc, char **argv)
 		scenario = scenario_signal;
 	else if (argc == 3 && strcmp(argv[2], "c_pthread") == 0)
 		scenario = scenario_thread;
+	else if (argc == 3 && strcmp(argv[2], "c_shlib") == 0)
+		scenario = scenario_shlib;
 	else if (argc > 2) {
-		fprintf(stderr, "Usage: %s [rounds [c_signal|c_pthread]]\n", argv[0]);
+		fprintf(stderr, "Usage: %s [rounds [c_signal|c_pthread|c_shlib]]\n", argv[0]);
 		return 2;
 	}
 
