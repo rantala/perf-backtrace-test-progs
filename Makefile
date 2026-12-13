@@ -26,6 +26,7 @@ M32 ?= -m32
 OBJCOPY ?= objcopy
 STRIP ?= strip
 XZ ?= xz
+LLVM_BOLT ?= llvm-bolt
 LLVM_MC ?= llvm-mc
 LLVM_OBJCOPY ?= llvm-objcopy
 LD_LLD ?= ld.lld
@@ -66,7 +67,8 @@ FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
 SECOND_RX := $(addprefix $(BIN)/second-rx-,segment control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
-M32_CASES := $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32 \
+M32_CORNER := $(addprefix $(BIN)/corner-,gcc-O2-m32 clang-O2-m32 gcc-O2-fp-m32)
+M32_CASES := $(M32_CORNER) $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32 \
 	c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32 \
 	edge-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
@@ -174,6 +176,22 @@ endef
 
 $(BIN):
 	mkdir -p $@
+
+# Keep the relocation-bearing inputs out of the default recording set.
+$(BIN)/libwork-gcc-O2-bolt.so: src/c/libwork.c src/c/work.h | $(BIN)
+	mkdir -p build/bolt
+	gcc -O2 -Wl,--emit-relocs -fPIC -shared -Wl,-soname,$(@F) -o build/bolt/$(@F) $<
+	$(LLVM_BOLT) build/bolt/$(@F) -o $@
+
+$(BIN)/c-gcc-O2-bolt: src/c/workload.c src/c/work.h src/c/bolt_order.txt $(BIN)/libwork-gcc-O2-bolt.so
+	mkdir -p build/bolt
+	gcc -O2 -fno-reorder-blocks-and-partition -Wl,--emit-relocs -pthread -o build/bolt/$(@F) $< \
+		-L$(BIN) -l:libwork-gcc-O2-bolt.so -Wl,-rpath,'$$ORIGIN'
+	$(LLVM_BOLT) build/bolt/$(@F) -o $@ --reorder-functions=user \
+		--function-order=src/c/bolt_order.txt --split-functions --split-strategy=all
+
+check-bolt: $(BIN)/c-gcc-O2-bolt
+	python3 tools/check_bolt.py $(BIN)
 
 $(BIN)/libwork-gcc-O2-align8-buildid.so: src/c/libwork.c src/c/work.h src/c/align8_buildid.S | $(BIN)
 	gcc -O2 -g -DALIGN8_DSO -Wl,--build-id=none -fPIC -shared \
@@ -402,6 +420,14 @@ $(ICF): $(BIN)/icf-clang-%: src/c/icf.c | $(BIN)
 $(BIN)/libplugin-%.so: src/c/plugin.c src/c/work.h | $(BIN)
 	gcc -O2 -g -fPIC -shared -Wl,--build-id -DPLUGIN_$(shell echo $* | tr a-z A-Z) -o $@ $<
 
+# Use a private search path so native and i386 plugins can coexist.
+$(BIN)/m32/libplugin-%.so: src/c/plugin.c src/c/work.h
+	mkdir -p $(@D)
+	gcc $(M32) -O2 -g -fPIC -shared -Wl,--build-id -DPLUGIN_$(shell echo $* | tr a-z A-Z) -o $@ $<
+
+$(M32_CORNER): $(BIN)/corner-%: src/c/corner.c src/c/work.h $(BIN)/m32/libplugin-a.so $(BIN)/m32/libplugin-b.so
+	$(call cc,$*) $(CFLAGS-$*) -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN/m32'
+
 $(BIN)/corner-%: src/c/corner.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -pthread -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
@@ -459,6 +485,18 @@ $(BIN)/libaudit-plt.so: src/audit/audit.c | $(BIN)
 
 $(BIN)/audit-plt: src/audit/workload.c $(BIN)/libaudit-target.so $(BIN)/libaudit-plt.so | $(BIN)
 	gcc -O2 -g -fplt -Wl,-z,lazy -o $@ $< -L$(BIN) -laudit-target -Wl,-rpath,'$$ORIGIN'
+
+.PHONY: scale
+scale: $(addprefix $(BIN)/,scale-functions scale-threads scale-dlopen)
+
+$(BIN)/scale-functions: src/scale/functions.c src/scale/functions.S | $(BIN)
+	gcc -O2 -g -DFUNCTIONS=100000 -o $@ $^
+
+$(BIN)/scale-threads: src/scale/threads.c | $(BIN)
+	gcc -O2 -g -pthread -o $@ $<
+
+$(BIN)/scale-dlopen: src/scale/dlopen.c src/c/work.h $(BIN)/libplugin-a.so $(BIN)/libplugin-b.so
+	gcc -O2 -g -Isrc/c -o $@ $< -ldl -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)
 	gcc -O2 -g -fasynchronous-unwind-tables -o $@ $^
@@ -636,10 +674,20 @@ $(BIN)/edge-x32: src/x32/edge.S | $(BIN)
 $(BIN)/edge-aarch64-gcs: src/aarch64/gcs.S | $(BIN)
 	clang --target=aarch64-linux-gnu -fuse-ld=lld -march=armv9-a+gcs -nostdlib -static -o $@ $<
 
+AARCH64_EDGE_FLAGS := --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -static -ffreestanding \
+	-O2 -fomit-frame-pointer -fno-optimize-sibling-calls -fasynchronous-unwind-tables
+
+$(BIN)/edge-aarch64-sve: src/aarch64/sve.c | $(BIN)
+	clang $(AARCH64_EDGE_FLAGS) -march=armv8-a+sve -o $@ $<
+
+$(BIN)/edge-aarch64-scs: src/aarch64/scs.c src/aarch64/scs_ra.S | $(BIN)
+	clang $(AARCH64_EDGE_FLAGS) -fsanitize=shadow-call-stack -ffixed-x18 -o $@ $^
+
 $(BIN)/cfi-jump: src/cfi/jump.c | $(BIN)
 	clang -O2 -flto -fsanitize=cfi -fvisibility=hidden -fuse-ld=lld -o $@ $<
 
-check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-x32 $(BIN)/edge-aarch64-gcs $(BIN)/cfi-jump
+check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-x32 $(BIN)/edge-aarch64-gcs \
+	$(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs $(BIN)/cfi-jump
 	python3 tools/check_cross.py $(BIN) more
 	$(BIN)/cfi-jump 1 cfi_jump
 
@@ -647,7 +695,7 @@ clean:
 	rm -rf $(BIN) build
 
 .PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases \
-	check-arch-edges check-host-edges check-more-edges clean \
+	check-arch-edges check-host-edges check-more-edges check-bolt clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:
 .DELETE_ON_ERROR:

@@ -1,64 +1,92 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
-"""Report symbolization and caller recovery at both addresses of a moved JIT function."""
+"""Check symbolization and caller recovery after a JIT code move or address reuse."""
 
 import argparse
+import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 from compare import STYLES, perf_script
 
 
-def read_ranges(path):
+def read_ranges(path, reuse):
     rows = []
     for line in path.read_text().splitlines():
-        phase, start, end = line.split()
-        rows.append((phase, int(start, 16), int(end, 16)))
+        phase, start, end, *times = line.split()
+        if len(times) != int(reuse):
+            raise ValueError("expected a load timestamp only with --reuse")
+        rows.append((phase, int(start, 16), int(end, 16), int(times[0]) if reuse else 0))
     if [row[0] for row in rows] != ["before", "after"]:
         raise ValueError("expected before and after ranges")
-    _, first, first_end = rows[0]
-    _, second, second_end = rows[1]
+    _, first, first_end, first_ns = rows[0]
+    _, second, second_end, second_ns = rows[1]
     if not (first < first_end and second < second_end):
         raise ValueError("expected nonempty ranges")
-    if first < second_end and second < first_end:
+    if reuse:
+        if first != second or first_end != second_end or not 0 < first_ns < second_ns:
+            raise ValueError("expected identical code ranges and increasing load times")
+    elif first < second_end and second < first_end:
         raise ValueError("the two code ranges overlap")
     return rows
 
 
-def jit_spin(frame):
-    return frame[0] == "jitmove_spin" and Path(frame[1]).name.startswith("jitted-")
+def phase_hits(sampled, start, end, load_ns, next_ns):
+    hits = {}
+    for key, frames in sampled.items():
+        if not frames or not start <= frames[0][2] < end:
+            continue
+        if load_ns:
+            # perf script --ns prints CLOCK_MONOTONIC seconds with nine decimals.
+            when = Decimal(key[1]) * 1_000_000_000
+            if when < load_ns or (next_ns and when >= next_ns):
+                continue
+        hits[key] = frames[0]
+    return hits
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--perf", default="perf")
-    parser.add_argument("data", help="injected perf.data")
-    parser.add_argument("ranges", type=Path, help="the workload's before/after address ranges")
-    args = parser.parse_args()
-    try:
-        ranges = read_ranges(args.ranges)
-        sampled, _ = perf_script(args.perf, args.data, keep_ip=True)
-    except (OSError, ValueError, RuntimeError) as err:
-        sys.exit(str(err))
+def check_elf(path, offsets, before):
+    sections = subprocess.check_output(["readelf", "-WS", path], text=True).split()
+    if (".eh_frame" in sections) != before or (".eh_frame_hdr" in sections) != before:
+        raise ValueError(f"{path}: unexpected unwind sections")
+    # Check the line table at actual sampled offsets, independent of the ELF load bias.
+    locations = subprocess.check_output(
+        ["addr2line", "-e", path, "-j", ".text", *map(hex, offsets)], text=True
+    ).splitlines()
+    loop = "jitmove.pseudo:11" if before else "jitmove.pseudo:21"
+    if loop not in locations:
+        raise ValueError(f"{path}: no samples on {loop}")
+    print(f"  {path.name}: {loop}, {'with' if before else 'without'} unwind info")
 
+
+def check(args):
+    ranges = read_ranges(args.ranges, args.reuse)
+    sampled, _ = perf_script(args.perf, args.data, keep_ip=True)
     phases = {}
     dsos = set()
     ok = True
-    for phase, start, end in ranges:
-        hits = {
-            key: frames[0]
-            for key, frames in sampled.items()
-            if frames and start <= frames[0][2] < end
-        }
-        phases[phase] = hits.keys()
-        resolved = [frame for frame in hits.values() if jit_spin(frame)]
-        dsos.update(frame[1] for frame in resolved)
-        print(f"{phase} move: {len(resolved)}/{len(hits)} samples resolve to jitmove_spin")
-        if not hits or len(hits) != len(resolved):
+    for phase, start, end, load_ns in ranges:
+        before = phase == "before"
+        name = "jitmove_spin" if before or not args.reuse else "jitreuse_spin"
+        hits = phase_hits(sampled, start, end, load_ns, ranges[1][3] if before else 0)
+        phases[phase] = (name, hits)
+        resolved = [
+            frame for frame in hits.values()
+            if frame[0] == name and Path(frame[1]).name.startswith("jitted-")
+        ]
+        files = {Path(frame[1]) for frame in resolved}
+        dsos.update(files)
+        print(f"{phase}: {len(resolved)}/{len(hits)} samples resolve to {name}")
+        if len(files) != 1 or len(hits) != len(resolved):
             ok = False
+        elif args.reuse:
+            offsets = {frame[2] - start for frame in resolved}
+            check_elf(args.data.parent / files.pop().name, offsets, before)
 
-    if len(dsos) > 1:
-        print("The two addresses resolved to different generated ELF files", file=sys.stderr)
+    expected = 2 if args.reuse else 1
+    if len(dsos) != expected:
+        print(f"Expected {expected} generated ELF file(s), saw {len(dsos)}", file=sys.stderr)
         ok = False
 
     for style in STYLES:
@@ -68,14 +96,31 @@ def main():
             print(err, file=sys.stderr)
             ok = False
             continue
-        for phase, keys in phases.items():
+        for phase, (name, hits) in phases.items():
             callers = 0
-            for key in keys:
+            for key, frame in hits.items():
                 chain = samples.get(key, ())
-                if len(chain) >= 2 and jit_spin(chain[0]) and chain[1][0] == "jitmove_caller":
+                if (
+                    len(chain) >= 2
+                    and chain[0][:2] == (name, frame[1])
+                    and chain[1][0] == "jitmove_caller"
+                ):
                     callers += 1
-            print(f"  {style} {phase}: jitmove_caller {callers}/{len(keys)}")
-    return 0 if ok else 1
+            print(f"  {style} {phase}: jitmove_caller {callers}/{len(hits)}")
+    return ok
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--perf", default="perf")
+    parser.add_argument("--reuse", action="store_true", help="check two loads at one address")
+    parser.add_argument("data", type=Path, help="injected perf.data")
+    parser.add_argument("ranges", type=Path, help="the workload's before/after address ranges")
+    args = parser.parse_args()
+    try:
+        return 0 if check(args) else 1
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
+        sys.exit(str(err))
 
 
 if __name__ == "__main__":

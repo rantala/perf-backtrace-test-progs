@@ -12,12 +12,14 @@ frames.
 import argparse
 import collections
 import contextlib
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
@@ -353,6 +355,79 @@ def report_v8(raw, injected):
     return paired
 
 
+BASELINE_MIN_METRICS = ("same_pct", "complete_lu_pct", "complete_dw_pct")
+BASELINE_MAX_METRICS = (
+    "lu_lt_dw_pct",
+    "dw_lt_lu_pct",
+    "diverge_pct",
+    "unknown_lu_pct",
+    "unknown_dw_pct",
+)
+
+
+def row_summary(row):
+    """Build a JSON-serializable summary record from one comparison row."""
+    n = row["n"]
+    kinds = row["kinds"]
+    return {
+        "samples": row["n"],
+        "same_pct": round(100.0 * kinds["same"] / n, 2),
+        "lu_lt_dw_pct": round(100.0 * kinds["libunwind shorter"] / n, 2),
+        "dw_lt_lu_pct": round(100.0 * kinds["libdw shorter"] / n, 2),
+        "diverge_pct": round(100.0 * kinds["diverge"] / n, 2),
+        "complete_lu_pct": round(100.0 * row["done"]["libunwind"] / n, 2),
+        "complete_dw_pct": round(100.0 * row["done"]["libdw"] / n, 2),
+        "unknown_lu_pct": round(100.0 * row["unknown_samples"]["libunwind"] / n, 2),
+        "unknown_dw_pct": round(100.0 * row["unknown_samples"]["libdw"] / n, 2),
+        "avg_depth_lu": round(row["depth"]["libunwind"] / n, 2),
+        "avg_depth_dw": round(row["depth"]["libdw"] / n, 2),
+    }
+
+
+def baseline_summary(rows, scenario):
+    entries = {}
+    for row in rows:
+        name = row["name"]
+        if name in entries:
+            raise ValueError(f"{name}: duplicate recording name")
+        if not row["n"] or row["unpaired"]:
+            raise ValueError(f"{name}: baseline requires nonempty, fully paired samples")
+        for style in STYLES:
+            if not row["depth"][style]:
+                raise ValueError(f"{name}: no user frames from {style}")
+        entries[name] = row_summary(row)
+    return {"version": 1, "scenario": scenario, "entries": entries}
+
+
+def check_baseline(path, summary, tolerance):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("version") != 1 or not data.get("entries"):
+        raise ValueError(f"{path}: unsupported or empty baseline")
+    expected = data["entries"]
+    if not isinstance(expected, dict) or "scenario" not in data:
+        raise ValueError(f"{path}: invalid baseline")
+    if data["scenario"] != summary["scenario"]:
+        raise ValueError(f"{path}: expected scenario {data['scenario']!r}")
+    actual = summary["entries"]
+    errors = [f"{name}: missing recording" for name in sorted(expected.keys() - actual.keys())]
+    for name, cur in actual.items():
+        if name not in expected:
+            errors.append(f"{name}: missing from baseline")
+            continue
+        base = expected[name]
+        for metric in BASELINE_MIN_METRICS + BASELINE_MAX_METRICS:
+            old = base.get(metric) if isinstance(base, dict) else None
+            if type(old) not in (int, float) or not 0 <= old <= 100:
+                raise ValueError(f"{path}: missing or invalid {name} {metric}")
+            new = cur[metric]
+            higher_is_better = metric in BASELINE_MIN_METRICS
+            change = old - new if higher_is_better else new - old
+            if change > tolerance + 1e-9:
+                direction = "dropped" if higher_is_better else "rose"
+                errors.append(f"{name}: {metric} {direction} from {old:.2f}% to {new:.2f}%")
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--perf", default="perf")
@@ -374,8 +449,19 @@ def main():
     ap.add_argument(
         "--patterns", type=int, default=6, help="patterns to show per program"
     )
+    baseline = ap.add_mutually_exclusive_group()
+    baseline.add_argument("--write-baseline", type=Path, help="write summary baseline JSON to PATH")
+    baseline.add_argument("--baseline", type=Path, help="compare run summary against baseline JSON at PATH")
+    ap.add_argument(
+        "--tolerance",
+        type=float,
+        default=5.0,
+        help="allowed percentage-point drift against --baseline (default: 5.0)",
+    )
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
+    if not 0 <= args.tolerance <= 100:
+        ap.error("--tolerance must be between 0 and 100")
     paired_jit = args.v8 or args.python
     if paired_jit and len(args.data) != 2:
         option = "--v8" if args.v8 else "--python"
@@ -454,12 +540,15 @@ def main():
         kinds = collections.Counter()
         patterns = collections.defaultdict(list)
         unknown = {s: 0 for s in STYLES}
+        unknown_samples = {s: 0 for s in STYLES}
         done = {s: 0 for s in STYLES}
         depth = {s: 0 for s in STYLES}
         for k in keys:
             lu, dw = lu_s[k], dw_s[k]
             for s, c in (("libunwind", lu), ("libdw", dw)):
-                unknown[s] += sum(f[0] == "[unknown]" for f in c)
+                u = sum(f[0] == "[unknown]" for f in c)
+                unknown[s] += u
+                unknown_samples[s] += bool(u)
                 done[s] += complete(c)
                 depth[s] += len(c)
             kind, i = classify(lu, dw)
@@ -489,6 +578,7 @@ def main():
                 n=len(keys),
                 kinds=kinds,
                 unknown=unknown,
+                unknown_samples=unknown_samples,
                 done=done,
                 depth=depth,
                 patterns=patterns,
@@ -558,6 +648,20 @@ def main():
                 print(f"         libdw:     {' < '.join(map(fmt, dw)) or '<empty>'}")
     if not checks_ok:
         sys.exit(1)
+    if args.write_baseline or args.baseline:
+        try:
+            scenario = "v8" if args.v8 else "python" if args.python else args.scenario
+            summary = baseline_summary(rows, scenario)
+            if args.write_baseline:
+                args.write_baseline.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+                print(f"\nWrote baseline to {args.write_baseline}.")
+            else:
+                errors = check_baseline(args.baseline, summary, args.tolerance)
+                if errors:
+                    sys.exit("Baseline regressions:\n" + "\n".join(errors))
+                print(f"\nBaseline check passed (tolerance {args.tolerance:g} percentage points).")
+        except (OSError, ValueError) as err:
+            sys.exit(f"Baseline error: {err}")
 
 
 if __name__ == "__main__":

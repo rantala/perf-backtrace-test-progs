@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+import json
 import subprocess
 import sys
 import tempfile
@@ -381,6 +382,87 @@ if libunwind or "crash.data" in sys.argv or "both.data" in sys.argv:
             "123 1.234:\n    401000 spin (/tmp/corner)\n    7f0000 __start_context (/lib/libc.so.6)\n"
         )[("123", "1.234", 0)]
         self.assertTrue(complete(frames))
+
+
+class BaselineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.baseline = Path(tmp.name) / "baseline.json"
+        self.perf = Path(tmp.name) / "perf"
+        self.perf.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if '--hide-call-graph' in sys.argv:
+    print('123 1.0: 401000 spin (/tmp/prog)')
+    sys.exit(0)
+lu = 'libunwind' in Path(os.environ['PERF_CONFIG']).read_text()
+print('123 1.0:')
+print('    401000 spin (/tmp/prog)')
+print('    401010 cfi_reg_ra (/tmp/prog)')
+print('    401020 main (/tmp/prog)')
+print('    401030 _start (/tmp/prog)')
+""")
+        self.perf.chmod(0o755)
+
+    def compare(self, *args, write=False, code=0):
+        result = subprocess.run(
+            [sys.executable, Path(__file__).with_name("compare.py"), "--perf", self.perf,
+             "--write-baseline" if write else "--baseline", self.baseline, *args],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stderr
+
+    def test_baseline_and_regressions(self):
+        self.compare("prog.data", write=True)
+        self.compare("prog.data")
+        data = json.loads(self.baseline.read_text())
+        self.assertEqual(data["entries"]["prog"]["same_pct"], 100)
+        self.perf.write_text(self.perf.read_text().replace(
+            "print('    401030 _start (/tmp/prog)')",
+            "print('    401030 [unknown] (/tmp/prog)' if lu else '    401030 _start (/tmp/prog)')",
+        ))
+        errors = self.compare("prog.data", code=1)
+        for text in ("same_pct dropped", "complete_lu_pct dropped", "unknown_lu_pct rose",
+                     "diverge_pct rose"):
+            self.assertIn(text, errors)
+
+    def test_tolerance_and_invalid_baseline(self):
+        self.compare("prog.data", write=True)
+        data = json.loads(self.baseline.read_text())
+        entry = data["entries"]["prog"]
+        entry["diverge_pct"] = 20  # Improvement is allowed.
+        self.perf.write_text(self.perf.read_text().replace("_start", "[unknown]"))
+        entry["complete_lu_pct"] = entry["complete_dw_pct"] = 5
+        entry["unknown_lu_pct"] = entry["unknown_dw_pct"] = 95
+        self.baseline.write_text(json.dumps(data))
+        self.compare("prog.data")
+        self.compare("prog.data", "--tolerance", "4.99", code=1)
+        self.compare("prog.data", "--tolerance", "nan", code=2)
+        del entry["same_pct"]
+        self.baseline.write_text(json.dumps(data))
+        self.assertIn("invalid", self.compare("prog.data", code=1))
+
+    def test_recording_set_and_scenario(self):
+        self.compare("prog.data", "--scenario", "reg_ra", write=True)
+        self.compare("prog.data", "--scenario", "reg_ra")
+        self.assertIn("expected scenario", self.compare("prog.data", code=1))
+        errors = self.compare("other.data", "--scenario", "reg_ra", code=1)
+        self.assertIn("missing recording", errors)
+        self.assertIn("missing from baseline", errors)
+        saved = self.baseline.read_bytes()
+        self.perf.write_text(self.perf.read_text().replace("cfi_reg_ra", "wrong"))
+        self.compare("prog.data", "--scenario", "reg_ra", write=True, code=1)
+        self.assertEqual(self.baseline.read_bytes(), saved)
+
+    def test_unusable_recordings(self):
+        self.assertIn("duplicate", self.compare("a/prog.data", "b/prog.data", write=True, code=1))
+        self.perf.write_text("#!/bin/sh\n")
+        self.assertIn("nonempty", self.compare("empty.data", write=True, code=1))
+        self.perf.write_text("#!/bin/sh\necho '123 1.0:'\n")
+        self.assertIn("no user frames", self.compare("empty.data", write=True, code=1))
+        self.assertFalse(self.baseline.exists())
 
 
 if __name__ == "__main__":

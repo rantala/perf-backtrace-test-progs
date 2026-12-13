@@ -1,0 +1,19 @@
+name: Offline checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check-cases:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang lld llvm libffi-dev python3 git ca-certificates
+      - uses: actions/checkout@v4
+      - run: make -j2 check-cases
+      - run: python3 -m unittest discover -s tools

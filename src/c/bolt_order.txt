@@ -1,0 +1,4 @@
+spin
+shlib_cb
+scenario_shlib
+main

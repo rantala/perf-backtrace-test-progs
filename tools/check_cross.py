@@ -501,7 +501,9 @@ def check_s390x_edge(binary):
 def check_loongarch_edge(binary):
     headers = check_elf_header(binary, "loongarch64")
     frames = frame_dump(binary)
-    if "Return address column: 1" not in frames or "DW_CFA_def_cfa: r3 ofs 0" not in frames:
+    if not re.search(r"Return address column: 1\b", frames) or not re.search(
+        r"DW_CFA_def_cfa: r3(?: \(\$sp\))? ofs 0\b", frames
+    ):
         sys.exit(f"{binary}: CIE must start at r3 with ra in r1")
     ranges = frame_ranges(frames)
     symbols = function_ranges(binary)
@@ -572,6 +574,37 @@ def check_gcs_edge(binary):
         sys.exit(f"{binary}: expected gcsstr x30, [sp]")
 
 
+def function_cfi(binary, name):
+    check_elf_header(binary, "aarch64")
+    symbols = function_ranges(binary)
+    if name not in symbols:
+        sys.exit(f"{binary}: missing function {name}")
+    for block in frame_dump(binary).split("\n\n"):
+        if covered(frame_ranges(block), *symbols[name]):
+            return block
+    sys.exit(f"{binary}: no FDE covering {name}")
+
+
+def check_sve_edge(binary):
+    cfi = function_cfi(binary, "sve_frame")
+    if not re.search(r"DW_CFA_def_cfa_expression .*DW_OP_bregx: 46\b", cfi):
+        sys.exit(f"{binary}: expected CFA to depend on VG in sve_frame")
+
+
+def check_scs_edge(binary):
+    for name in ("scs_clang", "scs_ra_only"):
+        cfi = function_cfi(binary, name)
+        x18 = r"DW_OP_breg18(?: \(x18\))?: -8\)"
+        if not re.search(r"DW_CFA_val_expression: r18\b.*" + x18, cfi):
+            sys.exit(f"{binary}: missing previous x18 rule in {name}")
+        spill = "DW_CFA_offset: r30 " in cfi
+        if name == "scs_clang":
+            if not spill:
+                sys.exit(f"{binary}: missing normal LR spill in {name}")
+        elif spill or not re.search(r"DW_CFA_expression: r30\b.*" + x18, cfi):
+            sys.exit(f"{binary}: LR must be saved only on the shadow stack in {name}")
+
+
 def check_cfi_jump(binary):
     frames = frame_dump(binary)
     if len(frame_ranges(frames)) < 2:
@@ -584,8 +617,10 @@ def check_more_edges(directory):
     check_arm_exidx_hole(directory / "edge-armhf-exidx")
     check_x32_edge(directory / "edge-x32")
     check_gcs_edge(directory / "edge-aarch64-gcs")
+    check_sve_edge(directory / "edge-aarch64-sve")
+    check_scs_edge(directory / "edge-aarch64-scs")
     check_cfi_jump(directory / "cfi-jump")
-    print("armhf exidx hole, x32, GCS, and Clang CFI checks passed.")
+    print("armhf exidx hole, x32, GCS, SVE, shadow call stack, and Clang CFI checks passed.")
 
 
 def check_standalone_edges(directory):

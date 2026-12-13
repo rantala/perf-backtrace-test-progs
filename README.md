@@ -96,7 +96,19 @@ and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
 to verify which overlapping FDE the index selects. It exercises direct and
 explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
 cases, and verifies that `corner` reports a failed child exec.
-These checks need no perf sampling permissions.
+These checks need no perf sampling permissions. GitHub Actions runs
+`make check-cases` and `python3 -m unittest discover -s tools` on pushes
+and pull requests.
+
+### Reordered and split functions
+
+`make check-bolt` links the x86-64 C workload and its shared library with
+`--emit-relocs` and rewrites both with LLVM BOLT (override `LLVM_BOLT` for
+a versioned executable). The executable uses `src/c/bolt_order.txt` and
+`--split-strategy=all` so no profile is needed. The check verifies the
+function order and unwind coverage, including every cold fragment of
+`spin`, then runs the program. Record it with `tools/run.sh c-gcc-O2-bolt`.
+Samples in the loop can resolve to a name such as `spin.cold.1`.
 
 ## Running
 
@@ -126,6 +138,36 @@ by frame. Unnamed frames are compared by instruction pointer.
 - `complete`: the outermost frame is a stack root (`_start`, `clone3`, `start_thread`, `runtime.goexit`, ...)
 
 followed by the most common difference patterns per program with an example.
+
+### Saved baselines
+
+Save a successful comparison and check later recordings with the same
+filenames and scenario. Use a separate JSON file for each scenario.
+
+```sh
+tools/compare.py --scenario c_shlib --write-baseline shlib.json data/*.c_shlib.data
+tools/compare.py --scenario c_shlib --baseline shlib.json --tolerance 2 data/*.c_shlib.data
+```
+
+The check fails if agreement or completion drops, or if divergence,
+shorter chains or samples containing unknown frames increase by more than
+the tolerance (default 5 percentage points). Sample counts and mean depths
+are informational. Missing, extra or duplicate recording names, empty
+recordings, unpaired samples and reports without user frames fail the
+check. Scenario checks still apply.
+
+### Reporting time at scale
+
+```sh
+make scale
+EVENT=cpu-clock:u STACK=8192 tools/run.sh scale-functions scale-threads scale-dlopen
+```
+
+Compare the `script s lu/dw` columns. One round calls 100,000 x86-64
+functions with separate FDEs, starts 1,000 concurrent workers, or loads
+and unloads alternating plugins 10,000 times. Set `SCALE_THREADS` to a
+smaller count on hosts with a low thread limit. These programs are
+excluded from the default run and use one round unless `ROUNDS` is set.
 
 ### Comparing Rust and C libunwind
 
@@ -196,6 +238,7 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 | `c-gcc-O2-debugframe-m32` | workload CFI only in the executable's and shared library's `.debug_frame` |
 | `c-gcc-O2-debugframe-split-m32` | separate `.debug` files located through each object's `.gnu_debuglink` |
 | `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
+| `corner-gcc-O2-m32`, `corner-clang-O2-m32`, `corner-gcc-O2-fp-m32` | `corner` with i386 plugins in `bin/m32/` |
 | `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`) and custom CFI-less RT/legacy signal restorers (`sa_restorer`) |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
@@ -212,7 +255,8 @@ PERF=/path/to/perf SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
 ```
 
 `check-m32-cases` checks the ELF class, debug links and checksums, compression
-and FDE coverage of the callback chain without sampling. Keep the two
+and FDE coverage of the callback chain without sampling. It also checks
+the i386 plugin search path and CFI in both plugins. Keep the two
 `.debug` files next to their binaries for replay.
 
 `c_shlib` requires every sample in `spin` to unwind through `shlib_cb`,
@@ -328,7 +372,7 @@ SCENARIO=tlsdesc tools/run.sh tlsdesc
 - `rseq_abort` expects `spin → rseq_abort → main`. The kernel restarts a critical section at `rseq_abort`, whose preceding word is the rseq signature. A restart can show that pc with the critical section's registers.
 - `tlsdesc` expects `spin → tls_touch → main`. The access uses `-mtls-dialect=gnu2`, so a sample can also land in the loader's TLSDESC stub between `tls_touch` and `main`.
 
-### exidx hole, x32, GCS, and Clang CFI
+### exidx hole, x32, AArch64 stacks, and Clang CFI
 
 ```sh
 make check-more-edges
@@ -337,6 +381,12 @@ make check-more-edges
 - `edge-armhf-exidx` leaves `before_exidx` before the first `.ARM.exidx` entry, the hole glibc has at the start of armhf `.text`.
 - `edge-x32` is ELFCLASS32 and `EM_X86_64`. `qemu-i386` rejects it. perf must not use the i386 unwinder.
 - `edge-aarch64-gcs` stores `x30` with `gcsstr`. The guarded control stack is outside the ordinary stack dump. qemu-aarch64 raises SIGILL on that instruction.
+- `edge-aarch64-sve` spills scalable vectors across a call to `sve_leaf`.
+  The CFA in `sve_frame` depends on the vector length register (VG, r46).
+- `edge-aarch64-scs` initializes a separate shadow stack before entering
+  Clang's `-fsanitize=shadow-call-stack` code. `scs_clang` also spills the
+  link register on the ordinary stack. Its callee `scs_ra_only` saves it
+  only at `x18 - 8`, outside the recorded stack, then calls `scs_leaf`.
 - `cfi-jump` is Clang `-fsanitize=cfi` with LLD. That producer has emitted nested FDEs and then omitted the outer record from `.eh_frame_hdr`.
 
 ### Checking CFI scenarios
@@ -680,6 +730,23 @@ make bin/plugin-lifecycle
 SCENARIO=plugin_lifecycle tools/run.sh plugin-lifecycle
 ```
 
+### Deferred user callchains
+
+On kernels and perf builds supporting `--call-graph fp,defer`, compare
+three independent recordings of the same frame-pointer workload.
+
+```sh
+make bin/c-gcc-O2-fp bin/corner-gcc-O2-fp
+EVENT=cpu-clock:u tools/run-defer.sh c-gcc-O2-fp corner-gcc-O2-fp
+NORECORD=1 tools/run-defer.sh c-gcc-O2-fp corner-gcc-O2-fp
+```
+
+The script verifies the recorded modes with `perf evlist -v` and reports
+mean user depth and the shares of samples with a caller and a recognized
+stack root. It uses perf's default DWARF backend, ordinary frame pointers
+and deferred frame pointers, with inline expansion disabled. Recordings
+go under `$DATA/defer` (default `data/defer`).
+
 ### Checking callers against branch records
 
 The two unwinders can agree on a wrong chain. With `BRANCHES=1`, `run.sh`
@@ -817,6 +884,22 @@ the same generated ELF file. Otherwise the check exits nonzero. It also
 reports how often each unwinder recovers `jitmove_caller` before and after
 the move.
 
+### Reusing a JIT address
+
+```sh
+make bin/jitmove
+EVENT=cpu-clock:u tools/run-jitmove.sh --reuse
+```
+
+Two `JIT_CODE_LOAD` records describe different functions at one address.
+The checker separates samples by monotonic load time and requires each
+phase to resolve to its own symbol and generated ELF file. It checks
+`JIT_CODE_DEBUG_INFO` with GNU `addr2line` at sampled offsets
+(`jitmove.pseudo` lines 11 and 21). Only the first function has unwind
+information. The second uses a larger frame, so reusing the first
+function's CFI would read the wrong stack slot. Caller recovery is
+reported separately for each phase.
+
 ### Same virtual address in two processes
 
 `make same-address` builds two non-PIE x86-64 executables with distinct leaf
@@ -861,28 +944,13 @@ Further fixtures and tools that could be added.
 
 Programs and toolchains:
 
-- A stale binary: record, rebuild the program with different code, then
-  report with and without the build-ID cache.
 - CFI only in separate debug information served by a local
   `debuginfod -F` server.
 - A UPX-packed program, which unpacks itself into anonymous memory.
   Endpoint security software may kill and quarantine packed executables.
-- 32-bit `corner` variants, which need 32-bit builds of the `dlopen()`
-  plugins.
-- AArch64 functions that keep SVE vectors on the stack. Their CFA
-  expressions depend on the vector length register (`VG`).
-- AArch64 shadow call stack (`clang -fsanitize=shadow-call-stack`). The
-  CFI reads the return address through `x18`, from memory outside the
-  recorded stack dump.
-- RISC-V and 32-bit Arm builds of the C workload.
-- BOLT-optimized binaries (`llvm-bolt`, linked with `--emit-relocs`),
-  whose functions are reordered and split with rewritten CFI.
 
 JIT compilers and runtimes:
 
-- jitdump cases: two functions loaded at the same address at different
-  times, `JIT_CODE_DEBUG_INFO` line records, and code without unwind
-  information.
 - Other runtimes that write jitdump files: wasmtime
   (`--profile=jitdump`), .NET (`DOTNET_PerfMapEnabled`), Julia, and the
   Erlang JIT (`+JPperf true`, frame pointers only).
@@ -894,11 +962,4 @@ Recording modes and tools:
 - Run the branch check with the Intel LBR call stack
   (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS
   (`cycles:upp`).
-- Compare with kernel deferred user callchains (`--call-graph fp,defer`)
-  on the `-fp` builds, and with SFrame once the kernel unwinds it.
-- Scale tests for the reporting time: a generated program with about
-  100,000 functions, 1000 threads, and heavy `dlopen()`/`dlclose()`
-  churn.
-- Saved baselines: an expected summary per program and scenario that new
-  runs are compared against.
-- Run `make check-cases`, which needs no perf permissions, in CI.
+- Compare with SFrame once the kernel unwinds it.

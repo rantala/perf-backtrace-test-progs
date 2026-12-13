@@ -10,6 +10,7 @@ import zlib
 from pathlib import Path
 
 from check_cases import function_ranges
+from check_cross import check_elf_header, covered, frame_dump
 
 
 def output(*args):
@@ -56,13 +57,25 @@ def check(binary, variant, names):
             sys.exit(f"{binary}: missing .debug_frame coverage for {name}")
 
 
+def check_corner(binary, symbol):
+    check_elf_header(binary, "m32")
+    if not covered(frame_ranges(frame_dump(binary)), *function_ranges(binary)[symbol]):
+        sys.exit(f"{binary}: missing CFI on {symbol}")
+    if symbol == "scenario_dlopen" and "[$ORIGIN/m32]" not in output("readelf", "-d", binary):
+        sys.exit(f"{binary}: expected i386 plugin path $ORIGIN/m32")
+
+
 def main():
     directory = Path(sys.argv[1])
     for variant in ("", "-split", "-gz"):
         stem = f"gcc-O2-debugframe{variant}-m32"
         check(directory / f"c-{stem}", variant, ("spin", "shlib_cb", "scenario_shlib", "main"))
         check(directory / f"libwork-{stem}.so", variant, ("lib_inner", "lib_outer"))
-    print("i386 executable and shared library debug-frame checks passed.")
+    for compiler in ("gcc-O2", "clang-O2", "gcc-O2-fp"):
+        check_corner(directory / f"corner-{compiler}-m32", "scenario_dlopen")
+    for plugin in ("a", "b"):
+        check_corner(directory / "m32" / f"libplugin-{plugin}.so", "plugin_run")
+    print("i386 debug-frame and corner plugin checks passed.")
 
 
 if __name__ == "__main__":
