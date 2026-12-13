@@ -256,10 +256,20 @@ SCENARIO=save_restore tools/run.sh edge-riscv64
 - `c_jalr` expects `spin → riscv_c_jalr → main`. The two-byte call sets `ra` to `pc+2`. Subtracting four lands on the preceding `c.sdsp`.
 - `save_restore` expects `spin → riscv_save_restore → main`. The compiler uses `-msave-restore` to call a libgcc save helper through `t0` (x5). The helper has already returned when `spin` runs.
 
+`make check-cross-riscv64` resolves the wrapper's entry call and tail jump
+to `__riscv_save_1` and `__riscv_restore_1` by address, including relaxed
+jumps and libgcc aliases. These helpers save and restore `ra` and `s0`.
+
 Run `SCENARIO=zcmp tools/run.sh edge-riscv64-zcmp` only on a Zcmp target.
 The expected chain is `spin → riscv_zcmp → _start`. The instruction
 `cm.push {ra,s0}, -16` saves `ra` at CFA−16 and `s0` at CFA−8. The wrapper
 clears `s0` before calling `spin` and returns with `cm.popret`.
+
+The build requests Zcmp in `Tag_RISCV_arch`. Assemblers that reject
+`-march=rv64imafd_zca_zcmp` declare only Zca among the compressed
+extensions. The checker accepts that omission only for builds marked
+`riscv_zcmp_untagged`. Use `llvm-objdump -d --mattr=+zca,+zcmp` to
+disassemble those binaries.
 
 For an execution smoke test without perf, use QEMU with Zcd disabled.
 

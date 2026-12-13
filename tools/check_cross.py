@@ -124,6 +124,73 @@ def check_workload(binary, arch, variant, names):
                 sys.exit(f"{binary}: missing .debug_frame coverage for {name}")
 
 
+def riscv_instructions(binary, pc, code):
+    """Split RV64GC code on instruction boundaries, keeping immediates signed."""
+    offset = 0
+    while offset < len(code):
+        size = 4 if code[offset] & 3 == 3 else 2
+        if offset + size > len(code):
+            sys.exit(f"{binary}: truncated instruction at {pc + offset:#x}")
+        word = int.from_bytes(code[offset : offset + size], "little", signed=True)
+        yield pc + offset, word
+        offset += size
+
+
+def riscv_jump_target(insns, rd):
+    """Resolve a linked JAL, C.J or AUIPC/JALR pair with the given link register."""
+    if not insns:
+        return None
+    pc, op = insns[0]
+    if len(insns) == 1 and op & 0xfff == (rd << 7) | 0x6f:  # jal
+        offset = (
+            (op >> 31) << 20 | (op & 0xff000) | (op >> 9 & 0x800) | (op >> 20 & 0x7fe)
+        )
+        return pc + offset
+    if len(insns) == 1 and rd == 0 and op & 0xe003 == 0xa001:  # c.j
+        # CJ immediate bits in instruction order: 11|4|9:8|10|6|7|3:1|5.
+        offset = (
+            (op << 2 & 0x400) | (op >> 1 & 0x300) | (op << 1 & 0x80)
+            | (op >> 1 & 0x40) | (op << 3 & 0x20) | (op >> 7 & 0x10) | (op >> 2 & 0xe)
+        )
+        return pc + offset - (op >> 1 & 0x800)
+    if len(insns) == 2 and op & 0x7f == 0x17:  # auipc + jalr
+        base = op >> 7 & 31
+        # GCC uses t1 for the address, Clang can use t0 for the save call.
+        jalr = insns[1][1]
+        if base in (5, 6) and jalr & 0xfffff == (base << 15) | (rd << 7) | 0x67:
+            return (pc + (op & ~0xfff) + (jalr >> 20)) & ~1
+    return None
+
+
+def check_riscv_helpers(binary, code, symbols):
+    start = symbols["riscv_save_restore"][0]
+    insns = list(riscv_instructions(binary, start, code))
+    entry = insns[:2] if insns and insns[0][1] & 0x7f == 0x17 else insns[:1]
+    # Relaxation can turn the tail AUIPC/JALR into JAL x0 or C.J.
+    tail = insns[-2:] if insns and insns[-1][1] & 0x7f == 0x67 else insns[-1:]
+    for helper, jump, rd in (("save", entry, 5), ("restore", tail, 0)):
+        # The _1 helpers save/restore ra and s0. libgcc may alias _0 to _1.
+        name = f"__riscv_{helper}_1"
+        if name not in symbols or riscv_jump_target(jump, rd) != symbols[name][0]:
+            sys.exit(f"{binary}: expected riscv_save_restore to use {name} via x{rd}")
+
+
+def check_riscv_zcmp(binary, code, symbols):
+    info = output("readelf", "-AWs", binary)
+    arch = re.search(r'Tag_RISCV_arch: "([^"]+)"', info)
+    if not arch or "_zca" not in arch[1] or "_zcd" in arch[1] or "_c" in arch[1]:
+        sys.exit(f"{binary}: expected Zca without C or Zcd")
+    if "_zcmp" not in arch[1] and "riscv_zcmp_untagged" not in info:
+        sys.exit(f"{binary}: missing Zcmp in Tag_RISCV_arch")
+    start = symbols["riscv_zcmp"][0]
+    insns = list(riscv_instructions(binary, start, code))
+    if not code.startswith(b"\x52\xb8") or not code.endswith(b"\x52\xbe"):
+        sys.exit(f"{binary}: expected cm.push/cm.popret with {{ra,s0}} and a 16-byte frame")
+    if (len(insns) != 4 or insns[1][1] not in (0x4401, 0x413) or
+            riscv_jump_target(insns[2:3], 1) != symbols["spin"][0]):
+        sys.exit(f"{binary}: expected li s0,0 followed by jal ra,spin")
+
+
 def check_riscv_edge(binary, *, zcmp=False):
     headers = check_elf_header(binary, "riscv64")
     frames = frame_dump(binary)
@@ -153,9 +220,7 @@ def check_riscv_edge(binary, *, zcmp=False):
         return data[start - bias : end - bias]
 
     if zcmp:
-        code = nocfi("riscv_zcmp")
-        if not code.startswith(b"\x52\xb8") or not code.endswith(b"\x52\xbe"):
-            sys.exit(f"{binary}: expected cm.push/cm.popret with {{ra,s0}} and a 16-byte frame")
+        check_riscv_zcmp(binary, nocfi("riscv_zcmp"), symbols)
         return
 
     if "DW_CFA_def_cfa_expression" not in frames or "DW_CFA_remember_state" not in frames:
@@ -164,15 +229,7 @@ def check_riscv_edge(binary, *, zcmp=False):
     nocfi("riscv_sigreturn_tramp")
     if b"\x06\xe4\x82\x92" not in nocfi("riscv_c_jalr"):
         sys.exit(f"{binary}: expected c.sdsp ra,8(sp) followed by c.jalr t0")
-    code = nocfi("riscv_save_restore")
-    # The linker can relax auipc + jalr t0 to jal t0.
-    first = int.from_bytes(code[:4], "little")
-    second = int.from_bytes(code[4:8], "little")
-    if first & 0xfff != 0x2ef and not (first & 0x7f == 0x17 and second & 0x7fff == 0x2e7):
-        sys.exit(f"{binary}: missing save helper call via t0")
-    for helper in ("save", "restore"):
-        if not any(name.startswith(f"__riscv_{helper}_") for name in symbols):
-            sys.exit(f"{binary}: missing __riscv_{helper}_ helper")
+    check_riscv_helpers(binary, nocfi("riscv_save_restore"), symbols)
 
 
 def check_edge(directory, arch):

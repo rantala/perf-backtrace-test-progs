@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 # Standalone RV64 Zcmp fixture. No RV64GC loader or libc (Zcd conflicts
-# with Zcmp). Use .insn for assemblers without Zcmp mnemonics.
+# with Zcmp). Mark the raw encoding fallback for older assemblers that
+# cannot declare Zcmp in Tag_RISCV_arch.
+
+#ifdef ZCMP_RAW
+.equ riscv_zcmp_untagged, 1
+#endif
 
 .text
 .globl _start

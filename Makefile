@@ -564,7 +564,11 @@ $(BIN)/edge-riscv64: src/riscv64/edge_main.c src/riscv64/edge.S build/riscv64/sa
 cross-riscv64: $(BIN)/edge-riscv64-zcmp
 
 $(BIN)/edge-riscv64-zcmp: src/riscv64/zcmp.S | $(BIN)
-	$(CROSS_RISCV64_CC) -march=rv64imafd_zca -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+	arch=-march=rv64imafd_zca_zcmp; \
+	if ! $(CROSS_RISCV64_CC) $$arch -x assembler -c /dev/null -o /dev/null 2>/dev/null; then \
+		arch="-march=rv64imafd_zca -DZCMP_RAW"; \
+	fi; \
+	$(CROSS_RISCV64_CC) $$arch -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
 clean:
 	rm -rf $(BIN) build
