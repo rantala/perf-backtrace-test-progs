@@ -288,6 +288,62 @@ def main():
     )
     check(subprocess.run([d64, "1"], capture_output=True).returncode == 0, f"{d64}: smoke run failed")
 
+    # Verify cfi-expr-edge (branching/shuffling DWARF exprs, PIE DW_OP_addr, exotic CFA opcodes).
+    expr_bin = args.bin / "cfi-expr-edge"
+    expr_syms = function_ranges(expr_bin)
+    expr_frames = subprocess.check_output(["readelf", "-wfN", expr_bin], text=True)
+
+    def fde_block(raw_frames, lo, hi):
+        m = re.search(rf"FDE .* pc=0*{lo:x}\.\.0*{hi:x}\n(.*?)(?:\n\n|\Z)", raw_frames, re.S)
+        return m[1] if m else ""
+
+    bra_blk = fde_block(expr_frames, *expr_syms["cfi_expr_bra"])
+    for token in ("DW_OP_bra:", "DW_OP_skip:", "DW_OP_rot", "DW_OP_pick:"):
+        check(token in bra_blk, f"{expr_bin}: cfi_expr_bra FDE missing {token}")
+    addr_blk = fde_block(expr_frames, *expr_syms["cfi_expr_addr"])
+    for token in ("DW_OP_addr:", "DW_OP_deref"):
+        check(token in addr_blk, f"{expr_bin}: cfi_expr_addr FDE missing {token}")
+    exo_blk = fde_block(expr_frames, *expr_syms["cfi_cfa_exotic"])
+    for token in (
+        "DW_CFA_advance_loc2:",
+        "DW_CFA_def_cfa_sf:",
+        "DW_CFA_def_cfa_offset_sf:",
+        "DW_CFA_GNU_args_size:",
+        "DW_CFA_GNU_negative_offset_extended:",
+    ):
+        check(token in exo_blk, f"{expr_bin}: cfi_cfa_exotic FDE missing {token}")
+    exo_call = re.search(
+        r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <spin>$",
+        disassemble(expr_bin, "cfi_cfa_exotic"),
+        re.M,
+    )
+    exo_row = frame_row(expr_bin, int(exo_call[1], 16)) if exo_call else []
+    check(
+        len(exo_row) >= 2 and exo_row[0] == "rsp+48" and "c+8" in exo_row,
+        f"{expr_bin}: cfi_cfa_exotic at call spin expected CFA rsp+48 and rbp=c+8, got {exo_row}",
+    )
+    for sc in ("expr_bra", "expr_addr", "cfa_exotic"):
+        res = subprocess.run([expr_bin, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{expr_bin} {sc}: {res.stderr.strip()}")
+
+    # Verify noreturn-end places call noreturn_spin at the exact end of noreturn_caller before dummy_after.
+    nr_bin = args.bin / "noreturn-end"
+    nr_syms = function_ranges(nr_bin)
+    nr_raw = subprocess.check_output(["objdump", "-d", "--disassemble=noreturn_caller", nr_bin], text=True)
+    nr_call = re.search(
+        r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2}\s+)+)callq?\s+[0-9a-f]+ <noreturn_spin>$",
+        nr_raw,
+        re.M,
+    )
+    nr_len = len(nr_call[2].split()) if nr_call else 0
+    check(
+        nr_call is not None
+        and "dummy_after" in nr_syms
+        and int(nr_call[1], 16) + nr_len == nr_syms["noreturn_caller"][1] == nr_syms["dummy_after"][0],
+        f"{nr_bin}: expected noreturn_caller return PC to land on byte 0 of dummy_after",
+    )
+    check(subprocess.run([nr_bin, "1"], capture_output=True).returncode == 0, f"{nr_bin}: smoke run failed")
+
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")
     saved_pc = re.search(r"\blea\s+.*\(%rip\),%rax\s+#\s+([0-9a-f]+)", code)

@@ -82,7 +82,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
 	corner-gcc-O2-stackclash \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
-	cfi-edge cfi-edge-debugframe cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
+	cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner cache-stress \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
@@ -100,7 +100,7 @@ check-m32-cases: m32-cases
 	python3 tools/check_cross.py $(BIN) m32
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-setloc-debugframe \
+	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge noreturn-end cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
@@ -287,6 +287,12 @@ build/frame/cfi-edge-debugframe.o: src/c/cfi_edge.s | build/frame
 
 $(BIN)/cfi-edge-debugframe: src/c/cfi_edge_main.c build/frame/cfi-edge-debugframe.o | $(BIN)
 	gcc -O2 -g $(NOCFI) -o $@ $^
+
+$(BIN)/cfi-expr-edge: src/cfi/expr_edge.c src/cfi/expr_edge.S | $(BIN)
+	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+$(BIN)/noreturn-end: src/cfi/noreturn_end.c | $(BIN)
+	gcc -O2 -g -falign-functions=1 -fno-reorder-functions -fno-optimize-sibling-calls -o $@ $<
 
 # Only the separately compiled bridge changes between the three binaries.
 build/frame/bridge-control.o: BRIDGE_FLAGS := $(FP) -fasynchronous-unwind-tables

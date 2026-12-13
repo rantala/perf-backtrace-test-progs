@@ -562,6 +562,30 @@ make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
 SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
 ```
 
+#### DWARF expressions, exotic CFA opcodes, and `noreturn` function ends
+
+- `cfi-expr-edge` exercises three hand-crafted CFI cases:
+  - `expr_bra`: `DW_CFA_def_cfa_expression` using `DW_OP_bra`, `DW_OP_skip`,
+    `DW_OP_rot`, `DW_OP_swap`, `DW_OP_over`, `DW_OP_pick`, and `DW_OP_drop`
+    to skip poison bytes and compute the CFA.
+  - `expr_addr`: PIE `.debug_frame` `DW_CFA_def_cfa_expression` using
+    `DW_OP_addr` + `DW_OP_deref` to read an offset from `.rodata` outside the
+    recorded stack dump (testing both PIE load-bias addition and ELF-backed
+    memory reads).
+  - `cfa_exotic`: `DW_CFA_advance_loc2` (264-byte gap), `DW_CFA_def_cfa_sf`,
+    `DW_CFA_def_cfa_offset_sf`, `DW_CFA_GNU_args_size`, and
+    `DW_CFA_GNU_negative_offset_extended` recovering the caller's `%rbp` from
+    `CFA+8`.
+- `noreturn-end` compiles a C `__attribute__((noreturn))` call at the very
+  last byte of `noreturn_caller` with `-falign-functions=1` so the saved
+  return PC lands on byte 0 of the adjacent `dummy_after()` function.
+
+```sh
+make bin/cfi-expr-edge bin/noreturn-end
+for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
+SCENARIO=noreturn_end tools/run.sh noreturn-end
+```
+
 #### Return address at the stack-dump limit
 
 The hot loop keeps its return address at bytes 4088 through 4095 of the

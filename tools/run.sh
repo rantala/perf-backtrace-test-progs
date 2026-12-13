@@ -56,6 +56,8 @@ if [ -n "$SCENARIO" ]; then
 			cfi-jump:cfi_jump | \
 			cfi-edge:val_offset | cfi-edge:deref_size | \
 			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
+			cfi-expr-edge:expr_bra | cfi-expr-edge:expr_addr | \
+			cfi-expr-edge:cfa_exotic | noreturn-end:noreturn_end | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
 			namespace-hops:namespace_hops | namespace-hops:namespace_single | \
 			ffi-callback:ffi_win64 | ffi-callback:ffi_sysv | \
@@ -252,7 +254,7 @@ for p in "$@"; do
 		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | \
 		pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | \
+		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | noreturn-end | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
