@@ -17,6 +17,7 @@ MUSL_CC ?= musl-gcc
 AARCH64_CC ?= gcc
 CROSS_AARCH64_CC ?= aarch64-linux-gnu-gcc
 CROSS_RISCV64_CC ?= riscv64-linux-gnu-gcc
+CROSS_RISCV32_CC ?= $(shell command -v riscv32-linux-gnu-gcc >/dev/null && echo riscv32-linux-gnu-gcc || echo "clang --target=riscv32-linux-gnu -fuse-ld=lld")
 CROSS_ARMHF_CC ?= arm-linux-gnueabihf-gcc
 CROSS_S390X_CC ?= s390x-linux-gnu-gcc
 CROSS_LOONGARCH64_CC ?= loongarch64-linux-gnu-gcc
@@ -560,15 +561,34 @@ build/riscv64/save_restore.o: src/riscv64/save_restore.c
 $(BIN)/edge-riscv64: src/riscv64/edge_main.c src/riscv64/edge.S build/riscv64/save_restore.o | $(BIN)
 	$(CROSS_RISCV64_CC) -O2 -g -fasynchronous-unwind-tables -fno-optimize-sibling-calls -o $@ $^
 
-# Zcmp reuses Zcd encodings, so keep RV64GC startup code and libc out.
-cross-riscv64: $(BIN)/edge-riscv64-zcmp
+# Zcmp and Zcmt reuse Zcd encodings, so keep RV64GC startup code and libc out.
+cross-riscv64: $(BIN)/edge-riscv64-zcmp $(BIN)/edge-riscv64-zcmp-wide \
+	$(BIN)/edge-riscv64-zcmt $(BIN)/edge-riscv32-cjal
 
-$(BIN)/edge-riscv64-zcmp: src/riscv64/zcmp.S | $(BIN)
-	arch=-march=rv64imafd_zca_zcmp; \
-	if ! $(CROSS_RISCV64_CC) $$arch -x assembler -c /dev/null -o /dev/null 2>/dev/null; then \
-		arch="-march=rv64imafd_zca -DZCMP_RAW"; \
+define riscv_standalone
+$(BIN)/edge-riscv64-$(1): src/riscv64/$(2) | $(BIN)
+	arch=$(3); \
+	if ! $(CROSS_RISCV64_CC) $$$$arch -x assembler -c /dev/null -o /dev/null 2>/dev/null; then \
+		arch="$(4)"; \
 	fi; \
-	$(CROSS_RISCV64_CC) $$arch -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+	$(CROSS_RISCV64_CC) $$$$arch -nostdlib -static -Wl,--eh-frame-hdr -o $$@ $$<
+endef
+
+$(eval $(call riscv_standalone,zcmp,zcmp.S,-march=rv64imafd_zca_zcmp,-march=rv64imafd_zca -DZCMP_RAW))
+$(eval $(call riscv_standalone,zcmp-wide,zcmp_wide.S,-march=rv64imafd_zca_zcmp,-march=rv64imafd_zca -DZCMP_RAW))
+$(BIN)/edge-riscv64-zcmt: src/riscv64/zcmt.S | $(BIN)
+	arch=-march=rv64ima_zicsr_zca_zcmt; \
+	abi=-mabi=lp64; \
+	probe=$$(mktemp); \
+	if ! printf '.insn 2, 0xa082\n' | $(CROSS_RISCV64_CC) $$arch $$abi -x assembler -c -o $$probe - 2>/dev/null \
+		|| ! readelf -A $$probe | grep -q _zcmt; then \
+		arch="-march=rv64ima_zicsr_zca -DZCMT_RAW"; \
+	fi; \
+	rm -f $$probe; \
+	$(CROSS_RISCV64_CC) $$arch $$abi -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+
+$(BIN)/edge-riscv32-cjal: src/riscv32/cjal.S | $(BIN)
+	$(CROSS_RISCV32_CC) -march=rv32imac -mabi=ilp32 -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
 clean:
 	rm -rf $(BIN) build

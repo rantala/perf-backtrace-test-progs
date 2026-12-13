@@ -7,8 +7,11 @@ from unittest.mock import patch
 from check_cross import (
     check_riscv_helpers,
     check_riscv_zcmp,
+    riscv_cj_offset,
     riscv_instructions,
     riscv_jump_target,
+    zcmp_pair_insn,
+    zcmt_insn,
 )
 
 # Linked bytes from GCC and Clang, relaxed and not. __riscv_save_0 aliases
@@ -72,10 +75,21 @@ class RiscvCrossCheckTest(unittest.TestCase):
             (0x10112, "eff2ffff", 5, 0x10110),
             (0x10116, "eff2f77f", 5, 0x90114),
             (0x1011A, "17f3ffffe70203ff", 5, 0xF10A),
+            (0x110D8, "3920", 1, 0x110E6),
         )
         for pc, blob, rd, expected in vectors:
             with self.subTest(pc=hex(pc)):
                 self.assertEqual(jump_target(pc, blob, rd), expected)
+
+    def test_zcmp_and_zcmt_encodings_match_the_isa(self):
+        self.assertEqual(zcmp_pair_insn("push", 5, 0), 0xB852)
+        self.assertEqual(zcmp_pair_insn("popret", 5, 0), 0xBE52)
+        self.assertEqual(zcmp_pair_insn("push", 15, 0), 0xB8F2)
+        self.assertEqual(zcmp_pair_insn("pop", 15, 0), 0xBAF2)
+        self.assertEqual(zcmp_pair_insn("popretz", 15, 0), 0xBCF2)
+        self.assertEqual(zcmp_pair_insn("popretz", 15, 2), 0xBCFA)
+        self.assertEqual(zcmt_insn(32), 0xA082)
+        self.assertEqual(riscv_cj_offset(0x2039), 0xE)
 
     def test_unrelaxed_operands_must_match_the_link_and_address_registers(self):
         self.assertIsNone(jump_target(0x10112, "eff2ffff", 6))
@@ -146,10 +160,10 @@ class RiscvCrossCheckTest(unittest.TestCase):
     def test_zcmp_rejects_bad_metadata_and_an_uncleared_frame_pointer(self):
         good = readelf_info(CLANG_ARCH)
         cases = (
-            ("c extension", readelf_info(GCC_ARCH + "_c2p0_zcmp1p0"), ZCMP, "without C or Zcd"),
-            ("zcd", readelf_info(GCC_ARCH + "_zcd1p0_zcmp1p0"), ZCMP, "without C or Zcd"),
+            ("c extension", readelf_info(GCC_ARCH + "_c2p0_zcmp1p0"), ZCMP, "without Zcd"),
+            ("zcd", readelf_info(GCC_ARCH + "_zcd1p0_zcmp1p0"), ZCMP, "without Zcd"),
             ("missing tag", readelf_info(GCC_ARCH), ZCMP, "missing Zcmp"),
-            ("no attribute", "Symbol table\n", ZCMP, "without C or Zcd"),
+            ("no attribute", "Symbol table\n", ZCMP, "without Zcd"),
             ("live s0", good, bytes.fromhex("52b80100ef00600052be"), "li s0,0"),
             ("wrong call", good, ZCMP, "li s0,0"),
         )

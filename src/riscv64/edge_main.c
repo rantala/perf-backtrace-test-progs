@@ -6,6 +6,8 @@
  *   vec_epilogue: main > riscv_vec_epilogue (def_cfa_expression + remember_state) > spin
  *   c_jalr:       main > riscv_c_jalr (two-byte indirect call) > spin
  *   save_restore: main > riscv_save_restore (libgcc save/restore helpers) > spin
+ *   millicode:    main > riscv_millicode (ra and s0-s11 saved, no CFI) > spin
+ *   vlenb:        main > riscv_vlenb (CFA uses vlenb) > spin
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +21,8 @@ extern unsigned long riscv_nocfi_fp(unsigned long n);
 extern unsigned long riscv_vec_epilogue(unsigned long n);
 extern unsigned long riscv_c_jalr(unsigned long n);
 extern unsigned long riscv_save_restore(unsigned long n);
+extern unsigned long riscv_millicode(unsigned long n);
+extern unsigned long riscv_vlenb(unsigned long n);
 extern void riscv_sigreturn_tramp(void);
 
 __attribute__((noinline)) unsigned long spin(unsigned long n)
@@ -37,7 +41,8 @@ int main(int argc, char **argv)
 	const char *scenario = argc > 2 ? argv[2] : NULL;
 
 	if (scenario && strcmp(scenario, "nocfi_fp") && strcmp(scenario, "vec_epilogue") &&
-	    strcmp(scenario, "c_jalr") && strcmp(scenario, "save_restore")) {
+	    strcmp(scenario, "c_jalr") && strcmp(scenario, "save_restore") &&
+	    strcmp(scenario, "millicode") && strcmp(scenario, "vlenb")) {
 		fprintf(stderr, "Unknown scenario: %s\n", scenario);
 		return 2;
 	}
@@ -52,6 +57,10 @@ int main(int argc, char **argv)
 			sink += riscv_c_jalr(iters);
 		if (!scenario || !strcmp(scenario, "save_restore"))
 			sink += riscv_save_restore(iters);
+		if (!scenario || !strcmp(scenario, "millicode"))
+			sink += riscv_millicode(iters);
+		if (!scenario || !strcmp(scenario, "vlenb"))
+			sink += riscv_vlenb(iters);
 	}
 	return 0;
 }

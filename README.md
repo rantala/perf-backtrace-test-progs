@@ -275,7 +275,26 @@ For an execution smoke test without perf, use QEMU with Zcd disabled.
 
 ```sh
 qemu-riscv64 -cpu rv64,c=false,zca=true,zcd=false,zcmp=true bin/edge-riscv64-zcmp
+qemu-riscv64 -cpu rv64,c=false,zca=true,zcd=false,zcmp=true bin/edge-riscv64-zcmp-wide
+qemu-riscv64 -cpu rv64,c=false,zca=true,zcd=false,zcmt=true bin/edge-riscv64-zcmt
+qemu-riscv32 bin/edge-riscv32-cjal
 ```
+
+`edge-riscv64` also runs `millicode` and `vlenb`.
+
+```sh
+SCENARIO=millicode tools/run.sh edge-riscv64
+SCENARIO=vlenb tools/run.sh edge-riscv64
+SCENARIO=zcmp_wide tools/run.sh edge-riscv64-zcmp-wide
+SCENARIO=zcmt tools/run.sh edge-riscv64-zcmt
+SCENARIO=c_jal tools/run.sh edge-riscv32-cjal
+```
+
+- `millicode` expects `spin → riscv_millicode → main`. The wrapper saves `ra` and `s0`–`s11` in a 112-byte frame, the RV64 size of `cm.push {ra,s0-s11}`, then calls `spin` before restoring. It has no CFI, and it clears `s0`.
+- `vlenb` expects `spin → riscv_vlenb → main`. The CFA expression is `sp + vlenb + 64` (`vlenb` is CSR `0xC22`, DWARF register 7202). The return address of the call sits under `DW_CFA_def_cfa_offset` while that expression is still current. A perf sample does not include `vlenb`, so this run exits nonzero until the register is recorded.
+- `zcmp_wide` expects `spin → riscv_zcmp_wide → _start`. The frame is `{ra,s0-s11}` and the function uses both `cm.pop` and `cm.popretz`.
+- `zcmt` expects `spin → riscv_zcmt → _start`. `cm.jalt 32` writes `ra = pc+2` and loads the target from `jvt` index 32.
+- `c_jal` expects `spin → riscv_c_jal → _start` on RV32. `c.jal` is the other `pc+2` link. That 16-bit encoding is `c.addiw` on RV64.
 
 ### Checking CFI scenarios
 

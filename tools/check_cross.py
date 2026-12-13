@@ -136,8 +136,37 @@ def riscv_instructions(binary, pc, code):
         offset += size
 
 
+def riscv_cj_offset(op):
+    """CJ immediate. Instruction bits 12:2 are 11|4|9:8|10|6|7|3:1|5."""
+    offset = (
+        (op << 2 & 0x400) | (op >> 1 & 0x300) | (op << 1 & 0x80)
+        | (op >> 1 & 0x40) | (op << 3 & 0x20) | (op >> 7 & 0x10) | (op >> 2 & 0xe)
+    )
+    return offset - (op >> 1 & 0x800)
+
+
+def zcmp_pair_insn(kind, rlist, spimm):
+    """Encode cm.push/cm.pop/cm.popret/cm.popretz. rlist 4..15, spimm 0..3."""
+    high = {"push": 0xB8, "pop": 0xBA, "popretz": 0xBC, "popret": 0xBE}[kind]
+    return (high << 8) | (rlist << 4) | (spimm << 2) | 2
+
+
+def zcmt_insn(index):
+    """Encode cm.jt (index < 32) or cm.jalt (index >= 32)."""
+    return 0xA002 | (index << 2)
+
+
+# ra and s0-s11 in the 112-byte __riscv_save_12-sized frame.
+MILLICODE_SLOTS = {
+    1: 104, 8: 96, 9: 88, 18: 80, 19: 72, 20: 64, 21: 56, 22: 48,
+    23: 40, 24: 32, 25: 24, 26: 16, 27: 8,
+}
+# DW_CFA_def_cfa_expression: DW_OP_breg2 0, DW_OP_bregx (4096+0xC22), 64, DW_OP_plus.
+VLENB_CFA = bytes((0x0F, 0x07, 0x72, 0x00, 0x92, 0xA2, 0x38, 0x40, 0x22))
+
+
 def riscv_jump_target(insns, rd):
-    """Resolve a linked JAL, C.J or AUIPC/JALR pair with the given link register."""
+    """Resolve a linked JAL, C.J, C.JAL or AUIPC/JALR pair with the given link register."""
     if not insns:
         return None
     pc, op = insns[0]
@@ -147,12 +176,9 @@ def riscv_jump_target(insns, rd):
         )
         return pc + offset
     if len(insns) == 1 and rd == 0 and op & 0xe003 == 0xa001:  # c.j
-        # CJ immediate bits in instruction order: 11|4|9:8|10|6|7|3:1|5.
-        offset = (
-            (op << 2 & 0x400) | (op >> 1 & 0x300) | (op << 1 & 0x80)
-            | (op >> 1 & 0x40) | (op << 3 & 0x20) | (op >> 7 & 0x10) | (op >> 2 & 0xe)
-        )
-        return pc + offset - (op >> 1 & 0x800)
+        return pc + riscv_cj_offset(op)
+    if len(insns) == 1 and rd == 1 and op & 0xe003 == 0x2001:  # c.jal, RV32
+        return pc + riscv_cj_offset(op)
     if len(insns) == 2 and op & 0x7f == 0x17:  # auipc + jalr
         base = op >> 7 & 31
         # GCC uses t1 for the address, Clang can use t0 for the save call.
@@ -175,13 +201,59 @@ def check_riscv_helpers(binary, code, symbols):
             sys.exit(f"{binary}: expected riscv_save_restore to use {name} via x{rd}")
 
 
-def check_riscv_zcmp(binary, code, symbols):
+def riscv_addi_sp(op):
+    if op & 0x707F != 0x13 or (op >> 7) & 31 != 2 or (op >> 15) & 31 != 2:
+        return None
+    return op >> 20
+
+
+def riscv_mem_sp(op, store):
+    """Return (register, offset) for sd/ld of sp, or None."""
+    expect = 0x3023 if store else 0x3003
+    if op & 0x707F != expect or (op >> 15) & 31 != 2:
+        return None
+    if store:
+        imm = ((op >> 25) << 5) | ((op >> 7) & 0x1F)
+        if imm & 0x800:
+            imm -= 0x1000
+        return (op >> 20) & 31, imm
+    return (op >> 7) & 31, op >> 20
+
+
+def riscv_call_at(insns, index, target, rd):
+    one = riscv_jump_target(insns[index : index + 1], rd)
+    two = riscv_jump_target(insns[index : index + 2], rd)
+    if one == target:
+        return 1
+    if two == target:
+        return 2
+    return 0
+
+
+def named_symbol(info, name):
+    for line in info.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[-1].split("@", 1)[0] == name:
+            return int(fields[1], 16), int(fields[2])
+    return None
+
+
+def check_riscv_feature(binary, feature, untagged):
     info = output("readelf", "-AWs", binary)
     arch = re.search(r'Tag_RISCV_arch: "([^"]+)"', info)
-    if not arch or "_zca" not in arch[1] or "_zcd" in arch[1] or "_c" in arch[1]:
-        sys.exit(f"{binary}: expected Zca without C or Zcd")
-    if "_zcmp" not in arch[1] and "riscv_zcmp_untagged" not in info:
-        sys.exit(f"{binary}: missing Zcmp in Tag_RISCV_arch")
+    # C together with D is RV64GC, whose compressed subset includes Zcd.
+    has_c = re.search(r"(?:^|_)c\d", arch[1] if arch else "")
+    has_d = re.search(r"(?:^|_)d\d", arch[1] if arch else "")
+    if not arch or "_zca" not in arch[1] or "_zcd" in arch[1] or (has_c and has_d):
+        sys.exit(f"{binary}: expected Zca without Zcd")
+    label = {"zcmp": "Zcmp", "zcmt": "Zcmt"}[feature]
+    if f"_{feature}" not in arch[1] and untagged not in info:
+        sys.exit(f"{binary}: missing {label} in Tag_RISCV_arch")
+    return info
+
+
+def check_riscv_zcmp(binary, code, symbols):
+    check_riscv_feature(binary, "zcmp", "riscv_zcmp_untagged")
     start = symbols["riscv_zcmp"][0]
     insns = list(riscv_instructions(binary, start, code))
     if not code.startswith(b"\x52\xb8") or not code.endswith(b"\x52\xbe"):
@@ -191,13 +263,108 @@ def check_riscv_zcmp(binary, code, symbols):
         sys.exit(f"{binary}: expected li s0,0 followed by jal ra,spin")
 
 
-def check_riscv_edge(binary, *, zcmp=False):
+def check_riscv_zcmp_wide(binary, code, symbols):
+    check_riscv_feature(binary, "zcmp", "riscv_zcmp_untagged")
+    insns = list(riscv_instructions(binary, symbols["riscv_zcmp_wide"][0], code))
+    half = [(pc, op & 0xFFFF) for pc, op in insns]
+    pushes = [op for _, op in half if op == zcmp_pair_insn("push", 15, 0)]
+    pops = [op for _, op in half if op == zcmp_pair_insn("pop", 15, 0)]
+    if half[0][1] != zcmp_pair_insn("push", 15, 0) or half[-1][1] != zcmp_pair_insn("popretz", 15, 0):
+        sys.exit(f"{binary}: expected cm.push and cm.popretz of {{ra,s0-s11}}")
+    if pushes != [zcmp_pair_insn("push", 15, 0), zcmp_pair_insn("push", 15, 0)] or len(pops) != 1:
+        sys.exit(f"{binary}: expected two cm.push and one cm.pop of a 112-byte frame")
+    calls = []
+    index = 0
+    while index < len(insns):
+        size = riscv_call_at(insns, index, symbols["spin"][0], 1)
+        if size:
+            calls.append(index)
+            index += size
+            continue
+        index += 1
+    if len(calls) != 2 or not any(op in (0x4401, 0x413) for _, op in insns):
+        sys.exit(f"{binary}: expected li s0,0 and two jal ra,spin calls")
+
+
+def check_riscv_millicode(binary, code, symbols):
+    insns = list(riscv_instructions(binary, symbols["riscv_millicode"][0], code))
+    if not insns or riscv_addi_sp(insns[0][1]) != -112:
+        sys.exit(f"{binary}: expected riscv_millicode to open a 112-byte frame")
+    call = next(
+        (i for i in range(len(insns)) if riscv_call_at(insns, i, symbols["spin"][0], 1)),
+        None,
+    )
+    if call is None:
+        sys.exit(f"{binary}: expected riscv_millicode to call spin")
+    span = riscv_call_at(insns, call, symbols["spin"][0], 1)
+    def slots(ops, store):
+        found = {}
+        for op in ops:
+            item = riscv_mem_sp(op, store)
+            if item:
+                found[item[0]] = item[1]
+        return found
+    before = [op for _, op in insns[:call]]
+    after = [op for _, op in insns[call + span :]]
+    if slots(before, True) != MILLICODE_SLOTS or slots(after, False) != MILLICODE_SLOTS:
+        sys.exit(f"{binary}: expected ra and s0-s11 saved around spin")
+    if 0x413 not in before:
+        sys.exit(f"{binary}: expected riscv_millicode to clear s0")
+
+
+def check_riscv_zcmt(binary, code, symbols, data, bias):
+    info = check_riscv_feature(binary, "zcmt", "riscv_zcmt_untagged")
+    table = named_symbol(info, "riscv_jvt")
+    if not table or table[0] % 64 or table[1] < 33 * 8:
+        sys.exit(f"{binary}: jvt table must be 64-byte aligned and hold index 32")
+    entry = int.from_bytes(data[table[0] - bias + 32 * 8 :][:8], "little")
+    if entry != symbols["spin"][0]:
+        sys.exit(f"{binary}: jvt index 32 must point at spin")
+    start, end = symbols["_start"]
+    if b"\x73\x90\x72\x01" not in data[start - bias : end - bias]:
+        sys.exit(f"{binary}: expected csrw jvt, t0")
+    insns = list(riscv_instructions(binary, symbols["riscv_zcmt"][0], code))
+    saved = [riscv_mem_sp(op, True) for _, op in insns]
+    jalt = zcmt_insn(32) & 0xFFFF
+    if (1, 8) not in saved or (8, 0) not in saved or not any(op & 0xFFFF == jalt for _, op in insns):
+        sys.exit(f"{binary}: expected sd ra,8(sp), sd s0,0(sp), and cm.jalt 32")
+    if 0x413 not in (op for _, op in insns):
+        sys.exit(f"{binary}: expected riscv_zcmt to clear s0")
+
+
+def check_riscv32_cjal(binary):
+    headers = output("readelf", "-hWS", binary)
+    if "ELF32" not in headers or "RISC-V" not in headers:
+        sys.exit(f"{binary}: expected an ELF32 RISC-V binary")
+    frames = frame_dump(binary)
+    ranges = frame_ranges(frames)
+    symbols = function_ranges(binary)
+    for name in ("spin", "_start"):
+        start, end = symbols[name]
+        if not any(lo <= start and end <= hi for lo, hi in ranges):
+            sys.exit(f"{binary}: missing CFI on {name}")
+    text = re.search(r"\.text\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)", headers)
+    bias = int(text[1], 16) - int(text[2], 16)
+    start, end = symbols["riscv_c_jal"]
+    if any(lo < end and start < hi for lo, hi in ranges):
+        sys.exit(f"{binary}: unexpected CFI on riscv_c_jal")
+    code = binary.read_bytes()[start - bias : end - bias]
+    insns = list(riscv_instructions(binary, start, code))
+    for index, (_, op) in enumerate(insns):
+        if op & 0xFFFF == 0xC606 and riscv_jump_target(insns[index + 1 : index + 2], 1) == symbols["spin"][0]:
+            return
+    sys.exit(f"{binary}: expected c.swsp ra,12(sp) followed by c.jal spin")
+
+
+def check_riscv_edge(binary, *, zcmp=False, standalone=None):
+    if zcmp:
+        standalone = standalone or "zcmp"
     headers = check_elf_header(binary, "riscv64")
     frames = frame_dump(binary)
     ranges = frame_ranges(frames)
     symbols = function_ranges(binary)
     # Only the wrapper should need fallback unwinding.
-    for name in ("spin", "_start" if zcmp else "main"):
+    for name in ("spin", "_start" if standalone else "main"):
         if name not in symbols:
             sys.exit(f"{binary}: missing function symbol {name}")
         start, end = symbols[name]
@@ -219,17 +386,26 @@ def check_riscv_edge(binary, *, zcmp=False):
             sys.exit(f"{binary}: unexpected CFI on {name}")
         return data[start - bias : end - bias]
 
-    if zcmp:
+    if standalone == "zcmp":
         check_riscv_zcmp(binary, nocfi("riscv_zcmp"), symbols)
+        return
+    if standalone == "zcmp_wide":
+        check_riscv_zcmp_wide(binary, nocfi("riscv_zcmp_wide"), symbols)
+        return
+    if standalone == "zcmt":
+        check_riscv_zcmt(binary, nocfi("riscv_zcmt"), symbols, data, bias)
         return
 
     if "DW_CFA_def_cfa_expression" not in frames or "DW_CFA_remember_state" not in frames:
         sys.exit(f"{binary}: missing riscv_vec_epilogue CFI directives")
+    if VLENB_CFA not in data:
+        sys.exit(f"{binary}: missing sp + vlenb + 64 CFA expression")
     nocfi("riscv_nocfi_fp")
     nocfi("riscv_sigreturn_tramp")
     if b"\x06\xe4\x82\x92" not in nocfi("riscv_c_jalr"):
         sys.exit(f"{binary}: expected c.sdsp ra,8(sp) followed by c.jalr t0")
     check_riscv_helpers(binary, nocfi("riscv_save_restore"), symbols)
+    check_riscv_millicode(binary, nocfi("riscv_millicode"), symbols)
 
 
 def check_edge(directory, arch):
@@ -262,6 +438,9 @@ def check_edge(directory, arch):
     elif arch == "riscv64":
         check_riscv_edge(directory / "edge-riscv64")
         check_riscv_edge(directory / "edge-riscv64-zcmp", zcmp=True)
+        check_riscv_edge(directory / "edge-riscv64-zcmp-wide", standalone="zcmp_wide")
+        check_riscv_edge(directory / "edge-riscv64-zcmt", standalone="zcmt")
+        check_riscv32_cjal(directory / "edge-riscv32-cjal")
     elif arch == "m32":
         binary = directory / "edge-m32"
         check_elf_header(binary, arch)
