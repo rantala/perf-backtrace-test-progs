@@ -212,6 +212,21 @@ BOUNDED_STOP_SCENARIOS = {
     "stack_over": ("spin", "cfi_expr_stack_over"),
     "swapcontext": ("ctx_spin", "ctx_entry", ("__start_context", "[unknown]")),
 }
+# Optional per-backend expected chains when running with --expect-current to
+# verify documented current-backend divergences (default mode requires the full
+# ground-truth chain from both backends so fixes are detected immediately).
+KNOWN_DIVERGENCES = {
+    "skip_end": {"libdw": ("spin", "cfi_expr_skip_end")},
+    "steps_over": {"libdw": ("spin", "cfi_expr_steps_over")},
+    "stack_mid": {"libunwind": ()},
+    "zpr_uleb": {"libunwind": ("spin", "cfi_zpr_uleb"), "libdw": ("spin", "cfi_zpr_uleb")},
+    "ebp_zero_outer": {"libdw": ("spin", "x86_ebp_zero_outer")},
+    "ppc_local": {"libdw": ("spin", "ppc_backchain", "ppc_backchain", "ppc_entry", "_start")},
+    "noncontig_dso": {"libdw": ("noncontig_far_leaf",)},
+    "dso_reuse": {"libdw": (("reuse_spin_a", "reuse_entry_a", "run_phase", "main"), ("reuse_spin_b", "reuse_entry_b"))},
+    "val_expr_reg_opreg": {"libunwind": ()},
+    "reg_chain": {"libunwind": ()},
+}
 
 
 def perf_script(
@@ -517,6 +532,11 @@ def main():
         "--python", action="store_true", help="compare a raw and injected CPython profile"
     )
     ap.add_argument(
+        "--expect-current",
+        action="store_true",
+        help="check documented current-backend divergences for scenarios in KNOWN_DIVERGENCES",
+    )
+    ap.add_argument(
         "--examples", type=int, default=1, help="example chains per pattern"
     )
     ap.add_argument(
@@ -580,15 +600,27 @@ def main():
                 checks_ok = False
                 sampled = {}
             chains = expected_chains(SCENARIOS[args.scenario])
-            for expected in chains:
+            for idx_c, expected in enumerate(chains):
                 scenario_keys = sorted(
                     key for key, chain in sampled.items() if chain and chain[0][0] == expected[0]
                 )
                 label = f"{name} {expected[0]}" if len(chains) > 1 else name
                 for style, (samples, _) in reports.items():
+                    style_expected = expected
+                    style_exact = args.scenario in ("stack_dump_short", "outermost")
+                    if args.expect_current and args.scenario in KNOWN_DIVERGENCES:
+                        override = KNOWN_DIVERGENCES[args.scenario].get(style)
+                        if override is not None:
+                            style_exact = True
+                            if override == ():
+                                style_expected = ()
+                            elif isinstance(override[0], tuple):
+                                style_expected = override[idx_c]
+                            else:
+                                style_expected = override
                     if not check_scenario(
-                        label, style, samples, scenario_keys, expected,
-                        exact=args.scenario in ("stack_dump_short", "outermost"),
+                        label, style, samples, scenario_keys, style_expected,
+                        exact=style_exact,
                     ):
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
@@ -636,7 +668,12 @@ def main():
                         print(f"{name} {style}: no samples in {leaf_sym}")
                         checks_ok = False
                         continue
-                    require_min = 2 if args.scenario == "swapcontext" else 1
+                    if args.scenario == "swapcontext":
+                        require_min = 2
+                    elif args.scenario == "stack_over" and args.expect_current and style == "libunwind":
+                        require_min = 0
+                    else:
+                        require_min = 1
                     bounded = 0
                     empty_cnt = 0
                     missing = 0

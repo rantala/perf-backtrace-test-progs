@@ -617,8 +617,9 @@ SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-ran
     `libdw`'s `0x1000`-step cap).
   - `stack_mid`, `stack_over`: 70-deep (between `libunwind`'s 64-slot and
     `libdw`'s 256-slot stack limits) and 260-deep push/pop (above both limits;
-    evaluates to `rsp + 48` if unbounded, checked for clean bounded stop by
-    `compare.py`) CFA expressions.
+    evaluates to `rsp + 48` if unbounded; default `compare.py` requires at
+    least the leaf frame to stop cleanly, while `--expect-current` allows
+    `libunwind`'s empty-chain drop) CFA expressions.
   - `eh_aug`, `zpr_uleb`, `sdata2`, `aligned`: custom `.debug_frame` CIEs for
     legacy non-`z` `"eh"` augmentation, `"zPR"` with `DW_EH_PE_uleb128`
     personality, `DW_EH_PE_sdata2`, and `DW_EH_PE_aligned` starting at
@@ -653,6 +654,12 @@ for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do
 done
 SCENARIO=noreturn_end tools/run.sh noreturn-end
 ```
+
+Pass `--expect-current` to `tools/compare.py` on known-divergence scenarios
+(`skip_end`, `steps_over`, `stack_mid`, `stack_over`, `zpr_uleb`, `ebp_zero_outer`,
+`ppc_local`, `noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg`, `reg_chain`)
+to assert the documented current-backend behavior instead of full ground-truth
+recovery.
 
 #### Non-monotonic stack switch without CFI (`fp-altstack`)
 

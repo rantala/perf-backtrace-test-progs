@@ -538,11 +538,15 @@ print('    401030 _start (/tmp/prog)')
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("prog libunwind: 0/1 samples stopped cleanly (1 empty)", res.stdout)
         self.assertIn("prog libdw: 1/1 samples stopped cleanly", res.stdout)
+        # With --expect-current, libunwind's known empty drop passes cleanly.
+        res_cur = subprocess.run([*cmd[:-1], "--expect-current", cmd[-1]], capture_output=True, text=True)
+        self.assertEqual(res_cur.returncode, 0, res_cur.stdout + res_cur.stderr)
+        self.assertIn("prog libunwind: 1/1 samples stopped cleanly (1 empty)", res_cur.stdout)
         self.perf.write_text(
             self.perf.read_text()
             + "    print('    401020 bogus_caller (/tmp/prog)')\n"
         )
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run([*cmd[:-1], "--expect-current", cmd[-1]], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("prog libdw: 0/1 samples stopped cleanly", res.stdout)
 
@@ -555,9 +559,43 @@ print('    401030 _start (/tmp/prog)')
             "    sys.exit(0)\n"
             "# Emit nothing (sample omitted from unwinder output)\n"
         )
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run([*cmd[:-1], "--expect-current", cmd[-1]], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("missing 1 sample(s)", res.stdout)
+
+    def test_expect_current_checks_known_divergence(self):
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "if '--hide-call-graph' in sys.argv:\n"
+            "    print('123 1.0:    401000 spin (/tmp/prog)')\n"
+            "    sys.exit(0)\n"
+            "print('123 1.0:')\n"
+            "print('    401000 spin (/tmp/prog)')\n"
+            "print('    401010 cfi_expr_skip_end (/tmp/prog)')\n"
+            "if 'libunwind' in Path(os.environ['PERF_CONFIG']).read_text():\n"
+            "    print('    401020 main (/tmp/prog)')\n"
+        )
+        self.perf.chmod(0o755)
+        base = [
+            sys.executable,
+            str(Path(__file__).with_name("compare.py")),
+            "--perf",
+            str(self.perf),
+            "--scenario",
+            "skip_end",
+        ]
+        self.assertEqual(subprocess.run([*base, "prog.data"], capture_output=True).returncode, 1)
+        res = subprocess.run([*base, "--expect-current", "prog.data"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        # Drift past the documented stop must fail under exact --expect-current matching.
+        self.perf.write_text(
+            self.perf.read_text()
+            + "else:\n    print('    401030 unexpected_extra (/tmp/prog)')\n"
+        )
+        res_drift = subprocess.run([*base, "--expect-current", "prog.data"], capture_output=True, text=True)
+        self.assertEqual(res_drift.returncode, 1, res_drift.stdout + res_drift.stderr)
 
 
 if __name__ == "__main__":
