@@ -1254,4 +1254,3 @@ Further fixtures and tools that could be added.
 - Run the branch check with the Intel LBR call stack
   (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS
   (`cycles:upp`).
-- Compare with SFrame once the kernel unwinds it.
