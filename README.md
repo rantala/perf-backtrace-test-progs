@@ -658,6 +658,23 @@ make bin/fp-altstack bin/fp-altstack-control
 SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
 ```
 
+#### Nested `sigaltstack` signals and `swapcontext` (`sig-nested`)
+
+- `sig_nested`: `sig_nested_outer` raises `SIGUSR1` into `sig_handler_a`,
+  which installs a 16 KiB `sigaltstack` on its own stack frame and triggers
+  `SIGUSR2` (`SA_ONSTACK`) via an inline `kill` syscall into `sig_handler_b`
+  and `sig_nested_spin`. With the default `STACK=65528`, both nested
+  `rt_sigreturn` frames and the interrupted main-stack callers sit in one
+  stack dump.
+- `swapcontext`: `ctx_outer` switches via `makecontext`/`swapcontext` onto a
+  16 KiB user stack running `ctx_entry -> ctx_spin`.
+
+```sh
+make bin/sig-nested
+SCENARIO=sig_nested tools/run.sh sig-nested
+SCENARIO=swapcontext tools/run.sh sig-nested
+```
+
 #### Deep C++ inline expansion (`inlines-cpp`) and `libdwfl` unwind sources
 
 - `inlines-cpp` nests four `always_inline` functions (`inline_lv1`..`inline_lv4`)

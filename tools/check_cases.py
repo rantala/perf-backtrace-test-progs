@@ -804,6 +804,14 @@ def main():
         ld_res = subprocess.run([dr_interp[1], str(dr_bin), "2"], capture_output=True, text=True)
         check(ld_res.returncode == 0, f"dso-reuse via loader: {ld_res.stderr.strip()}")
 
+    sn_bin = args.bin / "sig-nested"
+    sn_syms = function_ranges(sn_bin)
+    for fn in ("sig_nested_spin", "sig_handler_b", "sig_handler_a", "sig_nested_outer", "ctx_spin", "ctx_entry"):
+        check(fn in sn_syms, f"{sn_bin}: missing {fn} symbol")
+    for sc in ("sig_nested", "swapcontext"):
+        sn_res = subprocess.run([sn_bin, "2", sc], capture_output=True, text=True)
+        check(sn_res.returncode == 0, f"{sn_bin} {sc}: {sn_res.stderr.strip()}")
+
     for align8 in (args.bin / "c-gcc-O2-align8-buildid", args.bin / "libwork-gcc-O2-align8-buildid.so"):
         align8_secs = subprocess.check_output(["readelf", "-WS", align8], text=True)
         m = re.search(

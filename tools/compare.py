@@ -141,6 +141,7 @@ SCENARIOS = {
 }
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),
+    "sig_nested": ("sig_nested_spin", "sig_handler_b", "sig_handler_a", "sig_nested_outer", "main"),
     "fp_altstack": ("alt_spin", "high_bridge", "mid_caller"),
     "cpp_inlines": (
         "inline_leaf(unsigned long)",
@@ -209,6 +210,7 @@ LANDMARK_SCENARIOS = {
 # or within the allowed frames without fabricating extra callers.
 BOUNDED_STOP_SCENARIOS = {
     "stack_over": ("spin", "cfi_expr_stack_over"),
+    "swapcontext": ("ctx_spin", "ctx_entry", ("__start_context", "[unknown]")),
 }
 
 
@@ -607,6 +609,7 @@ def main():
                             "ffi_win64",
                             "ffi_sysv",
                             "second_rx",
+                            "sig_nested",
                             "fp_altstack",
                             "cpp_inlines",
                             "cache_stress",
@@ -633,7 +636,7 @@ def main():
                         print(f"{name} {style}: no samples in {leaf_sym}")
                         checks_ok = False
                         continue
-                    require_min = 1
+                    require_min = 2 if args.scenario == "swapcontext" else 1
                     bounded = 0
                     empty_cnt = 0
                     missing = 0

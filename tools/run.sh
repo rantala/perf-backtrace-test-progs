@@ -92,6 +92,7 @@ if [ -n "$SCENARIO" ]; then
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
 			noncontig-dso:noncontig_dso | dso-reuse:dso_reuse | \
+			sig-nested:sig_nested | sig-nested:swapcontext | \
 			dynamic-corner:newline_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
