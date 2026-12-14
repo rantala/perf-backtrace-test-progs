@@ -25,6 +25,28 @@ from pathlib import Path
 FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
+# Match only generated methods, excluding wrappers and Erlang prologues.
+JIT_CHAINS = {
+    "v8": (V8_FRAME_RE, ("v8Spin", "v8Inner", "v8Outer")),
+    "wasmtime": (
+        re.compile(r"^(wasmSpin|wasmInner|wasmOuter)$"),
+        ("wasmSpin", "wasmInner", "wasmOuter"),
+    ),
+    "dotnet": (
+        re.compile(r"^uint32 \[Workload\] Workload::(DotnetSpin|DotnetInner|DotnetOuter)\("),
+        ("DotnetSpin", "DotnetInner", "DotnetOuter"),
+    ),
+    "julia": (
+        re.compile(r"^julia_(juliaSpin|juliaInner|juliaOuter)_\d+$"),
+        ("juliaSpin", "juliaInner", "juliaOuter"),
+    ),
+    "erlang": (
+        re.compile(r"^perf_workload:(spin/2|inner/1|outer/2)$"),
+        ("spin/2", "inner/1", "outer/2"),
+    ),
+}
+GHC_FRAME_RE = re.compile(r"^Main_(?:zdw)?(ghcSpin|ghcInner|ghcOuter)_info$")
+SWIFT_FRAME_RE = re.compile(r"^\$s\d+\w+?\d+(swiftSpin|swiftInner|swiftOuter)y")
 OCAML_FRAME_RE = re.compile(r"^(?:caml)?Workload(?:\.|__)([a-z_]+)(?:_\d+)?$")
 GO_FRAME_RE = re.compile(r"^(main\.(?:spin|stackGrow))(?:\.(?:constprop|isra)\.\d+)?$")
 GO_PREEMPT_FRAME_RE = re.compile(r"^(runtime\.(?:asyncPreempt|sigtramp))\.abi0$")
@@ -162,6 +184,8 @@ LANDMARK_SCENARIOS = {
     "cache_stress": ("stress_leaf", "stress_dispatch", "main"),
     "ffi_win64": ("ffi_spin", "ffi_handler", "ms_host", "matrix_outer", "main"),
     "ffi_sysv": ("ffi_spin", "ffi_handler", "sysv_host", "matrix_outer", "main"),
+    "ghc_stack": ("ghcSpin", "ghcInner", "ghcOuter"),
+    "swift_async": ("swiftSpin", "swiftInner", "swift_job_run"),
     "ocaml_effect": ("ocaml_spin", "effect_body", "resume_effect", "scenario_effect"),
     "ocaml_callback": ("ocaml_spin", "callback_body", "ocaml_call_back", "scenario_callback"),
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
@@ -348,7 +372,9 @@ def check_scenario(name, style, samples, keys, expected, *, exact=False):
 def landmark_function(frame):
     symbol, dso, _ = frame
     match = (
-        OCAML_FRAME_RE.match(symbol)
+        GHC_FRAME_RE.match(symbol)
+        or SWIFT_FRAME_RE.match(symbol)
+        or OCAML_FRAME_RE.match(symbol)
         or GO_FRAME_RE.match(symbol)
         or GO_PREEMPT_FRAME_RE.match(symbol)
         or CANCEL_FRAME_RE.match(symbol)
@@ -397,40 +423,63 @@ def report_landmarks(name, reports, sampled, expected, *, required=False):
     return ok
 
 
-def v8_function(frame):
-    match = V8_FRAME_RE.match(frame[0])
-    return match[1] if match and os.path.basename(frame[1]).startswith("jitted-") else None
+def jit_function(frame, pattern):
+    symbol, dso, _ = frame
+    if not os.path.basename(dso).startswith("jitted-"):
+        return None
+    match = pattern.match(symbol)
+    return match[1] if match else None
 
 
-def report_v8(raw, injected):
-    # Identify the same hot samples in both files by their injected symbols.
-    keys = {
+def report_jit(runtime, raw_ips, injected_ips, raw, injected):
+    # An unwinder can drop the entire chain. Select samples independently
+    # from perf script --hide-call-graph and count empty chains as misses.
+    pattern, expected = JIT_CHAINS[runtime]
+    label = "V8" if runtime == "v8" else runtime
+    # Check the whole recording first. Selecting only surviving JIT leaves
+    # would let a truncated injection inflate the recovery rates.
+    if raw_ips.keys() != injected_ips.keys():
+        missing = len(raw_ips.keys() - injected_ips.keys())
+        extra = len(injected_ips.keys() - raw_ips.keys())
+        print(f"{label}: injected recording has {missing} missing and {extra} extra samples")
+        return False
+    for key, chain in raw_ips.items():
+        other = injected_ips[key]
+        if not chain or not other or chain[0][2] != other[0][2]:
+            print(f"{label}: missing or mismatched sample IP at {key}")
+            return False
+    hits = {
         key
-        for samples, _ in injected.values()
-        for key, chain in samples.items()
-        if chain and v8_function(chain[0]) == "v8Spin"
+        for key, chain in injected_ips.items()
+        if jit_function(chain[0], pattern) == expected[0]
     }
-    if not keys:
-        print("V8: no samples in injected v8Spin")
+    if not hits:
+        print(f"{label}: no samples in injected {expected[0]}")
         return False
 
-    count = len(keys)
-    print(f"V8: {count} sample(s) in v8Spin")
+    count = len(hits)
+    print(f"{label}: {count} sample(s) in {expected[0]}")
+    if any(jit_function(raw_ips[k][0], pattern) for k in hits):
+        print(f"{label}: raw recording already contains injected workload symbols")
+        return False
     paired = True
-    expected = ("v8Spin", "v8Inner", "v8Outer")
     for style, (samples, _) in injected.items():
         raw_samples, _ = raw.get(style, ({}, 0))
-        depths = [len(raw_samples[key]) for key in keys if key in raw_samples]
-        mean = f"{sum(depths) / len(depths):.1f}" if depths else "n/a"
-        inner = outer = 0
-        for key in keys:
-            names = tuple(map(v8_function, samples.get(key, [])[:3]))
+        if not hits <= raw_samples.keys() or not hits <= samples.keys():
+            print(f"  {style}: missing samples in raw or injected report")
+            paired = False
+            continue
+        mean = sum(len(raw_samples[key]) for key in hits) / count
+        leaves = inner = outer = 0
+        for key in hits:
+            names = tuple(jit_function(frame, pattern) for frame in samples[key][:3])
+            leaves += names[:1] == expected[:1]
             inner += names[:2] == expected[:2]
             outer += names == expected
-        print(f"  {style}: raw depth {mean}, inner {inner}/{count}, outer {outer}/{count}")
-        if len(depths) != count:
-            print(f"    {count - len(depths)} sample(s) missing from the raw report")
-            paired = False
+        print(
+            f"  {style}: raw depth {mean:.1f}, inner {inner}/{count}, outer {outer}/{count}, "
+            f"leaf {leaves}/{count}"
+        )
     return paired
 
 
@@ -527,7 +576,13 @@ def main():
         choices=(*SCENARIOS, *LANDMARK_SCENARIOS, *BOUNDED_STOP_SCENARIOS),
         help="report scenario chains",
     )
-    checks.add_argument("--v8", action="store_true", help="compare a raw and injected V8 profile")
+    checks.add_argument(
+        "--v8", dest="jit_runtime", action="store_const", const="v8",
+        help="compare a raw and injected V8 profile",
+    )
+    checks.add_argument(
+        "--jit-runtime", choices=JIT_CHAINS, help="compare raw and injected JIT profiles for one runtime"
+    )
     checks.add_argument(
         "--python", action="store_true", help="compare a raw and injected CPython profile"
     )
@@ -562,9 +617,9 @@ def main():
     if args.depth_tolerance is not None:
         if not args.baseline or not 0 <= args.depth_tolerance < math.inf:
             ap.error("--depth-tolerance requires --baseline and a finite nonnegative value")
-    paired_jit = args.v8 or args.python
+    paired_jit = args.jit_runtime or args.python
     if paired_jit and len(args.data) != 2:
-        option = "--v8" if args.v8 else "--python"
+        option = "--jit-runtime" if args.jit_runtime else "--python"
         ap.error(f"{option} requires two files in order: raw recording, injected recording")
 
     rows = []
@@ -760,8 +815,21 @@ def main():
             )
         )
 
-    if args.v8 and not report_v8(*jit_reports):
-        checks_ok = False
+    if args.jit_runtime:
+        try:
+            ips = [
+                perf_script(
+                    args.perf, data, keep_ip=True, symfs=args.symfs,
+                    buildid_dir=args.buildid_dir, no_inline=True,
+                )[0]
+                for data in args.data
+            ]
+        except RuntimeError as err:
+            print(err, file=sys.stderr)
+            checks_ok = False
+        else:
+            if not report_jit(args.jit_runtime, *ips, *jit_reports):
+                checks_ok = False
     if args.python:
         try:
             sampled, _ = perf_script(
@@ -823,7 +891,7 @@ def main():
         sys.exit(1)
     if args.write_baseline or args.baseline:
         try:
-            scenario = "v8" if args.v8 else "python" if args.python else args.scenario
+            scenario = "python" if args.python else args.jit_runtime or args.scenario
             summary = baseline_summary(rows, scenario)
             if args.write_baseline:
                 args.write_baseline.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

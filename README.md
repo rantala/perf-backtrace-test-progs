@@ -112,6 +112,22 @@ function order and unwind coverage, including every cold fragment of
 `spin`, then runs the program. Record it with `tools/run.sh c-gcc-O2-bolt`.
 Samples in the loop can resolve to a name such as `spin.cold.1`.
 
+### UPX-packed static executable
+
+`make check-upx` packs a copy of `c-gcc-O2-static`, checks its integrity
+with `upx -t`, and runs one round. The packed binary is excluded from
+the default build and automatic program selection. Some endpoint security
+software quarantines packed executables.
+
+```sh
+make check-upx
+PERF=/path/to/perf tools/run.sh c-gcc-O2-static c-gcc-O2-static-upx
+```
+
+UPX unpacks the workload into anonymous memory. Check the mean depths
+alongside agreement. Both unwinders can return empty chains for the same
+samples, yielding 100% agreement with a mean depth of zero.
+
 ## Running
 
 ```
@@ -774,6 +790,68 @@ are results from the fixture. The command exits nonzero if the injected
 report contains no samples in `v8Spin`, the raw report lacks matching
 samples, or perf fails.
 
+### Wasmtime, .NET, Julia and Erlang JITs
+
+Each workload runs a hot loop with two callers. The runner records once
+with the monotonic clock, checks that the jitdump contains code for all
+three methods, then runs `perf inject --jit` and compares both files.
+
+```sh
+export PERF=/path/to/perf
+tools/run-jit.sh wasmtime
+tools/run-jit.sh dotnet
+tools/run-jit.sh julia
+tools/run-jit.sh erlang
+# Replay a pair from the directory printed by the runner.
+tools/compare.py --perf "$PERF" --no-inline --jit-runtime julia data/julia.XXXXXX/julia.{raw,jit}.data
+```
+
+| Runtime | Workload and requirements |
+|---|---|
+| Wasmtime | `wasmOuter > wasmInner > wasmSpin` in a WAT module, with `--profile=jitdump -C inlining=n` |
+| .NET 10 SDK | `DotnetOuter > DotnetInner > DotnetSpin` with `DOTNET_PerfMapEnabled=2` and tiered compilation disabled |
+| Julia | `juliaOuter > juliaInner > juliaSpin` with `ENABLE_JITPROFILING=1`, requires a build with perf JIT events |
+| Erlang/OTP with JIT | `outer/2 > inner/1 > spin/2` with `+JPperf dump +JPperf fp` for jitdump and frame pointers |
+
+Use the same recording overrides as `run-v8.sh`, with `ROUNDS` defaulting
+to 1000. Keep the recording directory in place for replay. For .NET and
+Erlang the runner temporarily links `/tmp/jit-<pid>.dump` to a file there.
+Erlang can generate thousands of small ELF files. With .NET 10,
+`perf inject` can warn about invalid code sizes for runtime stub ranges
+that contain no code bytes. The dump check requires code bytes for each
+workload method.
+
+The JIT summary, including `--v8`, selects injected leaf samples using
+`perf script --hide-call-graph`. Before selecting the hot loop, it checks
+that every raw and injected sample matches by TID, timestamp, occurrence
+and IP. Missing or extra samples, mismatched IPs and a missing injected
+leaf fail the check. The leaf, inner and outer counts
+show how many injected chains recover each successive frame. Empty
+chains count as misses. Recovery rates are informational because the
+runtimes differ in the unwind information they provide.
+
+### Haskell stacks and Swift async functions
+
+```sh
+make bin/haskell bin/swift-async
+PERF=/path/to/perf SCENARIO=ghc_stack tools/run.sh haskell
+PERF=/path/to/perf SCENARIO=swift_async tools/run.sh swift-async
+```
+
+The GHC case runs `ghcOuter > ghcInner > ghcSpin` on the Haskell stack.
+The report recognizes GHC's unboxed worker names. The Swift case calls
+`swiftSpin` from `swiftInner` after `await Task.yield()`. The scenario
+reports recovery of the resumed function and `swift_job_run` on the
+worker thread. The suspended `swiftOuter` belongs to the logical async
+chain and need not appear on the worker's native stack.
+
+`make check-runtimes` runs all six language workloads without perf
+permissions. It verifies a common 32-bit checksum after three rounds
+and checks the four jitdumps. To check a single JIT, run e.g.
+`tools/run-jit.sh --check julia`. On Ubuntu 26.04, the optional packages
+are `ghc`, `swiftlang`, `dotnet-sdk-10.0`, `erlang-base` and `upx-ucl`.
+Install Wasmtime and Julia separately on `PATH`.
+
 ### OCaml 5 stack switches
 
 Build the native OCaml workload with `make bin/ocaml`. It requires OCaml 5
@@ -1172,21 +1250,6 @@ tools/memcheck.py --valgrind --perf /path/to/perf data-small/*.data
 ## TODO
 
 Further fixtures and tools that could be added.
-
-Programs and toolchains:
-
-- A UPX-packed program, which unpacks itself into anonymous memory.
-  Endpoint security software may kill and quarantine packed executables.
-
-JIT compilers and runtimes:
-
-- Other runtimes that write jitdump files: wasmtime
-  (`--profile=jitdump`), .NET (`DOTNET_PerfMapEnabled`), Julia, and the
-  Erlang JIT (`+JPperf true`, frame pointers only).
-- Haskell (GHC), whose code runs on its own stack, and Swift async
-  functions.
-
-Recording modes and tools:
 
 - Run the branch check with the Intel LBR call stack
   (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS

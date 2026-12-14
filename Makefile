@@ -13,6 +13,9 @@ GO ?= $(shell command -v go || echo /usr/local/go/bin/go)
 GCCGO ?= gccgo
 GCCGO_LINKER ?= gold
 OCAMLOPT ?= ocamlopt
+GHC ?= ghc
+SWIFTC ?= swiftc
+UPX ?= upx
 MUSL_CC ?= musl-gcc
 AARCH64_CC ?= gcc
 CROSS_AARCH64_CC ?= aarch64-linux-gnu-gcc
@@ -229,6 +232,15 @@ $(BIN)/c-gcc-O2-cfi-dso: $(BIN)/libwork-gcc-O2-fp.so
 
 $(BIN)/c-gcc-O2-static: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -static -pthread -o $@ src/c/workload.c src/c/libwork.c
+
+# Explicit opt-in only. Keep the original non-PIE image for comparison.
+$(BIN)/c-gcc-O2-static-upx: $(BIN)/c-gcc-O2-static
+	$(UPX) -q --force-overwrite -o $@ $<
+
+.PHONY: check-upx
+check-upx: $(BIN)/c-gcc-O2-static-upx
+	$(UPX) -t $<
+	$< 1
 
 # mold emits .eh_frame_hdr by default for -static.
 $(BIN)/c-gcc-O2-static-mold: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
@@ -622,6 +634,23 @@ check-host-edges: $(BIN)/outermost $(BIN)/rseq-abort $(BIN)/tlsdesc
 	$(BIN)/outermost 1 outermost
 	$(BIN)/rseq-abort 1 rseq_abort
 	$(BIN)/tlsdesc 1 tlsdesc
+
+$(BIN)/haskell: src/haskell/Workload.hs | $(BIN)
+	mkdir -p build/haskell
+	$(GHC) -O2 -g -outputdir build/haskell -o $@ $<
+
+$(BIN)/swift-async: src/swift/Workload.swift | $(BIN)
+	$(SWIFTC) -O -g -parse-as-library -o $@ $<
+
+# All six workloads compute the same 32-bit checksum for three rounds.
+.PHONY: check-runtimes
+check-runtimes: $(BIN)/haskell $(BIN)/swift-async
+	result=$$($(BIN)/haskell 3) && test "$$result" = 4173017363
+	result=$$($(BIN)/swift-async 3) && test "$$result" = 4173017363
+	tools/run-jit.sh --check wasmtime
+	tools/run-jit.sh --check dotnet
+	tools/run-jit.sh --check julia
+	tools/run-jit.sh --check erlang
 
 $(BIN)/ocaml: src/ocaml/workload.ml src/ocaml/callback.c | $(BIN)
 	mkdir -p build/ocaml

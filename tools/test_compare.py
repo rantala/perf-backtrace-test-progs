@@ -205,7 +205,7 @@ import sys
 from pathlib import Path
 
 injected = "v8.jit.data" in sys.argv
-libunwind = "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
+libunwind = "--hide-call-graph" not in sys.argv and "libunwind" in Path(os.environ["PERF_CONFIG"]).read_text()
 print("123 1.234567890:")
 if injected:
     print("    401000 LazyCompile:*v8Spin /tmp/workload.js:3 (/tmp/jitted-123-1.so)")
