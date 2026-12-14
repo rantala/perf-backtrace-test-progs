@@ -382,10 +382,19 @@ make check-more-edges
 ```
 
 - `edge-armhf-exidx` leaves `before_exidx` before the first `.ARM.exidx` entry, the hole glibc has at the start of armhf `.text`.
+- `edge-armhf-interwork` transitions `arm_outer` (ARM) -> `thumb_mid` (Thumb-2, 8-byte-aligned `.pad #28` / `.save {r4, r5, lr}`, odd symtab address with even `.ARM.exidx` entry) -> `arm_leaf` (ARM) via `blx`.
 - `edge-x32` is ELFCLASS32 and `EM_X86_64`. `qemu-i386` rejects it. perf must not use the i386 unwinder.
 - `edge-aarch64-gcs` stores `x30` with `gcsstr`. The guarded control stack is outside the ordinary stack dump. qemu-aarch64 raises SIGILL on that instruction.
 - `edge-aarch64-sve` spills scalable vectors across a call to `sve_leaf`.
   The CFA in `sve_frame` depends on the vector length register (VG, r46).
+- `edge-aarch64-sve-sig` spills live SVE vectors (`VG`/r46 CFA expression) both
+  across a synthetic `.cfi_signal_frame` (`"zRS"` CIE) trampoline
+  (`sve_sig_frame -> sve_sig_tramp -> sve_sig_handler -> sve_sig_leaf`) and
+  across a real Linux AArch64 `rt_sigaction`/`tgkill(SIGUSR1)` delivery
+  (`sve_sig_real_frame -> [SIGUSR1] -> sve_real_handler -> sve_sig_leaf`).
+- `edge-aarch64-bigframe` allocates a 40 KiB stack frame in `bigframe_outer`
+  before calling `bigframe_leaf`, emitting a multi-byte ULEB128
+  `DW_CFA_def_cfa_offset >= 40960`.
 - `edge-aarch64-scs` initializes a separate shadow stack before entering
   Clang's `-fsanitize=shadow-call-stack` code. `scs_clang` also spills the
   link register on the ordinary stack. Its callee `scs_ra_only` saves it
@@ -395,6 +404,8 @@ make check-more-edges
   and pairs it with `pac_pc_fn`, which emits `DW_CFA_AARCH64_negate_ra_state_with_pc`
   (`0x2c`, FEAT_PAuth_LR).
 - `cfi-jump` is Clang `-fsanitize=cfi` with LLD. That producer has emitted nested FDEs and then omitted the outer record from `.eh_frame_hdr`.
+
+`check-more-edges` verifies the cross-architecture binaries statically (ELF headers, `.ARM.exidx`, `.eh_frame`, and custom CFI opcodes); CI runs without QEMU user-mode execution for those targets.
 
 ### Checking CFI scenarios
 

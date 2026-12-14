@@ -576,6 +576,38 @@ def check_arm_exidx_hole(binary):
         sys.exit(f"{binary}: .ARM.exidx must start after before_exidx")
 
 
+def check_arm_interwork(binary):
+    headers = output("readelf", "-h", binary)
+    if "ELF32" not in headers or "ARM" not in headers:
+        sys.exit(f"{binary}: expected an ELF32 ARM binary")
+    syms = output("readelf", "-Ws", binary)
+    sym_addr = {}
+    for name in ("arm_outer", "thumb_mid", "arm_leaf"):
+        m = re.search(rf"^\s*\d+:\s+([0-9a-f]+)\s+\d+\s+FUNC\b.*\b{name}$", syms, re.M)
+        if not m:
+            sys.exit(f"{binary}: missing FUNC symbol {name}")
+        sym_addr[name] = int(m[1], 16)
+    if sym_addr["arm_outer"] & 3 or sym_addr["arm_leaf"] & 3:
+        sys.exit(f"{binary}: expected 4-byte aligned ARM addresses for arm_outer/arm_leaf")
+    if (sym_addr["thumb_mid"] & 1) != 1:
+        sys.exit(f"{binary}: expected odd Thumb symbol address for thumb_mid, got {sym_addr['thumb_mid']:#x}")
+    exidx = output("readelf", "-u", binary)
+    thumb_even = sym_addr["thumb_mid"] & ~1
+    if not re.search(rf"^0x0*{thumb_even:x} <thumb_mid>:", exidx, re.M):
+        sys.exit(f"{binary}: missing even .ARM.exidx entry for thumb_mid at {thumb_even:#x}")
+    for name in ("arm_outer", "arm_leaf"):
+        if f"<{name}>:" not in exidx:
+            sys.exit(f"{binary}: missing .ARM.exidx entry for {name}")
+    thumb_block = re.search(rf"^0x0*{thumb_even:x} <thumb_mid>:(.*?)(?:^0x|\Z)", exidx, re.M | re.S)
+    if not thumb_block or "vsp = vsp + 28" not in thumb_block[1] or "pop {r4, r5, r14}" not in thumb_block[1]:
+        sys.exit(f"{binary}: thumb_mid .ARM.exidx missing expected 8-byte-aligned .pad #28 / .save {{r4, r5, lr}} opcodes")
+    dis = output("llvm-objdump", "-d", "--disassemble-symbols=arm_outer,thumb_mid", binary)
+    if not re.search(rf"\bblx\s+0x0*{thumb_even:x}\s+<thumb_mid>", dis):
+        sys.exit(f"{binary}: arm_outer missing blx targeting thumb_mid ({thumb_even:#x})")
+    if not re.search(rf"\bblx\s+0x0*{sym_addr['arm_leaf']:x}\s+<arm_leaf>", dis):
+        sys.exit(f"{binary}: thumb_mid missing blx targeting arm_leaf ({sym_addr['arm_leaf']:#x})")
+
+
 def check_x32_edge(binary):
     headers = output("readelf", "-hWS", binary)
     if "ELF32" not in headers or "Advanced Micro Devices X86-64" not in headers:
@@ -640,6 +672,51 @@ def check_pac_bkey_edge(binary):
         sys.exit(f"{binary}: missing DW_CFA_AARCH64_negate_ra_state_with_pc in pac_pc_fn")
 
 
+def check_aarch64_bigframe(binary):
+    cfi = function_cfi(binary, "bigframe_outer")
+    offs = [int(v) for v in re.findall(r"DW_CFA_def_cfa_offset:\s*(\d+)", cfi)]
+    if not any(v >= 40960 for v in offs):
+        sys.exit(f"{binary}: expected DW_CFA_def_cfa_offset >= 40960 in bigframe_outer, got {offs}")
+    dis = output("llvm-objdump", "-d", "--disassemble-symbols=bigframe_outer", binary)
+    m_call = re.search(r"^\s*([0-9a-f]+):\s+[0-9a-f]+\s+bl\s+0x[0-9a-f]+\s+<bigframe_leaf>", dis, re.M)
+    if not m_call:
+        sys.exit(f"{binary}: could not locate bl bigframe_leaf inside bigframe_outer")
+    call_pc = int(m_call[1], 16)
+    interp = output("readelf", "--debug-dump=frames-interp", binary)
+    symbols = function_ranges(binary)
+    lo, hi = symbols["bigframe_outer"]
+    row = None
+    for block in interp.split("\n\n"):
+        if covered(frame_ranges(block), lo, hi):
+            rows = [
+                (int(m[1], 16), m[2].split())
+                for m in re.finditer(r"^([0-9a-f]+)\s+([^\n]+)$", block, re.M)
+            ]
+            row = next((rules for addr, rules in reversed(rows) if addr <= call_pc), None)
+            break
+    cfa_m = re.fullmatch(r"sp\+(\d+)", row[0]) if row else None
+    if not row or not cfa_m or int(cfa_m[1]) < 40960 or not any(re.fullmatch(r"c-\d+", tok) for tok in row[1:]):
+        sys.exit(f"{binary}: bigframe_outer at bl {call_pc:#x} expected CFA >= sp+40960 and saved LR, got {row}")
+
+
+def check_aarch64_sve_sig(binary):
+    frames = frame_dump(binary)
+    for fn in ("sve_sig_frame", "sve_sig_real_frame"):
+        sve_cfi = function_cfi(binary, fn)
+        if not re.search(r"DW_CFA_def_cfa_expression .*DW_OP_bregx: 46\b", sve_cfi):
+            sys.exit(f"{binary}: expected VG-dependent CFA expression in {fn}")
+    if "sve_real_handler" not in function_ranges(binary):
+        sys.exit(f"{binary}: missing sve_real_handler symbol for real SIGUSR1 delivery")
+    tramp_cfi = function_cfi(binary, "sve_sig_tramp")
+    m_cie = re.search(r"FDE cie=([0-9a-f]+)", tramp_cfi)
+    if not m_cie:
+        sys.exit(f"{binary}: missing CIE reference for sve_sig_tramp")
+    cie_off = m_cie[1]
+    cie_block = re.search(rf"^{cie_off} [0-9a-f]+ 00000000 CIE\n(.*?)(?:\n\n|\Z)", frames, re.M | re.S)
+    if not cie_block or not re.search(r'Augmentation:\s+"z[^"]*S[^"]*"', cie_block[1]):
+        sys.exit(f"{binary}: expected signal-frame ('S') CIE augmentation on sve_sig_tramp")
+
+
 def check_cfi_jump(binary):
     frames = frame_dump(binary)
     if len(frame_ranges(frames)) < 2:
@@ -650,13 +727,19 @@ def check_cfi_jump(binary):
 
 def check_more_edges(directory):
     check_arm_exidx_hole(directory / "edge-armhf-exidx")
+    check_arm_interwork(directory / "edge-armhf-interwork")
     check_x32_edge(directory / "edge-x32")
     check_gcs_edge(directory / "edge-aarch64-gcs")
     check_sve_edge(directory / "edge-aarch64-sve")
     check_scs_edge(directory / "edge-aarch64-scs")
     check_pac_bkey_edge(directory / "edge-aarch64-pac-bkey")
+    check_aarch64_bigframe(directory / "edge-aarch64-bigframe")
+    check_aarch64_sve_sig(directory / "edge-aarch64-sve-sig")
     check_cfi_jump(directory / "cfi-jump")
-    print("armhf exidx hole, x32, GCS, SVE, shadow call stack, PAC B-key/PC, and Clang CFI checks passed.")
+    print(
+        "armhf exidx hole/interworking, x32, GCS, SVE, SVE+signal, shadow call stack, "
+        "PAC B-key/PC, AArch64 bigframe, and Clang CFI checks passed."
+    )
 
 
 def check_standalone_edges(directory):

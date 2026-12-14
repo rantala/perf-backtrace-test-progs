@@ -750,6 +750,9 @@ check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le
 $(BIN)/edge-armhf-exidx: src/arm/exidx_hole.S | $(BIN)
 	clang --target=arm-linux-gnueabihf -marm -nostdlib -static -fuse-ld=lld -o $@ $<
 
+$(BIN)/edge-armhf-interwork: src/arm/interwork.S | $(BIN)
+	clang --target=arm-linux-gnueabihf -marm -nostdlib -static -fuse-ld=lld -o $@ $<
+
 $(BIN)/edge-x32: src/x32/edge.S | $(BIN)
 	clang --target=x86_64-linux-gnux32 -mx32 -nostdlib -static -o $@ $<
 
@@ -768,11 +771,18 @@ $(BIN)/edge-aarch64-scs: src/aarch64/scs.c src/aarch64/scs_ra.S | $(BIN)
 $(BIN)/edge-aarch64-pac-bkey: src/aarch64/pac_bkey.c src/aarch64/pac_pc.S | $(BIN)
 	clang $(AARCH64_EDGE_FLAGS) -mbranch-protection=pac-ret+b-key -o $@ $^
 
+$(BIN)/edge-aarch64-bigframe: src/aarch64/bigframe.c | $(BIN)
+	clang $(AARCH64_EDGE_FLAGS) -o $@ $<
+
+$(BIN)/edge-aarch64-sve-sig: src/aarch64/sve_sig.c src/aarch64/sve_sig_tramp.S | $(BIN)
+	clang $(AARCH64_EDGE_FLAGS) -march=armv8-a+sve -o $@ $^
+
 $(BIN)/cfi-jump: src/cfi/jump.c | $(BIN)
 	clang -O2 -flto -fsanitize=cfi -fvisibility=hidden -fuse-ld=lld -o $@ $<
 
-check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-x32 $(BIN)/edge-aarch64-gcs \
-	$(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs $(BIN)/edge-aarch64-pac-bkey $(BIN)/cfi-jump
+check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-armhf-interwork $(BIN)/edge-x32 \
+	$(BIN)/edge-aarch64-gcs $(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs \
+	$(BIN)/edge-aarch64-pac-bkey $(BIN)/edge-aarch64-bigframe $(BIN)/edge-aarch64-sve-sig $(BIN)/cfi-jump
 	python3 tools/check_cross.py $(BIN) more
 	$(BIN)/cfi-jump 1 cfi_jump
 
