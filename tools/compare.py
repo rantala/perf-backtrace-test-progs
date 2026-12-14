@@ -105,6 +105,22 @@ SCENARIOS = {
     "zpr_uleb": ("spin", "cfi_zpr_uleb", "main"),
     "sdata2": ("spin", "cfi_sdata2", "main"),
     "aligned": ("spin", "cfi_aligned", "main"),
+    "expr_rip": ("spin", "cfi_expr_rip", "main"),
+    "val_expr_rip": ("spin", "cfi_val_expr_rip", "main"),
+    "val_expr_reg": ("spin", "cfi_val_expr_reg", "cfi_val_expr_reg_outer", "main"),
+    "val_expr_reg_opreg": (
+        "spin",
+        "cfi_val_expr_reg_opreg",
+        "cfi_val_expr_reg_opreg_outer",
+        "main",
+    ),
+    "reg_chain": (
+        "spin",
+        "cfi_reg_chain_inner",
+        "cfi_reg_chain_mid",
+        "cfi_reg_chain_outer",
+        "main",
+    ),
     "noreturn_end": ("noreturn_spin", "noreturn_caller", "main"),
     "ebp_zero_outer": (
         "spin",

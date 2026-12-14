@@ -605,15 +605,33 @@ SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-ran
     legacy non-`z` `"eh"` augmentation, `"zPR"` with `DW_EH_PE_uleb128`
     personality, `DW_EH_PE_sdata2`, and `DW_EH_PE_aligned` starting at
     `4 mod 8` (decoded cleanly by `libdw`, mis-decoded by GNU `readelf`).
+- `cfi-reg-expr` exercises register/value DWARF expressions and multi-hop
+  `DW_CFA_register` chains:
+  - `expr_rip`: `DW_CFA_expression` for `%rip` pointing to a relocated return
+    address at `0(%rsp)` (while `CFA-8` is zeroed) using `DW_OP_bregx` and
+    signed arithmetic/comparison opcodes (`consts`, `abs`, `neg`, `div`, `shra`, `lt`).
+  - `val_expr_rip`: `DW_CFA_val_expression` computing `%rip` directly from an
+    XOR-encoded stack slot while `CFA-8` is zeroed.
+  - `val_expr_reg`: portable DWARF-5 `DW_CFA_val_expression` using
+    `DW_OP_breg12(0)` to recover caller `%rbp` (both unwinders recover `main`).
+  - `val_expr_reg_opreg`: consumer-specific `DW_CFA_val_expression` using
+    `DW_OP_reg12` (register location op in a value expression: `libdw` recovers
+    `main`, `libunwind` drops the chain).
+  - `reg_chain`: 3-frame `DW_CFA_register` chain (`rbp -> r12 -> r13` and
+    `rip -> r14` while caller's `r14` is saved at `CFA-24`, exposing
+    `libunwind` resolving `%rip` from the caller's saved `r14` slot).
 - `noreturn-end` compiles a C `__attribute__((noreturn))` call at the very
   last byte of `noreturn_caller` with `-falign-functions=1` so the saved
   return PC lands on byte 0 of the adjacent `dummy_after()` function.
 
 ```sh
-make bin/cfi-expr-edge bin/cfi-encoding-edge bin/noreturn-end
+make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
 for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned; do
     SCENARIO=$s tools/run.sh cfi-encoding-edge
+done
+for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do
+    SCENARIO=$s tools/run.sh cfi-reg-expr
 done
 SCENARIO=noreturn_end tools/run.sh noreturn-end
 ```

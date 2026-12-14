@@ -63,6 +63,9 @@ if [ -n "$SCENARIO" ]; then
 			cfi-encoding-edge:stack_mid | cfi-encoding-edge:stack_over | \
 			cfi-encoding-edge:eh_aug | cfi-encoding-edge:zpr_uleb | \
 			cfi-encoding-edge:sdata2 | cfi-encoding-edge:aligned | \
+			cfi-reg-expr:expr_rip | cfi-reg-expr:val_expr_rip | \
+			cfi-reg-expr:val_expr_reg | cfi-reg-expr:val_expr_reg_opreg | \
+			cfi-reg-expr:reg_chain | \
 			noreturn-end:noreturn_end | \
 			cfi-register-swap:reg_swap | cfi-register-stack:reg_swap | \
 			namespace-hops:namespace_hops | namespace-hops:namespace_single | \

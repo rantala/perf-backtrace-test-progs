@@ -405,6 +405,43 @@ def main():
         res = subprocess.run([enc_bin, "1", sc], capture_output=True, text=True)
         check(res.returncode == 0, f"{enc_bin} {sc}: {res.stderr.strip()}")
 
+    # Verify cfi-reg-expr (DW_CFA_expression/val_expression for rip/rbp, signed expr ops, multi-hop DW_CFA_register).
+    reg_bin = args.bin / "cfi-reg-expr"
+    reg_syms = function_ranges(reg_bin)
+    reg_frames = subprocess.check_output(["readelf", "-wfN", reg_bin], text=True)
+    rip_blk = fde_block(reg_frames, *reg_syms["cfi_expr_rip"])
+    for token in (
+        "DW_CFA_expression: r16 (rip)",
+        "DW_OP_bregx:",
+        "DW_OP_consts:",
+        "DW_OP_abs",
+        "DW_OP_neg",
+        "DW_OP_div",
+        "DW_OP_shra",
+        "DW_OP_lt",
+    ):
+        check(token in rip_blk, f"{reg_bin}: cfi_expr_rip FDE missing {token}")
+    vrip_blk = fde_block(reg_frames, *reg_syms["cfi_val_expr_rip"])
+    for token in ("DW_CFA_val_expression: r16 (rip)", "DW_OP_deref", "DW_OP_xor"):
+        check(token in vrip_blk, f"{reg_bin}: cfi_val_expr_rip FDE missing {token}")
+    vreg_blk = fde_block(reg_frames, *reg_syms["cfi_val_expr_reg"])
+    for token in ("DW_CFA_val_expression: r6 (rbp)", "DW_OP_breg12"):
+        check(token in vreg_blk, f"{reg_bin}: cfi_val_expr_reg FDE missing {token}")
+    vop_blk = fde_block(reg_frames, *reg_syms["cfi_val_expr_reg_opreg"])
+    for token in ("DW_CFA_val_expression: r6 (rbp)", "DW_OP_reg12"):
+        check(token in vop_blk, f"{reg_bin}: cfi_val_expr_reg_opreg FDE missing {token}")
+    mid_blk = fde_block(reg_frames, *reg_syms["cfi_reg_chain_mid"])
+    in_blk = fde_block(reg_frames, *reg_syms["cfi_reg_chain_inner"])
+    check("DW_CFA_register: r6 (rbp) in r12 (r12)" in mid_blk, f"{reg_bin}: cfi_reg_chain_mid missing DW_CFA_register rbp->r12")
+    check(
+        "DW_CFA_register: r12 (r12) in r13 (r13)" in in_blk
+        and "DW_CFA_register: r16 (rip) in r14 (r14)" in in_blk,
+        f"{reg_bin}: cfi_reg_chain_inner missing DW_CFA_register r12->r13 or rip->r14",
+    )
+    for sc in ("expr_rip", "val_expr_rip", "val_expr_reg", "val_expr_reg_opreg", "reg_chain"):
+        res = subprocess.run([reg_bin, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{reg_bin} {sc}: {res.stderr.strip()}")
+
     # Verify noreturn-end places call noreturn_spin at the exact end of noreturn_caller before dummy_after.
     nr_bin = args.bin / "noreturn-end"
     nr_syms = function_ranges(nr_bin)
