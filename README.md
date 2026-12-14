@@ -445,9 +445,10 @@ SCENARIO=vsyscall PERF=/path/to/perf tools/run.sh fallback-edge
 make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after
 SCENARIO=exec_after PERF=/path/to/perf tools/run.sh exec-replace-before exec-replace-nohdr-before
 
-make bin/second-rx-segment bin/second-rx-control bin/noncontig-dso bin/cache-stress
+make bin/second-rx-segment bin/second-rx-control bin/noncontig-dso bin/dso-reuse bin/cache-stress
 SCENARIO=second_rx PERF=/path/to/perf tools/run.sh second-rx-control second-rx-segment
 SCENARIO=noncontig_dso PERF=/path/to/perf tools/run.sh noncontig-dso
+SCENARIO=dso_reuse PERF=/path/to/perf tools/run.sh dso-reuse
 SCENARIO=cache_stress PERF=/path/to/perf tools/run.sh cache-stress
 
 PERF=/path/to/perf tools/run-stale-buildid.sh
@@ -460,6 +461,12 @@ offset), maps an anonymous page into the virtual gap between the two
 segments, and calls `main -> noncontig_outer -> noncontig_cb ->
 noncontig_far_leaf`. This tests module load-bias handling when a shared
 library has non-contiguous executable segments with `p_vaddr != p_offset`.
+
+`dso-reuse` `dlopen()`s `libreuse-a.so` (small 32-byte frame in
+`reuse_entry_a`), `dlclose()`s it, and `dlopen()`s `libreuse-b.so` (large
+256-byte frame in `reuse_entry_b`) at the same virtual base address. This
+tests whether an unwinder invalidates cached ELF/DWARF modules when a
+different shared library replaces an unloaded one at the same base address.
 
 #### Return PC at an FDE boundary
 
@@ -1049,7 +1056,14 @@ the move.
 ```sh
 make bin/jitmove
 EVENT=cpu-clock:u tools/run-jitmove.sh --reuse
+EVENT=cpu-clock:u tools/run-jitmove.sh --reuse --strict --tmp
 ```
+
+Pass `--tmp` to place `perf inject --jit`'s generated `jitted-*.so` files
+directly in `/tmp` (and clean them up on exit). `perf`'s `unwind-libdw.c`
+checks for a hardcoded `"/tmp/jitted-"` path prefix when computing the JIT DSO
+load base, so `--reuse --strict` fails on `libdw` in `data/` and passes with
+`--tmp`.
 
 Two `JIT_CODE_LOAD` records describe different functions at one address.
 The checker separates samples by monotonic load time and requires each

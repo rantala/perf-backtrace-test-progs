@@ -238,6 +238,8 @@ int main(int argc, char **argv)
 	FILE *dump = fopen(filename, "w+bx");
 	if (!dump)
 		die(filename);
+	printf("pid %" PRIu32 "\n", pid);
+	fflush(stdout);
 
 	struct jit_header header = {
 		.magic = 0x4a695444,

@@ -37,8 +37,10 @@ class CheckJitmoveTest(unittest.TestCase):
     @patch("check_jitmove.perf_script")
     def test_strict_reuse_checks_both_phases_and_both_unwinders(self, perf, _elf, _print):
         ranges = Mock()
-        ranges.read_text.return_value = "before 100 120 10\nafter 100 120 20\n"
-        args = Namespace(reuse=True, strict=True, ranges=ranges, data=Path("jit.data"), perf="perf")
+        ranges.read_text.return_value = "pid 42\nbefore 100 120 10\nafter 100 120 20\n"
+        args = Namespace(
+            reuse=True, strict=True, require_tmp=False, ranges=ranges, data=Path("jit.data"), perf="perf"
+        )
         before = ("1", "0.000000015", 0)
         after = ("1", "0.000000025", 0)
         leaves = {
@@ -58,6 +60,17 @@ class CheckJitmoveTest(unittest.TestCase):
                 self.assertEqual(check(args), expected)
         args.strict = False
         perf.side_effect = [(leaves, 0), (good, 0), ({}, 0)]
+        self.assertTrue(check(args))
+        # --require-tmp rejects non-/tmp paths and accepts /tmp/jitted-*.so paths.
+        args.require_tmp = True
+        perf.side_effect = [(leaves, 0), (good, 0), (good, 0)]
+        self.assertFalse(check(args))
+        tmp_leaves = {
+            before: [("jitmove_spin", "/tmp/jitted-1-1.so", 0x110)],
+            after: [("jitreuse_spin", "/tmp/jitted-1-2.so", 0x110)],
+        }
+        tmp_good = {before: tmp_leaves[before] + [caller], after: tmp_leaves[after]}
+        perf.side_effect = [(tmp_leaves, 0), (tmp_good, 0), (tmp_good, 0)]
         self.assertTrue(check(args))
 
     @patch("check_jitmove.subprocess.check_output")

@@ -84,7 +84,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	corner-gcc-O2-stackclash \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
 	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
-	fallback-edge dynamic-corner noncontig-dso cache-stress \
+	fallback-edge dynamic-corner noncontig-dso dso-reuse cache-stress \
 	splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) \
@@ -102,7 +102,7 @@ check-m32-cases: m32-cases
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
-	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
+	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
@@ -375,6 +375,15 @@ $(BIN)/libnoncontig.so: src/c/noncontig_dso.c | $(BIN)
 $(BIN)/noncontig-dso: src/c/noncontig_main.c $(BIN)/libnoncontig.so | $(BIN)
 	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -o $@ $< \
 		-L$(BIN) -l:libnoncontig.so -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/libreuse-a.so: src/c/dso_reuse_a.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -fPIC -shared -o $@ $<
+
+$(BIN)/libreuse-b.so: src/c/dso_reuse_b.c | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -fPIC -shared -o $@ $<
+
+$(BIN)/dso-reuse: src/c/dso_reuse.c $(BIN)/libreuse-a.so $(BIN)/libreuse-b.so | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fno-optimize-sibling-calls -o $@ $< -ldl
 
 build/cache-stress/stress.c: tools/gen_cache_stress.py
 	python3 tools/gen_cache_stress.py --count 300 -o $@

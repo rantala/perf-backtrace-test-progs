@@ -134,6 +134,10 @@ SCENARIOS = {
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
     "exec_after": ("exec_leaf", "exec_mid", "exec_outer", "main"),
     "noncontig_dso": ("noncontig_far_leaf", "noncontig_cb", "noncontig_outer", "main"),
+    "dso_reuse": (
+        ("reuse_spin_a", "reuse_entry_a", "run_phase", "main"),
+        ("reuse_spin_b", "reuse_entry_b", "run_phase", "main"),
+    ),
 }
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),

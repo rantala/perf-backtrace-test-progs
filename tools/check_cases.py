@@ -771,6 +771,39 @@ def main():
     nc_res = subprocess.run([args.bin / "noncontig-dso", "1"], capture_output=True, text=True)
     check(nc_res.returncode == 0, f"noncontig-dso: {nc_res.stderr.strip()}")
 
+    # Verify dso-reuse loads libreuse-a.so and libreuse-b.so with distinct frame sizes at the same VA.
+    ra_dso = args.bin / "libreuse-a.so"
+    rb_dso = args.bin / "libreuse-b.so"
+    ra_call = re.search(
+        r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <reuse_spin_a",
+        disassemble(ra_dso, "reuse_entry_a"),
+        re.M,
+    )
+    rb_call = re.search(
+        r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <reuse_spin_b",
+        disassemble(rb_dso, "reuse_entry_b"),
+        re.M,
+    )
+    ra_row = frame_row(ra_dso, int(ra_call[1], 16)) if ra_call else []
+    rb_row = frame_row(rb_dso, int(rb_call[1], 16)) if rb_call else []
+    ra_cfa = re.fullmatch(r"rsp\+(\d+)", ra_row[0]) if ra_row else None
+    rb_cfa = re.fullmatch(r"rsp\+(\d+)", rb_row[0]) if rb_row else None
+    check(
+        ra_cfa is not None and rb_cfa is not None and int(rb_cfa[1]) - int(ra_cfa[1]) >= 128,
+        f"dso-reuse: expected reuse_entry_b CFA ({rb_row}) to be >=128 bytes larger than reuse_entry_a ({ra_row})",
+    )
+    dr_bin = args.bin / "dso-reuse"
+    dr_res = subprocess.run([dr_bin, "2"], capture_output=True, text=True)
+    check(dr_res.returncode == 0, f"dso-reuse: {dr_res.stderr.strip()}")
+    dr_interp = re.search(
+        r"Requesting program interpreter: ([^\]]+)\]",
+        subprocess.check_output(["readelf", "-l", dr_bin], text=True),
+    )
+    check(dr_interp is not None, f"{dr_bin}: missing PT_INTERP")
+    if dr_interp is not None:
+        ld_res = subprocess.run([dr_interp[1], str(dr_bin), "2"], capture_output=True, text=True)
+        check(ld_res.returncode == 0, f"dso-reuse via loader: {ld_res.stderr.strip()}")
+
     for align8 in (args.bin / "c-gcc-O2-align8-buildid", args.bin / "libwork-gcc-O2-align8-buildid.so"):
         align8_secs = subprocess.check_output(["readelf", "-WS", align8], text=True)
         m = re.search(

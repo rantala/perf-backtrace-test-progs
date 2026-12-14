@@ -91,7 +91,7 @@ if [ -n "$SCENARIO" ]; then
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
-			noncontig-dso:noncontig_dso | \
+			noncontig-dso:noncontig_dso | dso-reuse:dso_reuse | \
 			dynamic-corner:newline_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
@@ -269,7 +269,7 @@ for p in "$@"; do
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
 		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | noreturn-end | inlines-cpp | \
-		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | cache-stress) ;;
+		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;

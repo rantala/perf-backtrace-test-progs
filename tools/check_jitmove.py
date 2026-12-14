@@ -14,7 +14,10 @@ from compare import STYLES, perf_script
 def read_ranges(path, reuse):
     rows = []
     for line in path.read_text().splitlines():
-        phase, start, end, *times = line.split()
+        parts = line.split()
+        if parts and parts[0] == "pid" and len(parts) == 2 and parts[1].isdigit():
+            continue
+        phase, start, end, *times = parts
         if len(times) != int(reuse):
             raise ValueError("expected a load timestamp only with --reuse")
         rows.append((phase, int(start, 16), int(end, 16), int(times[0]) if reuse else 0))
@@ -82,7 +85,20 @@ def check(args):
             ok = False
         elif args.reuse:
             offsets = {frame[2] - start for frame in resolved}
-            check_elf(args.data.parent / files.pop().name, offsets, before)
+            elf_file = files.pop()
+            if args.require_tmp and not str(elf_file).startswith("/tmp/jitted-"):
+                print(
+                    f"{phase}: expected /tmp/jitted-*.so path under --require-tmp, got {elf_file}",
+                    file=sys.stderr,
+                )
+                ok = False
+                continue
+            elf_path = (
+                elf_file
+                if elf_file.is_absolute() and elf_file.exists()
+                else args.data.parent / elf_file.name
+            )
+            check_elf(elf_path, offsets, before)
 
     expected = 2 if args.reuse else 1
     if len(dsos) != expected:
@@ -123,6 +139,11 @@ def main():
     parser.add_argument("--perf", default="perf")
     parser.add_argument("--reuse", action="store_true", help="check two loads at one address")
     parser.add_argument("--strict", action="store_true", help="require callers only before reuse")
+    parser.add_argument(
+        "--require-tmp",
+        action="store_true",
+        help="require resolved jitted-*.so paths to live directly under /tmp/jitted-",
+    )
     parser.add_argument("data", type=Path, help="injected perf.data")
     parser.add_argument("ranges", type=Path, help="the workload's before/after address ranges")
     args = parser.parse_args()
