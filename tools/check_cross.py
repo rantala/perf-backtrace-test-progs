@@ -50,11 +50,13 @@ def frame_dump(binary, *, sidecar=False):
 
 
 def function_ranges(binary):
+    # Thumb function symbols have bit 0 set, the FDE ranges do not.
+    thumb_bit = 1 if re.search(r"Machine:\s+ARM$", output("readelf", "-h", binary), re.M) else 0
     ranges = {}
     for line in output("readelf", "-Ws", binary).splitlines():
         fields = line.split()
         if len(fields) >= 8 and fields[3] == "FUNC":
-            start = int(fields[1], 16)
+            start = int(fields[1], 16) & ~thumb_bit
             size = int(fields[2], 0)
             # ELFv2 prints "[<localentry>: N]" before the section index.
             name = fields[-1].split("@", 1)[0]
