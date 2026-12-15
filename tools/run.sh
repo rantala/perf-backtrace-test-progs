@@ -52,6 +52,7 @@ if [ -n "$SCENARIO" ]; then
 			edge-riscv64-zcmt:zcmt | edge-riscv32-cjal:c_jal | \
 			edge-s390x:s390_backchain | edge-loongarch64:la_frame | \
 			edge-ppc64le:ppc_local | \
+			edge-aarch64-sme:sme_vg | \
 			edge-armhf-ehabi:ehabi_vsave | edge-armhf-ehabi:ehabi_fstmfdx | \
 			edge-armhf-ehabi:ehabi_setfp | edge-armhf-ehabi:ehabi_bigpad | \
 			edge-armhf-ehabi:ehabi_long | edge-armhf-ehabi:ehabi_generic | \
@@ -213,7 +214,7 @@ for p in "$@"; do
 			;;
 		second-rx-segment | second-rx-control | edge-riscv64-zcmp | \
 		edge-riscv64-zcmp-wide | edge-riscv64-zcmt | edge-riscv32-cjal | \
-		edge-s390x | edge-loongarch64 | edge-ppc64le) ;;
+		edge-s390x | edge-loongarch64 | edge-ppc64le | edge-aarch64-sme) ;;
 		*) workload+=("$ROUNDS") ;;
 	esac
 	if [ -n "$LOADER" ]; then
@@ -290,7 +291,7 @@ for p in "$@"; do
 			[ "$SCENARIO" = fde_nested_tail ] && workload+=("$SCENARIO")
 			;;
 		edge-riscv64-zcmp | edge-riscv64-zcmp-wide | edge-riscv64-zcmt | \
-		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | \
+		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | edge-aarch64-sme | \
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \

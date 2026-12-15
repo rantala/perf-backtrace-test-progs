@@ -861,6 +861,9 @@ AARCH64_EDGE_FLAGS := --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -static 
 $(BIN)/edge-aarch64-sve: src/aarch64/sve.c | $(BIN)
 	clang $(AARCH64_EDGE_FLAGS) -march=armv8-a+sve -o $@ $<
 
+$(BIN)/edge-aarch64-sme: src/aarch64/sme.c | $(BIN)
+	clang $(AARCH64_EDGE_FLAGS) -march=armv9-a+sme+sve -o $@ $<
+
 $(BIN)/edge-aarch64-scs: src/aarch64/scs.c src/aarch64/scs_ra.S | $(BIN)
 	clang $(AARCH64_EDGE_FLAGS) -fsanitize=shadow-call-stack -ffixed-x18 -o $@ $^
 
@@ -878,7 +881,8 @@ $(BIN)/cfi-jump: src/cfi/jump.c | $(BIN)
 
 check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-armhf-interwork $(BIN)/edge-armhf-ehabi $(BIN)/edge-x32 \
 	$(BIN)/edge-aarch64-gcs $(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs \
-	$(BIN)/edge-aarch64-pac-bkey $(BIN)/edge-aarch64-bigframe $(BIN)/edge-aarch64-sve-sig $(BIN)/cfi-jump
+	$(BIN)/edge-aarch64-pac-bkey $(BIN)/edge-aarch64-bigframe $(BIN)/edge-aarch64-sve-sig \
+	$(BIN)/edge-aarch64-sme $(BIN)/cfi-jump
 	python3 tools/check_cross.py $(BIN) more
 	$(BIN)/cfi-jump 1 cfi_jump
 

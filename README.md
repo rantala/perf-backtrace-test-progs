@@ -37,7 +37,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `x86`: x86-64 | libunwind, libdw | primary target: every default program and most edge cases | record `apx-edge` and `shstk-edge`, which need a CPU with APX or CET shadow stacks |
 | `x86`: i386 | libunwind, libdw | C workload, `corner`, `edge-m32`, `datarel-m32` | shrinking upstream: 32-bit x86 kernels lost 486, TSC-less 586 and `HIGHMEM64G` support. i386 programs on an x86-64 kernel (`IA32_EMULATION`), as used here, are not affected |
 | `x86`: x32 | x86-64 register set | `edge-x32` (offline check only) | x32 intentionally ignored in this project |
-| `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
+| `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, SME, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
 | `arm` | libunwind, libdw | armhf (ARMv7, hard float) C workload variants, including `.ARM.exidx`-only and ARM-mode frame pointers, EHABI opcode, `.ARM.exidx` and interworking edge cases | shrinking upstream: the port is "Odd Fixes", and BE8, OABI and ARMv4/v5-era platforms are deprecated or scheduled for removal. ARMv7 EABI programs, as used here, are not affected. Soft-float `armel` and AArch32 tasks on an arm64 kernel are not covered |
 | `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
 | `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x` | 31-bit compat user space has been removed upstream |
@@ -1191,6 +1191,16 @@ make check-more-edges
   (`sve_sig_frame -> sve_sig_tramp -> sve_sig_handler -> sve_sig_leaf`) and
   across a real Linux AArch64 `rt_sigaction`/`tgkill(SIGUSR1)` delivery
   (`sve_sig_real_frame -> [SIGUSR1] -> sve_real_handler -> sve_sig_leaf`).
+- `edge-aarch64-sme` (scenario `sme_vg`, `spin → sme_switch →
+  sme_sve_frame → _start`). `sme_sve_frame` runs in streaming mode and
+  keeps an SVE vector live across its call, so its CFA depends on VG with
+  the streaming vector length. `sme_switch` calls the non-streaming `spin`,
+  so it saves VG before `smstop` and describes the save with
+  `DW_CFA_offset vg`, as the AArch64 DWARF ABI requires. perf samples VG
+  from the non-streaming vector length, so the caller's CFA needs the
+  saved VG. The program sets the non-streaming vector length to 16 bytes
+  and the streaming one to 64 or 32, and exits with status 77 when they
+  cannot differ. Record it on a CPU with SVE and SME.
 - `edge-aarch64-bigframe` allocates a 40 KiB stack frame in `bigframe_outer`
   before calling `bigframe_leaf`, emitting a multi-byte ULEB128
   `DW_CFA_def_cfa_offset >= 40960`.

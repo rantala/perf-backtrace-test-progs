@@ -769,6 +769,72 @@ def check_sve_edge(binary):
         sys.exit(f"{binary}: expected CFA to depend on VG in sve_frame")
 
 
+def frame_columns_at(binary, pc):
+    """Return the readelf frames-interp row at pc keyed by column name.
+
+    readelf prints no table for an FDE without instructions; its rules are
+    then the CIE's initial row.
+    """
+    cies = {}
+    for block in output("readelf", "--debug-dump=frames-interp", binary).split("\n\n"):
+        entry = re.search(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ (?:CIE|FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+))",
+                          block, re.M)
+        header = re.search(r"^\s+LOC\s+(.+)$", block, re.M)
+        rows = [(int(m[1], 16), m[2].split()) for m in re.finditer(r"^([0-9a-f]+)\s+([^\n]+)$", block, re.M)
+                if header and m.start() > header.start()]
+        if not entry:
+            continue
+        if not entry[2]:
+            cies[entry[1]] = dict(zip(header[1].split(), rows[0][1])) if header and rows else {}
+            continue
+        if not int(entry[3], 16) <= pc < int(entry[4], 16):
+            continue
+        if not header:
+            return cies.get(entry[2], {})
+        rules = next((r for addr, r in reversed(rows) if addr <= pc), [])
+        return dict(zip(header[1].split(), rules))
+    return {}
+
+
+def check_sme_edge(binary):
+    """sme_switch saves the streaming VG for sme_sve_frame, whose CFA uses it."""
+    code = output("llvm-objdump", "-d", "--no-show-raw-insn", "--disassemble-symbols=sme_switch,sme_sve_frame",
+                  binary)
+    calls = {m[2]: int(m[1], 16) for m in re.finditer(r"^\s*([0-9a-f]+):\s+bl\s+0x[0-9a-f]+ <(\w+)>", code, re.M)}
+    if "spin" not in calls or "sme_switch" not in calls:
+        sys.exit(f"{binary}: expected sme_sve_frame > sme_switch > spin calls")
+    # sme_sve_frame stays in streaming mode, allocates one vector (8 * VG
+    # bytes) and describes it with sp + N + 8 * VG, N being the CFA offset
+    # before the allocation.
+    frame = re.search(r"<sme_sve_frame>:\n((?:.*\n)*?)\n", code + "\n")
+    alloc = re.search(r"^\s*([0-9a-f]+):\s+addvl\s+sp, sp, #-0x1$", frame[1] if frame else "", re.M)
+    cfi = function_cfi(binary, "sme_sve_frame")
+    # Clang 23 and Clang 21 spell sp + N + 8 * VG differently.
+    expr = re.search(r"DW_CFA_def_cfa_expression \((?:DW_OP_breg31 \(sp\): (\d+); DW_OP_bregx: 46 \(vg\) 0; "
+                     r"DW_OP_lit8|DW_OP_breg31 \(sp\): 0; DW_OP_consts: (\d+); DW_OP_plus; DW_OP_consts: 8; "
+                     r"DW_OP_bregx: 46 \(vg\) 0); DW_OP_mul; DW_OP_plus\)", cfi)
+    before = frame_columns_at(binary, int(alloc[1], 16)).get("CFA") if alloc else None
+    if not frame or "smst" in frame[1] or not expr or before != f"sp+{expr[1] or expr[2]}":
+        sys.exit(f"{binary}: sme_sve_frame must stay streaming with CFA sp+N+8*VG after addvl #-1, "
+                 f"got CFA {before} before the allocation")
+    if frame_columns_at(binary, calls["sme_switch"]).get("CFA") != "exp":
+        sys.exit(f"{binary}: sme_sve_frame at bl sme_switch must use the VG expression CFA")
+    # sme_switch reads VG with cntd, stores it, and calls spin after smstop.
+    save = re.search(r"cntd\s+(x\d+)\n(?:.*\n)*?\s*([0-9a-f]+):\s+str\s+\1, \[sp(?:, #(0x[0-9a-f]+))?\]\n"
+                     r"(?:.*\n)*?.*smstop\s+sm\n.*bl\s+0x[0-9a-f]+ <spin>", code)
+    if not save:
+        sys.exit(f"{binary}: sme_switch must save VG before smstop and then call spin")
+    # Where spin's caller is unwound (the call itself, return address - 4),
+    # the CFI must give VG at the slot the store wrote, and the return
+    # address in the frame. The CFA is sp+N at the store.
+    at_store = re.fullmatch(r"sp\+(\d+)", frame_columns_at(binary, int(save[2], 16)).get("CFA", ""))
+    slot = int(at_store[1]) - int(save[3] or "0", 16) if at_store else None
+    cols = frame_columns_at(binary, calls["spin"])
+    if (not slot or cols.get("vg") != f"c-{slot}" or not re.fullmatch(r"sp\+\d+", cols.get("CFA", ""))
+            or not re.fullmatch(r"c-\d+", cols.get("ra", ""))):
+        sys.exit(f"{binary}: sme_switch at bl spin must give vg at the saved slot c-{slot}, got {cols}")
+
+
 def check_scs_edge(binary):
     for name in ("scs_clang", "scs_ra_only"):
         cfi = function_cfi(binary, name)
@@ -875,9 +941,10 @@ def check_more_edges(directory):
     check_pac_bkey_edge(directory / "edge-aarch64-pac-bkey")
     check_aarch64_bigframe(directory / "edge-aarch64-bigframe")
     check_aarch64_sve_sig(directory / "edge-aarch64-sve-sig")
+    check_sme_edge(directory / "edge-aarch64-sme")
     check_cfi_jump(directory / "cfi-jump")
     print(
-        "armhf exidx hole/interworking/EHABI opcodes, x32, GCS, SVE, SVE+signal, shadow call stack, "
+        "armhf exidx hole/interworking/EHABI opcodes, x32, GCS, SVE, SVE+signal, SME, shadow call stack, "
         "PAC B-key/PC, AArch64 bigframe, and Clang CFI checks passed."
     )
 
