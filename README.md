@@ -2,16 +2,158 @@
 
 Small programs in several languages with known call chains, used to compare
 perf's two DWARF unwinders, libunwind and libdw, on the same `perf.data`.
+Every workload ends in a hot leaf, usually `spin()`, so nearly every sample
+has a deep, known user-space chain. `tools/run.sh` records each program,
+and `tools/compare.py` replays the recording with both unwinders and checks
+the chains against the expected callers.
 
-Building requires GNU make 4.3 or newer for grouped targets (`&:`).
-The Rust fixtures require Rust 1.66 or newer. The fixtures built with the
-`go` command require Go 1.14 or newer.
+## Requirements
+
+- GNU make 4.3 or newer (for grouped targets, `&:`).
+- GCC, Clang, binutils (including gold), lld and mold for the default
+  C and C++ programs.
+- Rust 1.66 or newer and Go 1.14 or newer for the default Rust and Go
+  programs.
+- For recording, a perf built with both libdw and libunwind
+  (`LIBUNWIND=1`).
+
+Optional cases name the compilers, runtimes and libraries they need in
+their own sections.
+
+## Architecture support
+
+The table lists every architecture in the kernel's `arch/` directory.
+The perf column shows whether perf can record DWARF call chains there:
+the kernel must select `HAVE_PERF_USER_STACK_DUMP` to save user registers
+and stack, and perf must map the registers for a backend
+(`LIBUNWIND_ARCHS` in `tools/perf/Makefile.config`, and
+`tools/perf/util/perf-regs-arch/` for libdw). The last column also marks
+upstream kernel support that is shrinking: an "Odd Fixes" port in
+`MAINTAINERS`, or deprecated and removed parts of an architecture.
+
+| Architecture | perf DWARF unwinding | Coverage here | TODO or decision (checked Dec 2026) |
+|---|---|---|---|
+| `x86`: x86-64 | libunwind, libdw | primary target: every default program and most edge cases | |
+| `x86`: i386 | libunwind, libdw | C workload, `corner`, `edge-m32`, `datarel-m32` | shrinking upstream: 32-bit x86 kernels lost 486, TSC-less 586 and `HIGHMEM64G` support. i386 programs on an x86-64 kernel (`IA32_EMULATION`), as used here, are not affected |
+| `x86`: x32 | x86-64 register set | `edge-x32` (offline check only) | x32 intentionally ignored in this project |
+| `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
+| `arm` | libunwind, libdw | armhf (ARMv7, hard float) C workload variants, `.ARM.exidx` and interworking edge cases | shrinking upstream: the port is "Odd Fixes", and BE8, OABI and ARMv4/v5-era platforms are deprecated or scheduled for removal. ARMv7 EABI programs, as used here, are not affected. Soft-float `armel` and AArch32 tasks on an arm64 kernel are not covered |
+| `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
+| `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x` | 31-bit compat user space has been removed upstream |
+| `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
+| `powerpc` | libunwind (ppc32, ppc64), libdw | `edge-ppc64le` only | add ppc64le C workload variants (`cross-ppc64le`); big-endian ppc64 (ELFv1) and ppc32 are not covered |
+| `mips` | libunwind, libdw | none | candidate for C workload variants |
+| `csky` | libdw only | none | not covered: there is no libunwind backend to compare against |
+| `alpha` | kernel saves user registers and stack, perf maps no registers | none | intentionally left out: the port is "Odd Fixes" |
+| `parisc` | kernel saves user registers and stack, perf maps no registers | none | out of scope until perf can unwind it |
+| `arc`, `hexagon`, `sh`, `sparc`, `um`, `xtensa` | perf events, but no user register and stack dump | none | out of scope |
+| `m68k`, `microblaze`, `nios2`, `openrisc` | no perf events | none | out of scope |
+
+An x86-64 host builds every case, using the cross compilers named in
+[Other architectures](#other-architectures) for the other targets, which
+are checked offline. Recording them needs a perf built for the target on
+native hardware. QEMU user mode runs the programs, but perf on the host
+samples QEMU, not the guest code.
+
+## Running
+
+```sh
+export PERF=/path/to/perf                    # built with libdw and libunwind
+make -j
+tools/run.sh                                 # all programs
+tools/run.sh go c-gcc-O2                     # some programs
+SCENARIO=c_shlib tools/run.sh c-gcc-O2       # one scenario
+tools/compare.py --perf "$PERF" data/*.data  # re-compare existing data
+```
+
+The examples in this file assume that `PERF` is exported as above. Set
+`LD_LIBRARY_PATH` for a libunwind outside the system paths. `run.sh` records
+`cycles:u` with `--call-graph dwarf,65528` (override with `EVENT`, `STACK`,
+`FREQ`, `ROUNDS`, `DATA` for the output directory, and `RECORD_PERF` to
+record with another perf).
+
+`compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
+`unwind.style=libdw` with nanosecond timestamps, disabling debuginfod. Pass
+`--symfs DIR` to replay against a saved rootfs and `--no-inline` to disable
+inline frame expansion. It pairs samples by TID,
+timestamp, and occurrence of that pair, then compares user space chains frame
+by frame. Unnamed frames are compared by instruction pointer.
+
+- `same`: identical chains
+- `lu<dw` / `dw<lu`: one chain is a strict prefix of the other (that unwinder stopped early)
+- `diverge`: the chains differ at some frame
+- `complete`: the outermost frame is a stack root (`_start`, `clone3`, `start_thread`, `runtime.goexit`, ...)
+
+followed by the most common difference patterns per program with an example.
+
+### Scenario checks
+
+With `SCENARIO` set, `run.sh` records one named case of each listed
+program as `data/<program>.<scenario>.data`, and `compare.py --scenario`
+checks the chains of both unwinders against the expected callers. It
+selects samples by their recorded instruction pointer, so an empty chain
+counts as a miss, and a recording with no samples in the leaf fails.
+The section for each case says what its report checks.
+
+By default, every check demands full recovery from both backends, so a
+fix in perf, libunwind or elfutils shows up as a passing check. Pass
+`--expect-current` to `compare.py` to check the known current behavior
+instead for `skip_end`, `steps_over`, `stack_mid`, `stack_over`,
+`div_zero`, `mod_zero`, `zpr_uleb`, `ebp_zero_outer`, `ppc_local`,
+`noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg` and `reg_chain`.
+
+### Offline checks
+
+The `check-*` targets build fixtures and verify, without perf or sampling
+permissions, the ELF and CFI property each fixture exists for.
+
+| Target | Fixtures |
+|---|---|
+| `check-cases` | x86-64 (`tools/check_cases.py`) |
+| `check-bolt` | BOLT-rewritten C workload |
+| `check-m32-cases` | i386 (`tools/check_m32.py`) |
+| `check-arch-edges`, `check-more-edges` | standalone s390x, LoongArch, ppc64le, armhf, x32 and AArch64 binaries, and Clang CFI |
+| `check-cross-<arch>` | cross-compiled C workloads (`tools/check_cross.py`) |
+| `check-host-edges`, `check-runtimes`, `check-upx`, `check-dwfl-sources`, `check-dwflst-*` | optional cases that need extra tools or run on the host |
+
+GitHub Actions runs `check-cases`, `check-bolt`, `check-arch-edges`,
+`check-more-edges`, `check-m32-cases` and the Python unit tests
+(`python3 -m unittest discover -s tools`) on pushes and pull requests.
+
+`make check-cases` builds representative GCC and Clang `-O2` fixtures
+(requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`, binutils,
+and `libffi` development files)
+and checks recursion, indirect virtual calls, callback frames, stack sizes,
+and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
+to verify which overlapping FDE the index selects. It exercises direct and
+explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
+cases, and verifies that `corner` reports a failed child exec. It also
+decodes the patched `.eh_frame_hdr` tables and checks the lazily bound IFUNC
+slot and the non-zero load bases.
+
+### Saved baselines
+
+Save a successful comparison and check later recordings with the same
+filenames and scenario. Use a separate JSON file for each scenario.
+
+```sh
+tools/compare.py --scenario c_shlib --write-baseline shlib.json data/*.c_shlib.data
+tools/compare.py --scenario c_shlib --baseline shlib.json --tolerance 2 data/*.c_shlib.data
+```
+
+The check fails if agreement or completion drops, or if divergence,
+shorter chains or samples containing unknown frames increase by more than
+the tolerance (default 5 percentage points). Add `--depth-tolerance 0.5`
+to fail if either unwinder loses more than half a frame on average. By
+default, mean depths and sample counts are informational. Missing, extra
+or duplicate recording names, empty recordings, unpaired samples and
+reports without user frames fail the check. Scenario checks still apply.
 
 ## Programs
 
-Every workload cycles through scenarios that end in a hot `spin()` loop, so
-nearly every sample has a deep, known user space call chain. See the comment
-at the top of each source file for the expected chains.
+Without a scenario argument, each workload cycles through all of its
+scenarios. The comment at the top of each source file gives the expected
+chains.
 
 | Source | Scenarios |
 |---|---|
@@ -22,7 +164,7 @@ at the top of each source file for the expected chains.
 | `src/go/` | recursion, closure, interface call, `sort.Slice`, goroutine, goroutine stack growth (`runtime.morestack`), deferred call during panic |
 | `src/gocgo/` | Go to C (`asmcgocall` switches to the system stack), C calling back into Go, Go callback from a C pthread |
 
-Build variants (`make`), 61 programs:
+`make` builds 61 programs:
 
 | Binary | Notes |
 |---|---|
@@ -94,19 +236,23 @@ individual case.
 | `libgcc-unwind` | samples inside libgcc's `_Unwind_Backtrace` and in the phase 1 search of `_Unwind_RaiseException` |
 | `ifunc-lazy` | GNU IFUNC resolver run by the dynamic loader's lazy binding trampoline or, as the control, inside `dlopen(RTLD_NOW)` |
 
-`make check-cases` builds representative GCC and Clang `-O2` fixtures
-(requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`, binutils,
-and `libffi` development files)
-and checks recursion, indirect virtual calls, callback frames, stack sizes,
-and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
-to verify which overlapping FDE the index selects. It exercises direct and
-explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
-cases, and verifies that `corner` reports a failed child exec. It also
-decodes the patched `.eh_frame_hdr` tables and checks the lazily bound IFUNC
-slot and the non-zero load bases.
-These checks need no perf sampling permissions. GitHub Actions runs
-`check-cases`, `check-bolt`, `check-arch-edges`, `check-more-edges`,
-`check-m32-cases` and the Python unit tests on pushes and pull requests.
+### musl and glibc
+
+Build the same C workload and shared library against both libcs. The
+optional `c-musl-O2` variant requires `musl-gcc` by default. Set `MUSL_CC`
+to select a compatible compiler.
+
+```sh
+make bin/c-gcc-O2 bin/c-musl-O2
+SCENARIO=c_signal tools/run.sh c-gcc-O2 c-musl-O2
+SCENARIO=c_pthread tools/run.sh c-gcc-O2 c-musl-O2
+```
+
+The signal report counts samples unwound from the handler back into
+`scenario_signal` and `main`. The pthread report counts recovery of
+`thread_fn`. Both reports show how often each unwinder reaches a
+recognized stack root. Landmark counts use the sampled
+instruction pointer even when an unwinder returns an empty chain.
 
 ### Reordered and split functions
 
@@ -120,135 +266,630 @@ Samples in the loop can resolve to a name such as `spin.cold.1`.
 
 ### UPX-packed static executable
 
-`make check-upx` packs a copy of `c-gcc-O2-static`, checks its integrity
-with `upx -t`, and runs one round. The packed binary is excluded from
-the default build and automatic program selection. Some endpoint security
-software quarantines packed executables.
+`make check-upx` packs a copy of `c-gcc-O2-static` with UPX (`upx-ucl` on
+Ubuntu), checks its integrity with `upx -t`, and runs one round. The packed
+binary is excluded from the default build and automatic program selection.
+Some endpoint security software quarantines packed executables.
 
 ```sh
 make check-upx
-PERF=/path/to/perf tools/run.sh c-gcc-O2-static c-gcc-O2-static-upx
+tools/run.sh c-gcc-O2-static c-gcc-O2-static-upx
 ```
 
 UPX unpacks the workload into anonymous memory. Check the mean depths
 alongside agreement. Both unwinders can return empty chains for the same
 samples, yielding 100% agreement with a mean depth of zero.
 
-## Running
+## x86-64 unwinding cases
 
-```
-make -j
-PERF=/path/to/perf tools/run.sh            # all programs
-PERF=/path/to/perf tools/run.sh go c-gcc-O2 # some programs
-tools/compare.py --perf /path/to/perf data/*.data   # re-compare existing data
-```
+The cases in this section are x86-64 programs. Build each with
+`make bin/<program>` and record one case with
+`SCENARIO=<scenario> tools/run.sh <program>`. Each section says what the
+scenario report checks.
 
-perf must be built with both libdw and libunwind (`LIBUNWIND=1`). Set
-`LD_LIBRARY_PATH` for a libunwind outside the system paths. `run.sh` records
-`cycles:u` with `--call-graph dwarf,65528` (override with `EVENT`, `STACK`,
-`FREQ`, `ROUNDS`, `DATA` for the output directory, and `RECORD_PERF` to
-record with another perf).
+### CFI, FDE and object layout cases
 
-`compare.py` reports each `perf.data` with `unwind.style=libunwind` and with
-`unwind.style=libdw` with nanosecond timestamps, disabling debuginfod. Pass
-`--symfs DIR` to replay against a saved rootfs and `--no-inline` to disable
-inline frame expansion. It pairs samples by TID,
-timestamp, and occurrence of that pair, then compares user space chains frame
-by frame. Unnamed frames are compared by instruction pointer.
-
-- `same`: identical chains
-- `lu<dw` / `dw<lu`: one chain is a strict prefix of the other (that unwinder stopped early)
-- `diverge`: the chains differ at some frame
-- `complete`: the outermost frame is a stack root (`_start`, `clone3`, `start_thread`, `runtime.goexit`, ...)
-
-followed by the most common difference patterns per program with an example.
-
-### Saved baselines
-
-Save a successful comparison and check later recordings with the same
-filenames and scenario. Use a separate JSON file for each scenario.
+The register, namespace, and libffi cases each have a positive control.
+Run each check separately.
 
 ```sh
-tools/compare.py --scenario c_shlib --write-baseline shlib.json data/*.c_shlib.data
-tools/compare.py --scenario c_shlib --baseline shlib.json --tolerance 2 data/*.c_shlib.data
+SCENARIO=reg_swap tools/run.sh cfi-register-stack cfi-register-swap
+SCENARIO=namespace_single tools/run.sh namespace-hops
+SCENARIO=namespace_hops tools/run.sh namespace-hops
+SCENARIO=ffi_sysv tools/run.sh ffi-callback
+SCENARIO=ffi_win64 tools/run.sh ffi-callback
 ```
 
-The check fails if agreement or completion drops, or if divergence,
-shorter chains or samples containing unknown frames increase by more than
-the tolerance (default 5 percentage points). Add `--depth-tolerance 0.5`
-to fail if either unwinder loses more than half a frame on average. By
-default, mean depths and sample counts are informational. Missing, extra
-or duplicate recording names, empty recordings, unpaired samples and
-reports without user frames fail the check. Scenario checks still apply.
+The namespace runner saves the workload's mapping addresses and phase times
+in a `.phases` file next to the recording. Keep both files for
+`NORECORD=1` replay. The callback check requires the host frame between the
+handler and `matrix_outer`. Each scenario exits nonzero if either backend
+misses an expected chain. The namespace and callback programs use fixed
+workloads. Additional controls and seven standalone cases have their own
+recording and replay instructions. [Experiment guide](experiments/README.md)
 
-### Reporting time at scale
+Record one scenario with `SCENARIO=signal_entry`, `reg_ra`, `val_offset`,
+`deref_size`, `def_cfa_after_expr`, or `deep_state`.
+The runner accepts `cfi-edge` and `cfi-edge-debugframe` and saves the recording
+as `data/<program>.<scenario>.data`. Each backend must recover the expected
+sequence from `spin` through `main` in every sample in `spin`. A mismatch
+or a recording with zero qualifying samples makes the check exit nonzero.
+The checker counts samples using their recorded instruction pointers.
+During the call to `spin` in `reg_ra`, the stack return-address slot is
+cleared. Recovering `main` requires the return address held in `%rbx`.
 
 ```sh
-make scale
-EVENT=cpu-clock:u STACK=8192 tools/run.sh scale-functions scale-threads scale-dlopen
+make bin/cfi-edge bin/cfi-setloc-debugframe bin/cfi-sized-aug bin/fallback-edge
+SCENARIO=signal_entry tools/run.sh cfi-edge
+SCENARIO=val_offset tools/run.sh cfi-edge
+SCENARIO=setloc_debugframe tools/run.sh cfi-setloc-debugframe
+SCENARIO=sized_aug tools/run.sh cfi-sized-aug
+SCENARIO=sa_restorer tools/run.sh fallback-edge
+SCENARIO=proepi tools/run.sh fallback-edge
+SCENARIO=lazy_plt tools/run.sh fallback-edge
+SCENARIO=vsyscall tools/run.sh fallback-edge
 ```
 
-Compare the `script s lu/dw` columns. One round calls 100,000 x86-64
-functions with separate FDEs, starts 1,000 concurrent workers, or loads
-and unloads alternating plugins 10,000 times. Set `SCALE_THREADS` to a
-smaller count on hosts with a low thread limit. These programs are
-excluded from the default run and use one round unless `ROUNDS` is set.
-
-### Comparing Rust and C libunwind
-
-Use one dynamically linked perf executable to replay existing DWARF
-recordings with two builds of libunwind, passing the directories
-containing the Rust and reference libraries:
+#### Post-`exec`, second RX segment, stale build-IDs, and `_start` entry
 
 ```sh
-tools/compare_libunwind.py --perf /path/to/perf \
-    --rust-lib /path/to/rust-libunwind/lib \
-    --ref-lib /path/to/c-libunwind/lib \
-    --with-libdw --no-buildid-cache --report --bench \
-    data/*.data
+make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after
+SCENARIO=exec_after tools/run.sh exec-replace-before exec-replace-nohdr-before
+
+make bin/second-rx-segment bin/second-rx-control bin/noncontig-dso bin/dso-reuse bin/cache-stress
+SCENARIO=second_rx tools/run.sh second-rx-control second-rx-segment
+SCENARIO=noncontig_dso tools/run.sh noncontig-dso
+SCENARIO=dso_reuse tools/run.sh dso-reuse
+SCENARIO=cache_stress tools/run.sh cache-stress
+
+tools/run-stale-buildid.sh
+tools/run-entry-start.sh
 ```
 
-Each directory must contain the libunwind shared libraries required by
-perf (or just `libunwind-<arch>.so*` when `--arch <arch>` is selected).
-Alternatively, pass `--reference-perf PATH` instead of `--ref-lib` to compare
-against a separate perf binary or target runner. The tool checks library paths
-with `ldd` and rejects comparisons that load the same library twice. Both runs
-select `--unwind-style=libunwind` and disable inline expansion and debuginfod.
-Use `--symfs DIR` to replay against a saved filesystem, `--buildid-dir DIR` or
-`--no-buildid-cache` to isolate `PERF_BUILDID_DIR`, `--report` to also diff
-`perf report --stdio`, `--bench` to print wall/CPU time and peak RSS, and
-`--examples N` to limit mismatch details.
+`noncontig-dso` places `noncontig_far_leaf` in a second executable `PT_LOAD`
+segment of `libnoncontig.so` at `vaddr = 0x200000` (with a smaller file
+offset), maps an anonymous page into the virtual gap between the two
+segments, and calls `main -> noncontig_outer -> noncontig_cb ->
+noncontig_far_leaf`. This tests module load-bias handling when a shared
+library has non-contiguous executable segments with `p_vaddr != p_offset`.
 
-Pass `--with-libdw` to classify every Rust/C difference against `libdw`
-(`Rust==libdw`, `C==libdw`, or `all-differ`), and `--allow-rust-libdw-matches`
-when testing fixtures where the Rust build intentionally fixes a pinned C
-libunwind bug. Pass `--scenario NAME` to check expected chains on every replay.
+`dso-reuse` `dlopen()`s `libreuse-a.so` (small 32-byte frame in
+`reuse_entry_a`), `dlclose()`s it, and `dlopen()`s `libreuse-b.so` (large
+256-byte frame in `reuse_entry_b`) at the same virtual base address. This
+tests whether an unwinder invalidates cached ELF/DWARF modules when a
+different shared library replaces an unloaded one at the same base address.
 
-The comparison checks the full user-space IP, symbol and DSO for every
-frame, including named callers. A separate `--hide-call-graph` pass counts
-samples by TID, nanosecond timestamp and occurrence. Missing or extra
-samples, different chains, failed reports and recordings where either
-run recovers no callers give a nonzero exit status. Matching chains can
-still skip a live frame. Use the scenario checks below to verify callers
-independently.
+#### Return PC at an FDE boundary
 
-### musl and glibc
-
-Build the same C workload and shared library against both libcs. The
-optional `c-musl-O2` variant requires `musl-gcc` by default. Set `MUSL_CC`
-to select a compatible compiler.
+The call to `fde_boundary_leaf` ends exactly where the next frame
+description entry (FDE) begins. That entry marks the return address as
+undefined. Both unwinders must recover `cfi_fde_boundary` and `main`
+using the frame rules at the call site.
 
 ```sh
-make bin/c-gcc-O2 bin/c-musl-O2
-PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2 c-musl-O2
-PERF=/path/to/perf SCENARIO=c_pthread tools/run.sh c-gcc-O2 c-musl-O2
+make bin/cfi-edge
+SCENARIO=fde_boundary tools/run.sh cfi-edge
 ```
 
-The signal report counts samples unwound from the handler back into
-`scenario_signal` and `main`. The pthread report counts recovery of
-`thread_fn`. Both reports show how often each unwinder reaches a
-recognized stack root. Landmark counts use the sampled
-instruction pointer even when an unwinder returns an empty chain.
+#### Mixed CFI in one executable
+
+All three variants run `main → outer → bridge → leaf`. Only the bridge
+object changes. The control bridge has CFI and a frame pointer. The
+`fp` bridge keeps the frame pointer and omits CFI. The `frameless`
+bridge omits both. The checker requires both backends to recover every
+caller through `main` for every sample in `leaf`. The frameless run is a
+negative control. A chain that skips `outer` or `main` makes it exit
+nonzero even when both backends reach `_start`.
+
+```sh
+make bin/cfi-bridge-control bin/cfi-bridge-fp bin/cfi-bridge-frameless
+SCENARIO=mixed_cfi tools/run.sh cfi-bridge-control cfi-bridge-fp
+SCENARIO=mixed_cfi tools/run.sh cfi-bridge-frameless
+```
+
+#### Frame-pointer fallback at 16 KiB
+
+These programs use the same `mixed_cfi` check. After unwinding `leaf`,
+the distance from the stack pointer in `bridge` to the saved value of
+`outer`'s frame pointer is 16,384 bytes in `limit` and 16,400 bytes in
+`over`. Both omit CFI for `bridge`. The control restores CFI at 16,400
+bytes. The bridge checks the distance at runtime and touches the whole
+allocation so perf can copy it. Use the default 65,528-byte stack dump.
+
+```sh
+make bin/fp-stride-limit bin/fp-stride-over bin/fp-stride-control
+SCENARIO=mixed_cfi tools/run.sh fp-stride-limit fp-stride-control
+SCENARIO=mixed_cfi tools/run.sh fp-stride-over
+```
+
+The x86-64 libunwind frame-pointer heuristic accepts up to 16 KiB.
+Expect a nonzero exit if either backend stops at `bridge` in the
+over-limit run. The two other runs should reach `outer` and `main`.
+
+#### Two FDEs with the same start address
+
+The two records agree on the unwind rules throughout their shared
+prefix. lld indexes the shorter record in `.eh_frame_hdr`. The first
+hot loop lies in both records. The second lies only in the longer
+record in `.eh_frame`. Each loop runs in the same physical frame and
+must unwind directly to `outer` and then `main`. The checker reports
+the loops separately and requires samples in both.
+
+```sh
+make bin/fde-overlap
+SCENARIO=fde_overlap tools/run.sh fde-overlap
+```
+
+#### Nested FDEs with distinct start addresses
+
+One FDE covers three consecutive loops in the same frame. The nested
+build adds an indexed FDE for just the middle loop, with identical
+unwind rules. For a sample in `fde_tail`, the closest preceding index
+entry points to the expired inner record. The outer record still covers
+the sample. The control keeps the same loops with only the outer record.
+
+```sh
+make bin/fde-nested-control bin/fde-nested \
+    bin/fde-nested-nohdr-inner bin/fde-nested-nohdr-outer
+SCENARIO=fde_nested tools/run.sh fde-nested-control fde-nested
+SCENARIO=fde_nested_tail tools/run.sh fde-nested-control fde-nested
+SCENARIO=fde_nested_tail tools/run.sh fde-nested-nohdr-inner fde-nested-nohdr-outer
+```
+
+The checker requires samples in `fde_prefix`, `fde_inner` and `fde_tail`.
+Each must unwind directly to `outer` and then `main`. Skipping these
+callers fails the check even if the unwinder reaches `_start`.
+
+`SCENARIO=fde_nested_tail` jumps straight into `fde_tail`, leaving the
+unwinder's FDE cache cold instead of warming it with `fde_prefix` first,
+so the result must not depend on which FDE was looked up before.
+Replaying the samples alone with `perf script --time` does the same.
+`fde-nested-nohdr-inner` and `fde-nested-nohdr-outer` omit
+`.eh_frame_hdr` with identical code and swapped FDE order in `.eh_frame`,
+exposing linear-scan order sensitivity.
+
+#### `.eh_frame_hdr` and CFI container edges
+
+These fixtures use `SCENARIO=mixed_cfi` (`leaf → bridge → outer → main`)
+to isolate table-container edge cases found in `libdw` and `libunwind`:
+
+- `eh-split-phdr-control` and `eh-split-phdr-sstrip` link `.eh_frame` at a
+  separate `PT_LOAD` segment (`vaddr - offset` differs from `.eh_frame_hdr`).
+  Stripping section headers (`sstrip`) forces lookup through `PT_GNU_EH_FRAME`
+  where unwinders that assume a shared `PT_LOAD` bias compute the wrong file
+  offset.
+- `eh-omit-table` patches `.eh_frame_hdr` (`tools/patch_eh_hdr.py`) with
+  `DW_EH_PE_omit` (`0xff`) for both FDE count and table encoding, requiring a
+  fallback from the header to a linear `.eh_frame` scan.
+- `eh-hdr-unsorted`, `eh-hdr-short` and `eh-hdr-long` patch the search table
+  of `eh-hdr-control` (`tools/patch_eh_hdr.py --mode`). `leaf` and `bridge`
+  are the last two table entries. `unsorted` swaps them, `short` decrements
+  `fde_count` so that `bridge` is not in the table, and `long` adds four to
+  `fde_count`, so the table claims entries past the end of the section. The
+  `.eh_frame` records are intact, so an unwinder can still recover every
+  frame by checking each table result against the FDE and scanning
+  `.eh_frame`.
+- `fde-zero-range` emits an unindexed `.eh_frame` with a zero-length
+  (`start == end`) FDE immediately before the live FDE covering `bridge`.
+- `cfi-dwarf64` encodes `bridge`'s CFI only in a 64-bit DWARF v4
+  `.debug_frame` CIE/FDE (`0xffffffff` length escape and 64-bit CIE ID).
+
+```sh
+make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
+    bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64 \
+    bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long
+SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
+SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
+```
+
+#### DWARF expressions, exotic CFA opcodes, and `noreturn` function ends
+
+- `cfi-expr-edge` exercises three hand-crafted CFI cases:
+  - `expr_bra`: `DW_CFA_def_cfa_expression` using `DW_OP_bra`, `DW_OP_skip`,
+    `DW_OP_rot`, `DW_OP_swap`, `DW_OP_over`, `DW_OP_pick`, and `DW_OP_drop`
+    to skip poison bytes and compute the CFA.
+  - `expr_addr`: PIE `.debug_frame` `DW_CFA_def_cfa_expression` using
+    `DW_OP_addr` + `DW_OP_deref` to read an offset from `.rodata` outside the
+    recorded stack dump (testing both PIE load-bias addition and ELF-backed
+    memory reads).
+  - `cfa_exotic`: `DW_CFA_advance_loc2` (264-byte gap), `DW_CFA_def_cfa_sf`,
+    `DW_CFA_def_cfa_offset_sf`, `DW_CFA_GNU_args_size`, and
+    `DW_CFA_GNU_negative_offset_extended` recovering the caller's `%rbp` from
+    `CFA+8`.
+- `cfi-encoding-edge` exercises CIE encodings, `DW_CFA_restore`, and DWARF
+  expression evaluator limits:
+  - `restore`: `DW_CFA_restore %rbp` before calling `spin`, resetting `%rbp`
+    to the compiler CIE's unspecified rule (shown as `u` by `readelf -wF`,
+    treated by x86-64 ABI unwinders as `same_value` for `cfi_restore_outer`).
+  - `loop_ok`, `skip_end`, `steps_over`: backward-branching CFA expressions
+    (40-iteration loop ending at `DW_OP_nop`, `DW_OP_skip` targeting one byte
+    past the last opcode, and a 1200-iteration loop of ~6000 steps exceeding
+    `libdw`'s `0x1000`-step cap).
+  - `stack_mid`, `stack_over`: CFA expressions 70 deep (between
+    `libunwind`'s 64-slot and `libdw`'s 256-slot stack limits) and 260 deep
+    (above both). `stack_mid` must unwind to `main`. `stack_over` would
+    give `rsp + 48` if unbounded. Each backend must keep its samples and
+    stop at `spin` or `cfi_expr_stack_over`.
+  - `eh_aug`, `zpr_uleb`, `sdata2`, `aligned`: custom `.debug_frame` CIEs for
+    legacy non-`z` `"eh"` augmentation, `"zPR"` with `DW_EH_PE_uleb128`
+    personality, `DW_EH_PE_sdata2`, and `DW_EH_PE_aligned` starting at
+    `4 mod 8` (which GNU `readelf` mis-decodes).
+  - `code_align`, `ra_column`, `data_align`: hand-written `.eh_frame` CIEs
+    with `code_alignment_factor` 4 (both `advance_loc` deltas scaled),
+    `return_address_register` 11 (`%r11`, with no rule for `%rip`), and
+    `data_alignment_factor` +8. The last needs negative factored offsets,
+    which only `DW_CFA_offset_extended_sf` encodes, scales
+    `DW_CFA_def_cfa_offset_sf` by +8, and clears `%rbp` so that
+    `cfi_data_align_outer`'s rbp-based CFA depends on the saved slot.
+  - `expr_mod`: CFA expression `rsp + ((-4) mod 52) + 36`. `DW_OP_mod` on
+    the generic type is unsigned, as in libgcc, and gives `rsp + 48`.
+  - `div_zero`, `mod_zero`: invalid CFA expressions dividing by zero with
+    `DW_OP_div` and `DW_OP_mod`. Each backend must keep the sample and stop
+    after `cfi_expr_div_zero` or `cfi_expr_mod_zero` without trapping.
+- `cfi-reg-expr` exercises register/value DWARF expressions and multi-hop
+  `DW_CFA_register` chains:
+  - `expr_rip`: `DW_CFA_expression` for `%rip` pointing to a relocated return
+    address at `0(%rsp)` (while `CFA-8` is zeroed) using `DW_OP_bregx` and
+    signed arithmetic/comparison opcodes (`consts`, `abs`, `neg`, `div`, `shra`, `lt`).
+  - `val_expr_rip`: `DW_CFA_val_expression` computing `%rip` directly from an
+    XOR-encoded stack slot while `CFA-8` is zeroed.
+  - `val_expr_reg`: portable DWARF-5 `DW_CFA_val_expression` using
+    `DW_OP_breg12(0)` to recover caller `%rbp` (both unwinders recover `main`).
+  - `val_expr_reg_opreg`: `DW_CFA_val_expression` using `DW_OP_reg12`, a
+    register location operation that DWARF does not allow in a value
+    expression, so consumers differ.
+  - `reg_chain`: 3-frame `DW_CFA_register` chain (`rbp -> r12 -> r13` and
+    `rip -> r14`) while the caller's `r14` is saved at `CFA-24`. The return
+    address is the frame's own `r14`, not the saved slot.
+- `noreturn-end` compiles a C `__attribute__((noreturn))` call at the very
+  last byte of `noreturn_caller` with `-falign-functions=1` so the saved
+  return PC lands on byte 0 of the adjacent `dummy_after()` function.
+
+```sh
+make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
+for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
+for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
+        expr_mod div_zero mod_zero code_align ra_column data_align; do
+    SCENARIO=$s tools/run.sh cfi-encoding-edge
+done
+for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do
+    SCENARIO=$s tools/run.sh cfi-reg-expr
+done
+SCENARIO=noreturn_end tools/run.sh noreturn-end
+```
+
+#### Non-monotonic stack switch without CFI (`fp-altstack`)
+
+`fp-altstack` is built with frame pointers and no CFI (`-g0` + `NOCFI`).
+`mid_caller` switches `%rsp` upward to `high_bridge`, which switches `%rsp`
+downward to `alt_spin` so a single large stack dump (use the default
+`STACK=65528` in `tools/run.sh`, or `--stack-bytes 65536` with
+`bin/dwflst-sample`) contains all three frames while unwinding back to
+`mid_caller` sees `fp < sp`. `fp-altstack-control` keeps the same stack
+switches with full CFI.
+
+```sh
+make bin/fp-altstack bin/fp-altstack-control
+SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
+```
+
+#### Nested `sigaltstack` signals and `swapcontext` (`sig-nested`)
+
+- `sig_nested`: `sig_nested_outer` raises `SIGUSR1` into `sig_handler_a`,
+  which installs a 16 KiB `sigaltstack` on its own stack frame and triggers
+  `SIGUSR2` (`SA_ONSTACK`) via an inline `kill` syscall into `sig_handler_b`
+  and `sig_nested_spin`. With the default `STACK=65528`, both nested
+  `rt_sigreturn` frames and the interrupted main-stack callers sit in one
+  stack dump.
+- `swapcontext`: `ctx_outer` switches via `makecontext`/`swapcontext` onto a
+  16 KiB user stack running `ctx_entry -> ctx_spin`.
+
+```sh
+make bin/sig-nested
+SCENARIO=sig_nested tools/run.sh sig-nested
+SCENARIO=swapcontext tools/run.sh sig-nested
+```
+
+#### Deep C++ inline expansion (`inlines-cpp`) and `libdwfl` unwind sources
+
+- `inlines-cpp` nests four `always_inline` functions (`inline_lv1`..`inline_lv4`)
+  inside `inline_outer`, calling non-inlined `inline_leaf`, to test caller
+  (`pc - 1`) inline frame expansion across unwinders (`SCENARIO=cpp_inlines`).
+- `make bin/dwfl-sources` (requires `libdw` >= 0.193) builds a small helper
+  that uses `dwfl_frame_unwound_source()` to print whether `libdwfl` produced
+  each frame from `[eh_frame]`, `[dwarf]`, or `[ebl]` frame-pointer fallback.
+- `make bin/dwflst-sample` (requires `libdw` >= 0.194 on x86-64) captures a
+  live register + stack snapshot from a child process's leader thread (and
+  warns to `stderr` if the process is multithreaded) and unwinds it directly
+  through `dwflst_sample_getframes()`. `--boundary-check` places a truncated
+  stack snapshot flush against a `PROT_NONE` guard page so a saved return
+  address straddles `stack_size`, testing whether `sample_memory_read()` bounds
+  its 8-byte word read (pass `--strict` to exit nonzero on `SIGSEGV`).
+  `check-dwfl-sources`, `check-dwflst-sample`, and `check-dwflst-boundary` are
+  manual/optional targets requiring `libdw-dev` (not run in GitHub Actions CI):
+
+```sh
+make bin/inlines-cpp
+SCENARIO=cpp_inlines tools/run.sh inlines-cpp
+
+make check-dwfl-sources check-dwflst-sample
+make check-dwflst-boundary   # strict: fails with OOB-READ on unpatched elfutils
+bin/dwfl-sources --delay-ms 30 -- bin/cfi-bridge-fp 50
+bin/dwfl-sources --delay-ms 30 -- bin/cfi-debug-bridge-both 50
+bin/dwflst-sample --delay-ms 30 --boundary-check --strict -- bin/cfi-bridge-control 50
+```
+
+#### Return address at the stack-dump limit
+
+The hot loop keeps its return address at bytes 4088 through 4095 of the
+recorded stack. The first run requires both unwinders to stop at the leaf.
+The next two require both to recover `cfi_stack_dump`, including when the
+saved address occupies the last eight bytes of the dump.
+
+```sh
+STACK=4088 SCENARIO=stack_dump_short tools/run.sh cfi-edge
+STACK=4096 TAG=4096 SCENARIO=stack_dump tools/run.sh cfi-edge
+STACK=4104 TAG=4104 SCENARIO=stack_dump tools/run.sh cfi-edge
+```
+
+### Outermost frames, rseq, and TLSDESC
+
+```sh
+make check-host-edges
+SCENARIO=outermost tools/run.sh outermost
+SCENARIO=rseq_abort tools/run.sh rseq-abort
+SCENARIO=tlsdesc tools/run.sh tlsdesc
+```
+
+- `outermost` expects exactly `spin → context_fn → start_context`. `start_context` marks `%rip` undefined, the same marker glibc and musl put on `_start`, `clone`, and `__start_context`. A further frame is a failed chain.
+- `rseq_abort` expects `spin → rseq_abort → main`. The kernel restarts a critical section at `rseq_abort`, whose preceding word is the rseq signature. A restart can show that pc with the critical section's registers.
+- `tlsdesc` expects `spin → tls_touch → main`. The access uses `-mtls-dialect=gnu2`, so a sample can also land in the loader's TLSDESC stub between `tls_touch` and `main`.
+
+### Coroutine resumed on a worker thread
+
+The main thread runs a C++20 coroutine up to its suspension point and
+hands it to a worker. Samples in the post-resume `spin` call must reach
+`coro_resume` and the worker's `coro_thread` entry in both unwinders.
+
+```sh
+make bin/cpp-gcc-O2 bin/cpp-clang-O2
+SCENARIO=coroutine_migrate tools/run.sh cpp-gcc-O2 cpp-clang-O2
+```
+
+### Code without a backing file
+
+`make bin/nofile` builds a program whose callers run from memory that perf
+cannot read after the recording. The sampled `nofile_spin` is in the
+file-backed `libnofile.so`, so every sample has a known leaf.
+
+| Scenario | Callers of `nofile_spin` |
+|---|---|
+| `nofile_file` | program text mapped from the file (control) |
+| `nofile_remap_mremap` | the program text replaced with an anonymous copy by `mremap()` |
+| `nofile_remap_fixed` | the program text replaced with an anonymous copy by `mmap(MAP_FIXED)` |
+| `nofile_memfd_dso` | a function in a library `dlopen()`ed from a memfd |
+| `nofile_memfd_exec` | a child that `fexecve()`s a memfd copy of the program |
+| `nofile_memfd_exec_newid` | the same with a changed GNU build ID in the copy |
+
+```sh
+make bin/nofile
+SCENARIO=nofile_remap_fixed tools/run.sh nofile
+```
+
+Programs that move their text to huge pages do the same as the remapping
+cases. The kernel does not report `mremap()` to perf, so perf keeps
+the file mapping for that range. A memfd copy of a program on disk has
+the same build ID as the file, which perf can use. The
+`nofile_memfd_exec_newid` case leaves perf without a file. Without a
+scenario argument, each case runs all its rounds in turn. The
+remapping cases run last.
+
+### Starting programs through the dynamic loader
+
+With `LOADER=1`, `run.sh` starts each program through the loader named by
+its `PT_INTERP` header, as in `/lib64/ld-linux-x86-64.so.2 bin/c-gcc-O2`.
+The kernel then maps only the loader, and the loader maps the program
+like a shared library. This includes non-PIE programs, which the loader
+maps at their link-time address. The recordings are saved as
+`data/<program>.ldso.data`. Static programs are skipped.
+
+```sh
+LOADER=1 tools/run.sh c-gcc-O2 c-gcc-O2-nopie corner-gcc-O2
+```
+
+The `corner` fork-and-exec case detects the loader start (`AT_BASE` is 0)
+and starts its child through the loader too.
+
+### pthread cancellation and C++ exceptions
+
+`make bin/pthread-cancel` builds a C++ workload that runs the same RAII
+destructor from two kinds of unwinding. In the cancel case, a thread
+blocked in `read()` is cancelled and glibc's forced unwind runs the
+destructor. In the throw case, a C++ exception runs it.
+
+```sh
+make bin/pthread-cancel
+SCENARIO=pthread_cancel tools/run.sh pthread-cancel
+SCENARIO=pthread_throw tools/run.sh pthread-cancel
+```
+
+For samples in `cancel_spin`, the report counts recovery of
+`CancelGuard::~CancelGuard` and of the thread function past the
+unwinder's landing pad.
+
+### Lazy binding through an audit module
+
+`make bin/audit-plt` builds a program that calls `audit_target()` in a
+shared library through the PLT, plus the glibc audit module
+`libaudit-plt.so`. With lazy binding, every call goes through the dynamic
+loader's profiling trampoline (`_dl_runtime_profile`), and the module's
+`la_x86_64_gnu_pltenter` hook spins before the target is called. With
+`LD_BIND_NOW=1`, the same call reaches `audit_target()` directly. The
+runner loads the module with `LD_AUDIT` and sets `LD_BIND_NOW` for
+`audit_eager`. The audit hook is x86-64 specific.
+
+```sh
+make bin/audit-plt
+SCENARIO=audit_lazy tools/run.sh audit-plt
+SCENARIO=audit_eager tools/run.sh audit-plt
+```
+
+### IFUNC resolvers under the dynamic loader
+
+`make bin/ifunc-lazy` builds a program that `dlopen()`s
+`libifunc-user.so` in each round, calls it and `dlclose()`s it again. The
+library calls `ifunc_target`, a GNU indirect function in
+`libifunc-impl.so` whose resolver spins. In `ifunc_lazy` the library is
+opened with `RTLD_LAZY` and linked with `-z lazy`, so the first call jumps
+from the PLT into the loader's lazy binding trampoline
+(`_dl_runtime_resolve_*`), which realigns the stack to save the vector
+registers before `_dl_fixup` runs the resolver. In the `ifunc_eager`
+control, `RTLD_NOW` runs the resolver during `dlopen()`. The runner unsets
+`LD_BIND_NOW`.
+
+```sh
+make bin/ifunc-lazy
+SCENARIO=ifunc_lazy tools/run.sh ifunc-lazy
+SCENARIO=ifunc_eager tools/run.sh ifunc-lazy
+```
+
+For samples in `ifunc_spin`, the report counts recovery of the resolver
+(named `ifunc_target`, the IFUNC symbol whose value is the resolver's
+address, or `ifunc_resolver` when perf expands inline frames from debug
+info), `ifunc_user_entry` past the loader frames in the lazy case,
+`ifunc_round` and `main`.
+
+### Inside libgcc's unwinder
+
+`make bin/libgcc-unwind` builds a program that spins in callbacks from
+libgcc's own unwinder in `libgcc_s.so.1`. In `unwind_backtrace`,
+`_Unwind_Backtrace` calls the trace callback. In `unwind_search`, an
+assembly frame whose `"zPR"` CIE names a C personality routine lies between
+the caller and `_Unwind_RaiseException`. The phase 1 search calls the
+routine, which spins and continues the search. No frame handles the
+exception, so `_Unwind_RaiseException` returns to its caller.
+
+```sh
+make bin/libgcc-unwind
+SCENARIO=unwind_backtrace tools/run.sh libgcc-unwind
+SCENARIO=unwind_search tools/run.sh libgcc-unwind
+```
+
+Both scenarios require every caller from `spin` through the libgcc frame to
+`main`.
+
+### Non-zero load base
+
+`c-gcc-O2-base-exe` and `c-gcc-O2-base-dso` run the C workload with the
+program or `libwork` linked at a non-zero base, so the load bias differs
+from the mapping start. GNU ld turns a PIE with a non-zero text segment
+into `ET_EXEC`, so the program is linked with lld, and `c-gcc-O2-lld` is
+its control. `c-gcc-O2` is the control for the library.
+
+```sh
+make bin/c-gcc-O2 bin/c-gcc-O2-lld bin/c-gcc-O2-base-exe bin/c-gcc-O2-base-dso
+SCENARIO=c_shlib tools/run.sh c-gcc-O2-lld c-gcc-O2-base-exe
+SCENARIO=c_shlib tools/run.sh c-gcc-O2 c-gcc-O2-base-dso
+```
+
+### Plugin constructor and destructor
+
+The plugin has separate hot loops in its constructor and destructor.
+Both unwinders must trace constructor samples through the loader to
+`plugin_load` and destructor samples to `plugin_unload`.
+
+```sh
+make bin/plugin-lifecycle
+SCENARIO=plugin_lifecycle tools/run.sh plugin-lifecycle
+```
+
+### Precise sampling
+
+`make bin/skid` builds a loop that calls a leaf function with a 4 KiB
+frame every few cycles. The stack pointer moves by more than 4 KiB at
+each call and return. A precise event reports the IP of the sampled
+instruction. If the captured user registers and stack come from the later
+interrupt instead, the unwinder applies the CFA rule for the sampled
+instruction to a stack pointer from another function. Record the same
+program with an ordinary and a precise event and compare the reports.
+`TAG` keeps both recordings:
+
+```sh
+make bin/skid
+SCENARIO=skid tools/run.sh skid
+SCENARIO=skid EVENT=cycles:pp TAG=pp tools/run.sh skid
+```
+
+On AMD, `cycles:pp` uses IBS, which cannot exclude the kernel, so leave
+out `:u`. Use `cycles:upp` for PEBS on Intel. The scenario report counts
+recovery of the callers for samples in `skid_leaf` and in `skid_loop`.
+
+### Faults at a function's first instruction
+
+`make bin/fault-entry` builds an x86-64 program whose target functions
+fault at their first instruction. The signal handler spins and then
+resumes the target. The interrupted frame's IP is the function's entry
+address. An unwinder must look up that frame's CFI at the IP itself
+because the frame above it is a signal frame. Each target directly follows
+a neighbor whose last instruction runs with a 4 KiB frame, so a lookup at
+IP - 1 reports the neighbor and reads the return address from the wrong
+slot.
+
+```sh
+make bin/fault-entry
+SCENARIO=fault_ill tools/run.sh fault-entry
+SCENARIO=fault_segv tools/run.sh fault-entry
+SCENARIO=fault_trap tools/run.sh fault-entry
+```
+
+`fault_ill` executes `ud2` and `fault_segv` loads from address 0. The
+`fault_trap` control executes `int3`, after which the kernel reports the
+address of the following instruction. For samples in `fault_spin`, the
+report counts recovery of the handler, the target, its caller, and
+`main`.
+
+### Same virtual address in two processes
+
+`make same-address` builds two non-PIE x86-64 executables with distinct leaf
+and caller names. Both leaves occupy the same virtual address range. Record
+both processes together and check each sample against the PID and range
+reported by the corresponding executable.
+
+```sh
+make same-address
+tools/run-same-address.sh
+```
+
+The check requires overlapping sampling intervals. Every sampled IP in the
+shared range must resolve to the correct leaf and executable for its PID.
+Both unwinders must also recover the matching caller. Increase `ROUNDS` for
+longer runs. The recording directory contains the PID and range files for
+rechecking with `tools/check_same_address.py`.
+
+### Local `debuginfod` separate `.debug_frame`
+
+`tools/run-debuginfod.sh` builds a stripped C executable and shared library
+whose workload functions have no runtime `.eh_frame` FDEs, no `.debug_frame`,
+and no `.gnu_debuglink` (only CRT startup objects retain `.eh_frame`), serves
+their split `.debug` files using `debuginfod -F` when installed (or
+`tools/debuginfod_server.py` on `127.0.0.1` otherwise), waits until both build
+IDs are indexed, and records twice into isolated `--buildid-dir` directories
+with explicit `PERF_CONFIG=/dev/null` and cleared `DEBUGINFOD_URLS` for the
+control. It verifies that the control fails to recover stripped callers while
+the `--debuginfod` replay recovers `c_shlib`, and runs `bin/dwfl-sources`
+directly against `DEBUGINFOD_URLS` if built. `RECORD_PERF` must be a `perf`
+binary built with `libdebuginfod` support (`HAVE_DEBUGINFOD_SUPPORT`).
+
+```sh
+RECORD_PERF=/usr/bin/perf EVENT=cpu-clock:u tools/run-debuginfod.sh
+```
+
+## Other architectures
+
+Except for the i386 programs, which run on an x86-64 kernel, these
+programs are cross-compiled and checked offline. Record them on the
+target. [Architecture support](#architecture-support) lists the coverage
+and gaps for each architecture.
 
 ### 32-bit x86 programs
 
@@ -273,12 +914,12 @@ Ubuntu). `M32` replaces the default `-m32` flag, for example to add
 
 ```sh
 make m32-cases
-PERF=/path/to/perf tools/run.sh c-gcc-O2 c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32
-PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
+tools/run.sh c-gcc-O2 c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32
+SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
 make check-m32-cases
-PERF=/path/to/perf SCENARIO=pcrel tools/run.sh datarel-m32
-PERF=/path/to/perf SCENARIO=datarel tools/run.sh datarel-m32
-PERF=/path/to/perf SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
+SCENARIO=pcrel tools/run.sh datarel-m32
+SCENARIO=datarel tools/run.sh datarel-m32
+SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
     c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32
 ```
 
@@ -385,20 +1026,7 @@ SCENARIO=ppc_local tools/run.sh edge-ppc64le
 
 - `s390_backchain` expects `spin → s390x_backchain → _start`. The wrapper stores the incoming `r15` at `0(r15)` and `r14`/`r15` in the caller's save area, then clears `r11`. The binary has `.eh_frame` and no `.eh_frame_hdr`. `s390x_sigreturn_tramp` is `lghi r1,173; svc 0`.
 - `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
-- `ppc_local` expects `spin → ppc_backchain → ppc_entry → _start`. `ppc_entry`'s local entry is 8 bytes after the global entry (outside every FDE) with full CFA+LR CFI, and `ppc_backchain` is a CFI-less ELFv2 backchain frame (`*r1` -> caller SP, `16(caller SP)` -> LR). Current `elfutils/backends/ppc64_unwind.c` emits the incoming LR before reading the backchain, which duplicates `ppc_backchain` when unwinding from `spin`.
-
-### Outermost frames, rseq, and TLSDESC
-
-```sh
-make check-host-edges
-SCENARIO=outermost tools/run.sh outermost
-SCENARIO=rseq_abort tools/run.sh rseq-abort
-SCENARIO=tlsdesc tools/run.sh tlsdesc
-```
-
-- `outermost` expects exactly `spin → context_fn → start_context`. `start_context` marks `%rip` undefined, the same marker glibc and musl put on `_start`, `clone`, and `__start_context`. A further frame is a failed chain.
-- `rseq_abort` expects `spin → rseq_abort → main`. The kernel restarts a critical section at `rseq_abort`, whose preceding word is the rseq signature. A restart can show that pc with the critical section's registers.
-- `tlsdesc` expects `spin → tls_touch → main`. The access uses `-mtls-dialect=gnu2`, so a sample can also land in the loader's TLSDESC stub between `tls_touch` and `main`.
+- `ppc_local` expects `spin → ppc_backchain → ppc_entry → _start`. `ppc_entry`'s local entry is 8 bytes after the global entry (outside every FDE) with full CFA+LR CFI, and `ppc_backchain` is a CFI-less ELFv2 backchain frame (`*r1` -> caller SP, `16(caller SP)` -> LR). An unwinder that reports the incoming LR before following the backchain shows `ppc_backchain` twice.
 
 ### exidx hole, x32, AArch64 stacks, and Clang CFI
 
@@ -433,370 +1061,39 @@ make check-more-edges
   (`0x2c`, FEAT_PAuth_LR).
 - `cfi-jump` is Clang `-fsanitize=cfi` with LLD. That producer has emitted nested FDEs and then omitted the outer record from `.eh_frame_hdr`.
 
-`check-more-edges` verifies the cross-architecture binaries statically (ELF headers, `.ARM.exidx`, `.eh_frame`, and custom CFI opcodes); CI runs without QEMU user-mode execution for those targets.
+`check-more-edges` verifies these binaries statically (ELF headers,
+`.ARM.exidx`, `.eh_frame` and custom CFI opcodes) without running them.
 
-### Checking CFI scenarios
+### AArch64 pointer authentication
 
-The register, namespace, and libffi cases each have a positive control.
-Set `PERF` to a dual-backend perf build and run each check separately.
+Three AArch64 programs run the chain `main > pac_cross_dso > lib_outer >
+lib_inner > pac_spin > pac_leaf`. The short leaf function runs often
+enough to be sampled in its signing and return sequences.
 
-```sh
-SCENARIO=reg_swap tools/run.sh cfi-register-stack cfi-register-swap
-SCENARIO=namespace_single tools/run.sh namespace-hops
-SCENARIO=namespace_hops tools/run.sh namespace-hops
-SCENARIO=ffi_sysv tools/run.sh ffi-callback
-SCENARIO=ffi_win64 tools/run.sh ffi-callback
-```
+| Binary | Notes |
+|---|---|
+| `pac-aarch64-control` | no return address signing |
+| `pac-aarch64-exe` | executable built with `-mbranch-protection=pac-ret+leaf`, unsigned `libpac-unsigned.so` |
+| `pac-aarch64-dso` | unsigned executable, `libpac-signed.so` built with `-mbranch-protection=pac-ret+leaf` |
 
-The namespace runner saves the workload's mapping addresses and phase times
-in a `.phases` file next to the recording. Keep both files for
-`NORECORD=1` replay. The callback check requires the host frame between the
-handler and `matrix_outer`. Each scenario exits nonzero if either backend
-misses an expected chain. The namespace and callback programs use fixed
-workloads. Additional controls and seven standalone cases have their own
-recording and replay instructions. [Experiment guide](experiments/README.md)
-
-Record one scenario with `SCENARIO=signal_entry`, `reg_ra`, `val_offset`,
-`deref_size`, `def_cfa_after_expr`, or `deep_state`.
-The runner accepts `cfi-edge` and `cfi-edge-debugframe` and saves the recording
-as `data/<program>.<scenario>.data`. Each backend must recover the expected
-sequence from `spin` through `main` in every sample in `spin`. A mismatch
-or a recording with zero qualifying samples makes the check exit nonzero.
-The checker counts samples using their recorded instruction pointers.
-During the call to `spin` in `reg_ra`, the stack return-address slot is
-cleared. Recovering `main` requires the return address held in `%rbx`.
+Signed code carries `DW_CFA_AARCH64_negate_ra_state` in its CFI. The
+signed variants exit with an error on CPUs without address authentication.
+`AARCH64_CC` selects the compiler, for example `aarch64-linux-gnu-gcc`
+for building on another host. Record on an AArch64 machine:
 
 ```sh
-make bin/cfi-edge bin/cfi-setloc-debugframe bin/cfi-sized-aug bin/fallback-edge
-SCENARIO=signal_entry PERF=/path/to/perf tools/run.sh cfi-edge
-SCENARIO=val_offset PERF=/path/to/perf tools/run.sh cfi-edge
-SCENARIO=setloc_debugframe PERF=/path/to/perf tools/run.sh cfi-setloc-debugframe
-SCENARIO=sized_aug PERF=/path/to/perf tools/run.sh cfi-sized-aug
-SCENARIO=sa_restorer PERF=/path/to/perf tools/run.sh fallback-edge
-SCENARIO=proepi PERF=/path/to/perf tools/run.sh fallback-edge
-SCENARIO=lazy_plt PERF=/path/to/perf tools/run.sh fallback-edge
-SCENARIO=vsyscall PERF=/path/to/perf tools/run.sh fallback-edge
+make bin/pac-aarch64-control bin/pac-aarch64-exe bin/pac-aarch64-dso
+SCENARIO=pac_leaf tools/run.sh pac-aarch64-control pac-aarch64-exe pac-aarch64-dso
 ```
 
-#### Post-`exec`, second RX segment, stale build-IDs, and `_start` entry
+## Language runtimes and JIT code
 
-```sh
-make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after
-SCENARIO=exec_after PERF=/path/to/perf tools/run.sh exec-replace-before exec-replace-nohdr-before
-
-make bin/second-rx-segment bin/second-rx-control bin/noncontig-dso bin/dso-reuse bin/cache-stress
-SCENARIO=second_rx PERF=/path/to/perf tools/run.sh second-rx-control second-rx-segment
-SCENARIO=noncontig_dso PERF=/path/to/perf tools/run.sh noncontig-dso
-SCENARIO=dso_reuse PERF=/path/to/perf tools/run.sh dso-reuse
-SCENARIO=cache_stress PERF=/path/to/perf tools/run.sh cache-stress
-
-PERF=/path/to/perf tools/run-stale-buildid.sh
-PERF=/path/to/perf tools/run-entry-start.sh
-```
-
-`noncontig-dso` places `noncontig_far_leaf` in a second executable `PT_LOAD`
-segment of `libnoncontig.so` at `vaddr = 0x200000` (with a smaller file
-offset), maps an anonymous page into the virtual gap between the two
-segments, and calls `main -> noncontig_outer -> noncontig_cb ->
-noncontig_far_leaf`. This tests module load-bias handling when a shared
-library has non-contiguous executable segments with `p_vaddr != p_offset`.
-
-`dso-reuse` `dlopen()`s `libreuse-a.so` (small 32-byte frame in
-`reuse_entry_a`), `dlclose()`s it, and `dlopen()`s `libreuse-b.so` (large
-256-byte frame in `reuse_entry_b`) at the same virtual base address. This
-tests whether an unwinder invalidates cached ELF/DWARF modules when a
-different shared library replaces an unloaded one at the same base address.
-
-#### Return PC at an FDE boundary
-
-The call to `fde_boundary_leaf` ends exactly where the next frame
-description entry (FDE) begins. That entry marks the return address as
-undefined. Both unwinders must recover `cfi_fde_boundary` and `main`
-using the frame rules at the call site.
-
-```sh
-make bin/cfi-edge
-SCENARIO=fde_boundary tools/run.sh cfi-edge
-```
-
-#### Mixed CFI in one executable
-
-All three variants run `main → outer → bridge → leaf`. Only the bridge
-object changes. The control bridge has CFI and a frame pointer. The
-`fp` bridge keeps the frame pointer and omits CFI. The `frameless`
-bridge omits both. The checker requires both backends to recover every
-caller through `main` for every sample in `leaf`. The frameless run is a
-negative control. A chain that skips `outer` or `main` makes it exit
-nonzero even when both backends reach `_start`.
-
-```sh
-make bin/cfi-bridge-control bin/cfi-bridge-fp bin/cfi-bridge-frameless
-SCENARIO=mixed_cfi tools/run.sh cfi-bridge-control cfi-bridge-fp
-SCENARIO=mixed_cfi tools/run.sh cfi-bridge-frameless
-```
-
-#### Frame-pointer fallback at 16 KiB
-
-These programs use the same `mixed_cfi` check. After unwinding `leaf`,
-the distance from the stack pointer in `bridge` to the saved value of
-`outer`'s frame pointer is 16,384 bytes in `limit` and 16,400 bytes in
-`over`. Both omit CFI for `bridge`. The control restores CFI at 16,400
-bytes. The bridge checks the distance at runtime and touches the whole
-allocation so perf can copy it. Use the default 65,528-byte stack dump.
-
-```sh
-make bin/fp-stride-limit bin/fp-stride-over bin/fp-stride-control
-SCENARIO=mixed_cfi tools/run.sh fp-stride-limit fp-stride-control
-SCENARIO=mixed_cfi tools/run.sh fp-stride-over
-```
-
-The x86-64 libunwind frame-pointer heuristic accepts up to 16 KiB.
-Expect a nonzero exit if either backend stops at `bridge` in the
-over-limit run. The two other runs should reach `outer` and `main`.
-
-#### Two FDEs with the same start address
-
-The two records agree on the unwind rules throughout their shared
-prefix. lld indexes the shorter record in `.eh_frame_hdr`. The first
-hot loop lies in both records. The second lies only in the longer
-record in `.eh_frame`. Each loop runs in the same physical frame and
-must unwind directly to `outer` and then `main`. The checker reports
-the loops separately and requires samples in both.
-
-```sh
-make bin/fde-overlap
-SCENARIO=fde_overlap tools/run.sh fde-overlap
-```
-
-#### Nested FDEs with distinct start addresses
-
-One FDE covers three consecutive loops in the same frame. The nested
-build adds an indexed FDE for just the middle loop, with identical
-unwind rules. For a sample in `fde_tail`, the closest preceding index
-entry points to the expired inner record. The outer record still covers
-the sample. The control keeps the same loops with only the outer record.
-
-```sh
-make bin/fde-nested-control bin/fde-nested \
-    bin/fde-nested-nohdr-inner bin/fde-nested-nohdr-outer
-SCENARIO=fde_nested tools/run.sh fde-nested-control fde-nested
-SCENARIO=fde_nested_tail tools/run.sh fde-nested-control fde-nested
-SCENARIO=fde_nested_tail tools/run.sh fde-nested-nohdr-inner fde-nested-nohdr-outer
-```
-
-The checker requires samples in `fde_prefix`, `fde_inner` and `fde_tail`.
-Each must unwind directly to `outer` and then `main`. Skipping these
-callers fails the check even if the unwinder reaches `_start`.
-
-`SCENARIO=fde_nested_tail` jumps straight into `fde_tail`, leaving the
-unwinder's FDE cache cold instead of warming it with `fde_prefix` first.
-On `fde-nested`, `libdw` recovers `fde_tail` after `fde_prefix` warms
-its cache, but fails when `fde_tail` is unwound first (or replayed alone
-with `perf script --time`). `fde-nested-nohdr-inner` and
-`fde-nested-nohdr-outer` omit `.eh_frame_hdr` with identical code and
-swapped FDE order in `.eh_frame`, exposing linear-scan order sensitivity.
-
-#### `.eh_frame_hdr` and CFI container edges
-
-These fixtures use `SCENARIO=mixed_cfi` (`leaf → bridge → outer → main`)
-to isolate table-container edge cases found in `libdw` and `libunwind`:
-
-- `eh-split-phdr-control` and `eh-split-phdr-sstrip` link `.eh_frame` at a
-  separate `PT_LOAD` segment (`vaddr - offset` differs from `.eh_frame_hdr`).
-  Stripping section headers (`sstrip`) forces lookup through `PT_GNU_EH_FRAME`
-  where unwinders that assume a shared `PT_LOAD` bias compute the wrong file
-  offset.
-- `eh-omit-table` patches `.eh_frame_hdr` (`tools/patch_eh_hdr.py`) with
-  `DW_EH_PE_omit` (`0xff`) for both FDE count and table encoding, requiring a
-  fallback from the header to a linear `.eh_frame` scan.
-- `eh-hdr-unsorted`, `eh-hdr-short` and `eh-hdr-long` patch the search table
-  of `eh-hdr-control` (`tools/patch_eh_hdr.py --mode`). `leaf` and `bridge`
-  are the last two table entries. `unsorted` swaps them, `short` decrements
-  `fde_count` so that `bridge` is not in the table, and `long` adds four to
-  `fde_count`, so the table claims entries past the end of the section. The
-  `.eh_frame` records are intact, so an unwinder can still recover every
-  frame by checking each table result against the FDE and scanning
-  `.eh_frame`.
-- `fde-zero-range` emits an unindexed `.eh_frame` with a zero-length
-  (`start == end`) FDE immediately before the live FDE covering `bridge`.
-- `cfi-dwarf64` encodes `bridge`'s CFI only in a 64-bit DWARF v4
-  `.debug_frame` CIE/FDE (`0xffffffff` length escape and 64-bit CIE ID).
-
-```sh
-make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
-    bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64 \
-    bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long
-SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
-SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
-```
-
-#### DWARF expressions, exotic CFA opcodes, and `noreturn` function ends
-
-- `cfi-expr-edge` exercises three hand-crafted CFI cases:
-  - `expr_bra`: `DW_CFA_def_cfa_expression` using `DW_OP_bra`, `DW_OP_skip`,
-    `DW_OP_rot`, `DW_OP_swap`, `DW_OP_over`, `DW_OP_pick`, and `DW_OP_drop`
-    to skip poison bytes and compute the CFA.
-  - `expr_addr`: PIE `.debug_frame` `DW_CFA_def_cfa_expression` using
-    `DW_OP_addr` + `DW_OP_deref` to read an offset from `.rodata` outside the
-    recorded stack dump (testing both PIE load-bias addition and ELF-backed
-    memory reads).
-  - `cfa_exotic`: `DW_CFA_advance_loc2` (264-byte gap), `DW_CFA_def_cfa_sf`,
-    `DW_CFA_def_cfa_offset_sf`, `DW_CFA_GNU_args_size`, and
-    `DW_CFA_GNU_negative_offset_extended` recovering the caller's `%rbp` from
-    `CFA+8`.
-- `cfi-encoding-edge` exercises CIE encodings, `DW_CFA_restore`, and DWARF
-  expression evaluator limits:
-  - `restore`: `DW_CFA_restore %rbp` before calling `spin`, resetting `%rbp`
-    to the compiler CIE's unspecified rule (shown as `u` by `readelf -wF`,
-    treated by x86-64 ABI unwinders as `same_value` for `cfi_restore_outer`).
-  - `loop_ok`, `skip_end`, `steps_over`: backward-branching CFA expressions
-    (40-iteration loop ending at `DW_OP_nop`, `DW_OP_skip` targeting one byte
-    past the last opcode, and a 1200-iteration loop of ~6000 steps exceeding
-    `libdw`'s `0x1000`-step cap).
-  - `stack_mid`, `stack_over`: 70-deep (between `libunwind`'s 64-slot and
-    `libdw`'s 256-slot stack limits) and 260-deep push/pop (above both limits;
-    evaluates to `rsp + 48` if unbounded; default `compare.py` requires at
-    least the leaf frame to stop cleanly, while `--expect-current` allows
-    `libunwind`'s empty-chain drop) CFA expressions.
-  - `eh_aug`, `zpr_uleb`, `sdata2`, `aligned`: custom `.debug_frame` CIEs for
-    legacy non-`z` `"eh"` augmentation, `"zPR"` with `DW_EH_PE_uleb128`
-    personality, `DW_EH_PE_sdata2`, and `DW_EH_PE_aligned` starting at
-    `4 mod 8` (decoded cleanly by `libdw`, mis-decoded by GNU `readelf`).
-  - `code_align`, `ra_column`, `data_align`: hand-written `.eh_frame` CIEs
-    with `code_alignment_factor` 4 (both `advance_loc` deltas scaled),
-    `return_address_register` 11 (`%r11`, with no rule for `%rip`), and
-    `data_alignment_factor` +8. The last needs negative factored offsets,
-    which only `DW_CFA_offset_extended_sf` encodes, scales
-    `DW_CFA_def_cfa_offset_sf` by +8, and clears `%rbp` so that
-    `cfi_data_align_outer`'s rbp-based CFA depends on the saved slot.
-  - `expr_mod`: CFA expression `rsp + ((-4) mod 52) + 36`. `DW_OP_mod` on
-    the generic type is unsigned, as in libgcc, and gives `rsp + 48`.
-  - `div_zero`, `mod_zero`: invalid CFA expressions dividing by zero with
-    `DW_OP_div` and `DW_OP_mod`. Each backend must keep the sample and stop
-    after `cfi_expr_div_zero` or `cfi_expr_mod_zero` without trapping.
-- `cfi-reg-expr` exercises register/value DWARF expressions and multi-hop
-  `DW_CFA_register` chains:
-  - `expr_rip`: `DW_CFA_expression` for `%rip` pointing to a relocated return
-    address at `0(%rsp)` (while `CFA-8` is zeroed) using `DW_OP_bregx` and
-    signed arithmetic/comparison opcodes (`consts`, `abs`, `neg`, `div`, `shra`, `lt`).
-  - `val_expr_rip`: `DW_CFA_val_expression` computing `%rip` directly from an
-    XOR-encoded stack slot while `CFA-8` is zeroed.
-  - `val_expr_reg`: portable DWARF-5 `DW_CFA_val_expression` using
-    `DW_OP_breg12(0)` to recover caller `%rbp` (both unwinders recover `main`).
-  - `val_expr_reg_opreg`: consumer-specific `DW_CFA_val_expression` using
-    `DW_OP_reg12` (register location op in a value expression: `libdw` recovers
-    `main`, `libunwind` drops the chain).
-  - `reg_chain`: 3-frame `DW_CFA_register` chain (`rbp -> r12 -> r13` and
-    `rip -> r14` while caller's `r14` is saved at `CFA-24`, exposing
-    `libunwind` resolving `%rip` from the caller's saved `r14` slot).
-- `noreturn-end` compiles a C `__attribute__((noreturn))` call at the very
-  last byte of `noreturn_caller` with `-falign-functions=1` so the saved
-  return PC lands on byte 0 of the adjacent `dummy_after()` function.
-
-```sh
-make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
-for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
-for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
-        expr_mod div_zero mod_zero code_align ra_column data_align; do
-    SCENARIO=$s tools/run.sh cfi-encoding-edge
-done
-for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do
-    SCENARIO=$s tools/run.sh cfi-reg-expr
-done
-SCENARIO=noreturn_end tools/run.sh noreturn-end
-```
-
-Pass `--expect-current` to `tools/compare.py` on known-divergence scenarios
-(`skip_end`, `steps_over`, `stack_mid`, `stack_over`, `div_zero`, `mod_zero`,
-`zpr_uleb`, `ebp_zero_outer`, `ppc_local`, `noncontig_dso`, `dso_reuse`,
-`val_expr_reg_opreg`, `reg_chain`)
-to assert the documented current-backend behavior instead of full ground-truth
-recovery.
-
-#### Non-monotonic stack switch without CFI (`fp-altstack`)
-
-`fp-altstack` is built with frame pointers and no CFI (`-g0` + `NOCFI`).
-`mid_caller` switches `%rsp` upward to `high_bridge`, which switches `%rsp`
-downward to `alt_spin` so a single large stack dump (use the default
-`STACK=65528` in `tools/run.sh`, or `--stack-bytes 65536` with
-`bin/dwflst-sample`) contains all three frames while unwinding back to
-`mid_caller` sees `fp < sp`. `fp-altstack-control` keeps the same stack
-switches with full CFI.
-
-```sh
-make bin/fp-altstack bin/fp-altstack-control
-SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
-```
-
-#### Nested `sigaltstack` signals and `swapcontext` (`sig-nested`)
-
-- `sig_nested`: `sig_nested_outer` raises `SIGUSR1` into `sig_handler_a`,
-  which installs a 16 KiB `sigaltstack` on its own stack frame and triggers
-  `SIGUSR2` (`SA_ONSTACK`) via an inline `kill` syscall into `sig_handler_b`
-  and `sig_nested_spin`. With the default `STACK=65528`, both nested
-  `rt_sigreturn` frames and the interrupted main-stack callers sit in one
-  stack dump.
-- `swapcontext`: `ctx_outer` switches via `makecontext`/`swapcontext` onto a
-  16 KiB user stack running `ctx_entry -> ctx_spin`.
-
-```sh
-make bin/sig-nested
-SCENARIO=sig_nested tools/run.sh sig-nested
-SCENARIO=swapcontext tools/run.sh sig-nested
-```
-
-#### Deep C++ inline expansion (`inlines-cpp`) and `libdwfl` unwind sources
-
-- `inlines-cpp` nests four `always_inline` functions (`inline_lv1`..`inline_lv4`)
-  inside `inline_outer`, calling non-inlined `inline_leaf`, to test caller
-  (`pc - 1`) inline frame expansion across unwinders (`SCENARIO=cpp_inlines`).
-- `make bin/dwfl-sources` (requires `libdw` >= 0.193) builds a small helper
-  that uses `dwfl_frame_unwound_source()` to print whether `libdwfl` produced
-  each frame from `[eh_frame]`, `[dwarf]`, or `[ebl]` frame-pointer fallback.
-- `make bin/dwflst-sample` (requires `libdw` >= 0.194 on x86-64) captures a
-  live register + stack snapshot from a child process's leader thread (and
-  warns to `stderr` if the process is multithreaded) and unwinds it directly
-  through `dwflst_sample_getframes()`. `--boundary-check` places a truncated
-  stack snapshot flush against a `PROT_NONE` guard page so a saved return
-  address straddles `stack_size`, testing whether `sample_memory_read()` bounds
-  its 8-byte word read (pass `--strict` to exit nonzero on `SIGSEGV`).
-  `check-dwfl-sources`, `check-dwflst-sample`, and `check-dwflst-boundary` are
-  manual/optional targets requiring `libdw-dev` (not run in GitHub Actions CI):
-
-```sh
-make bin/inlines-cpp
-SCENARIO=cpp_inlines tools/run.sh inlines-cpp
-
-make check-dwfl-sources check-dwflst-sample
-make check-dwflst-boundary   # strict: fails with OOB-READ on unpatched elfutils
-bin/dwfl-sources --delay-ms 30 -- bin/cfi-bridge-fp 50
-bin/dwfl-sources --delay-ms 30 -- bin/cfi-debug-bridge-both 50
-bin/dwflst-sample --delay-ms 30 --boundary-check --strict -- bin/cfi-bridge-control 50
-```
-
-#### Return address at the stack-dump limit
-
-The hot loop keeps its return address at bytes 4088 through 4095 of the
-recorded stack. The first run requires both unwinders to stop at the leaf.
-The next two require both to recover `cfi_stack_dump`, including when the
-saved address occupies the last eight bytes of the dump.
-
-```sh
-STACK=4088 SCENARIO=stack_dump_short tools/run.sh cfi-edge
-STACK=4096 TAG=4096 SCENARIO=stack_dump tools/run.sh cfi-edge
-STACK=4104 TAG=4104 SCENARIO=stack_dump tools/run.sh cfi-edge
-```
-
-### Coroutine resumed on a worker thread
-
-The main thread runs a C++20 coroutine up to its suspension point and
-hands it to a worker. Samples in the post-resume `spin` call must reach
-`coro_resume` and the worker's `coro_thread` entry in both unwinders.
-
-```sh
-make bin/cpp-gcc-O2 bin/cpp-clang-O2
-SCENARIO=coroutine_migrate tools/run.sh cpp-gcc-O2 cpp-clang-O2
-```
+`make check-runtimes` runs the Haskell, Swift, Wasmtime, .NET, Julia and
+Erlang workloads without perf permissions. It verifies a common 32-bit
+checksum after three rounds and checks the four jitdumps. To check a
+single JIT, run e.g. `tools/run-jit.sh --check julia`. On Ubuntu 26.04,
+the optional packages are `ghc`, `swiftlang`, `dotnet-sdk-10.0` and
+`erlang-base`. Install Wasmtime and Julia separately on `PATH`.
 
 ### V8 JIT unwind metadata
 
@@ -807,9 +1104,9 @@ to supply the generated code and unwind metadata to offline reporting.
 Node.js must expose `--perf-prof` and `--perf-prof-unwinding-info`.
 
 ```sh
-PERF=/path/to/perf tools/run-v8.sh
+tools/run-v8.sh
 # Reopen the two recordings printed by the runner.
-tools/compare.py --perf /path/to/perf --v8 data/v8.XXXXXX/{v8.raw,v8.jit}.data
+tools/compare.py --perf "$PERF" --v8 data/v8.XXXXXX/{v8.raw,v8.jit}.data
 ```
 
 Set `NODE` to select the Node.js executable, or use the same `DATA`,
@@ -833,7 +1130,6 @@ with the monotonic clock, checks that the jitdump contains code for all
 three methods, then runs `perf inject --jit` and compares both files.
 
 ```sh
-export PERF=/path/to/perf
 tools/run-jit.sh wasmtime
 tools/run-jit.sh dotnet
 tools/run-jit.sh julia
@@ -866,12 +1162,77 @@ show how many injected chains recover each successive frame. Empty
 chains count as misses. Recovery rates are informational because the
 runtimes differ in the unwind information they provide.
 
+### CPython perf trampolines
+
+`tools/run-python.sh` runs `src/python/workload.py` with `-X perf_jit`.
+The Python chain `py_outer > py_bridge > py_callback > py_spin > py_hot`
+crosses into C twice. `py_bridge` and `py_hot` come from a small extension
+module that the runner compiles against the selected Python's headers.
+CPython writes a jitdump with unwind information for each trampoline. The
+runner records once and injects the jitdump into a second recording.
+
+```sh
+PYTHON=/path/to/python3.13 tools/run-python.sh
+tools/compare.py --perf "$PERF" --python data/python.XXXXXX/{python.raw,python.jit}.data
+```
+
+`PYTHON` must be CPython 3.13 or newer built with perf trampoline support.
+`CC` selects the extension compiler. The other overrides are the same as
+for `run-v8.sh`. CPython always opens `/tmp/jit-<pid>.dump`. The runner
+links that path to a file in its recording directory and removes the link
+after the injection. For samples in `py_hot`, the report counts recovery of each
+Python frame and `py_bridge` in the raw and the injected recording.
+
+### Moved JIT code
+
+`make bin/jitmove` builds an x86-64 program that writes its own jitdump for
+one function, `jitmove_spin`, with `.eh_frame` unwind information. It runs
+the function, copies it to a new address, emits `JIT_CODE_MOVE`, unmaps
+the old copy, and runs it again. Run it with `tools/run-jitmove.sh`:
+
+```sh
+make bin/jitmove
+tools/run-jitmove.sh
+```
+
+`tools/check_jitmove.py` reads the two address ranges printed by the
+workload. Each sample in either range must resolve to `jitmove_spin` in
+the same generated ELF file. Otherwise the check exits nonzero. It also
+reports how often each unwinder recovers `jitmove_caller` before and after
+the move.
+
+### Reusing a JIT address
+
+```sh
+make bin/jitmove
+EVENT=cpu-clock:u tools/run-jitmove.sh --reuse
+EVENT=cpu-clock:u tools/run-jitmove.sh --reuse --strict --tmp
+```
+
+Pass `--tmp` to place `perf inject --jit`'s generated `jitted-*.so` files
+directly in `/tmp` (and clean them up on exit). perf's libdw backend
+recognizes generated files by the `/tmp/jitted-` prefix when it computes
+their load base, so compare `--reuse --strict` with and without `--tmp`.
+
+Two `JIT_CODE_LOAD` records describe different functions at one address.
+The checker separates samples by monotonic load time and requires each
+phase to resolve to its own symbol and generated ELF file. It checks
+`JIT_CODE_DEBUG_INFO` with GNU `addr2line` at sampled offsets
+(`jitmove.pseudo` lines 11 and 21). Only the first function has unwind
+information. The second uses a larger frame, so reusing the first
+function's CFI would read the wrong stack slot. Caller recovery is
+reported separately for each phase. Add `--strict` after `--reuse` to
+require both unwinders to show the matching JIT leaf in every sample
+and recover `jitmove_caller` in every first-phase sample and no
+second-phase samples. This tests that specific unwinding behavior.
+An unwinder with a fallback can recover a caller without CFI.
+
 ### Haskell stacks and Swift async functions
 
 ```sh
 make bin/haskell bin/swift-async
-PERF=/path/to/perf SCENARIO=ghc_stack tools/run.sh haskell
-PERF=/path/to/perf SCENARIO=swift_async tools/run.sh swift-async
+SCENARIO=ghc_stack tools/run.sh haskell
+SCENARIO=swift_async tools/run.sh swift-async
 ```
 
 The GHC case runs `ghcOuter > ghcInner > ghcSpin` on the Haskell stack.
@@ -880,13 +1241,6 @@ The report recognizes GHC's unboxed worker names. The Swift case calls
 reports recovery of the resumed function and `swift_job_run` on the
 worker thread. The suspended `swiftOuter` belongs to the logical async
 chain and need not appear on the worker's native stack.
-
-`make check-runtimes` runs all six language workloads without perf
-permissions. It verifies a common 32-bit checksum after three rounds
-and checks the four jitdumps. To check a single JIT, run e.g.
-`tools/run-jit.sh --check julia`. On Ubuntu 26.04, the optional packages
-are `ghc`, `swiftlang`, `dotnet-sdk-10.0`, `erlang-base` and `upx-ucl`.
-Install Wasmtime and Julia separately on `PATH`.
 
 ### OCaml 5 stack switches
 
@@ -900,8 +1254,8 @@ stacks. These links can lead outside the stack bytes captured by perf.
 
 ```sh
 make bin/ocaml
-PERF=/path/to/perf SCENARIO=ocaml_effect tools/run.sh ocaml
-PERF=/path/to/perf SCENARIO=ocaml_callback tools/run.sh ocaml
+SCENARIO=ocaml_effect tools/run.sh ocaml
+SCENARIO=ocaml_callback tools/run.sh ocaml
 ```
 
 For samples in `ocaml_spin`, the scenario report counts how far each
@@ -919,7 +1273,7 @@ supports `-fsplit-stack`. Set `GCCGO` to select the compiler and
 
 ```sh
 make bin/go bin/go-gccgo
-PERF=/path/to/perf SCENARIO=go_stackgrow tools/run.sh go go-gccgo
+SCENARIO=go_stackgrow tools/run.sh go go-gccgo
 ```
 
 Both fixtures retain a 1 KiB array in each recursive frame. The gc
@@ -940,7 +1294,7 @@ The return address of that call is not preceded by a call instruction.
 
 ```sh
 make bin/go-preempt
-PERF=/path/to/perf SCENARIO=go_preempt tools/run.sh go-preempt
+SCENARIO=go_preempt tools/run.sh go-preempt
 ```
 
 The runner does not sample this program. It records an execute breakpoint
@@ -953,152 +1307,7 @@ signal frame, the interrupted `main.preemptSpin`. The handler runs on a
 separate signal stack, so the recorded stack dump does not include the
 interrupted goroutine's stack.
 
-### Code without a backing file
-
-`make bin/nofile` builds a program whose callers run from memory that perf
-cannot read after the recording. The sampled `nofile_spin` is in the
-file-backed `libnofile.so`, so every sample has a known leaf.
-
-| Scenario | Callers of `nofile_spin` |
-|---|---|
-| `nofile_file` | program text mapped from the file (control) |
-| `nofile_remap_mremap` | the program text replaced with an anonymous copy by `mremap()` |
-| `nofile_remap_fixed` | the program text replaced with an anonymous copy by `mmap(MAP_FIXED)` |
-| `nofile_memfd_dso` | a function in a library `dlopen()`ed from a memfd |
-| `nofile_memfd_exec` | a child that `fexecve()`s a memfd copy of the program |
-| `nofile_memfd_exec_newid` | the same with a changed GNU build ID in the copy |
-
-```sh
-make bin/nofile
-PERF=/path/to/perf SCENARIO=nofile_remap_fixed tools/run.sh nofile
-```
-
-Programs that move their text to huge pages do the same as the remapping
-cases. The kernel does not report `mremap()` to perf, so perf keeps
-the file mapping for that range. A memfd copy of a program on disk has
-the same build ID as the file, which perf can use. The
-`nofile_memfd_exec_newid` case leaves perf without a file. Without a
-scenario argument, each case runs all its rounds in turn. The
-remapping cases run last.
-
-### Starting programs through the dynamic loader
-
-With `LOADER=1`, `run.sh` starts each program through the loader named by
-its `PT_INTERP` header, as in `/lib64/ld-linux-x86-64.so.2 bin/c-gcc-O2`.
-The kernel then maps only the loader, and the loader maps the program
-like a shared library. This includes non-PIE programs, which the loader
-maps at their link-time address. The recordings are saved as
-`data/<program>.ldso.data`. Static programs are skipped.
-
-```sh
-PERF=/path/to/perf LOADER=1 tools/run.sh c-gcc-O2 c-gcc-O2-nopie corner-gcc-O2
-```
-
-The `corner` fork-and-exec case detects the loader start (`AT_BASE` is 0)
-and starts its child through the loader too.
-
-### pthread cancellation and C++ exceptions
-
-`make bin/pthread-cancel` builds a C++ workload that runs the same RAII
-destructor from two kinds of unwinding. In the cancel case, a thread
-blocked in `read()` is cancelled and glibc's forced unwind runs the
-destructor. In the throw case, a C++ exception runs it.
-
-```sh
-make bin/pthread-cancel
-PERF=/path/to/perf SCENARIO=pthread_cancel tools/run.sh pthread-cancel
-PERF=/path/to/perf SCENARIO=pthread_throw tools/run.sh pthread-cancel
-```
-
-For samples in `cancel_spin`, the report counts recovery of
-`CancelGuard::~CancelGuard` and of the thread function past the
-unwinder's landing pad.
-
-### Lazy binding through an audit module
-
-`make bin/audit-plt` builds a program that calls `audit_target()` in a
-shared library through the PLT, plus the glibc audit module
-`libaudit-plt.so`. With lazy binding, every call goes through the dynamic
-loader's profiling trampoline (`_dl_runtime_profile`), and the module's
-`la_x86_64_gnu_pltenter` hook spins before the target is called. With
-`LD_BIND_NOW=1`, the same call reaches `audit_target()` directly. The
-runner loads the module with `LD_AUDIT` and sets `LD_BIND_NOW` for
-`audit_eager`. The audit hook is x86-64 specific.
-
-```sh
-make bin/audit-plt
-PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
-PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
-```
-
-### IFUNC resolvers under the dynamic loader
-
-`make bin/ifunc-lazy` builds a program that `dlopen()`s
-`libifunc-user.so` in each round, calls it and `dlclose()`s it again. The
-library calls `ifunc_target`, a GNU indirect function in
-`libifunc-impl.so` whose resolver spins. In `ifunc_lazy` the library is
-opened with `RTLD_LAZY` and linked with `-z lazy`, so the first call jumps
-from the PLT into the loader's lazy binding trampoline
-(`_dl_runtime_resolve_*`), which realigns the stack to save the vector
-registers before `_dl_fixup` runs the resolver. In the `ifunc_eager`
-control, `RTLD_NOW` runs the resolver during `dlopen()`. The runner unsets
-`LD_BIND_NOW`.
-
-```sh
-make bin/ifunc-lazy
-PERF=/path/to/perf SCENARIO=ifunc_lazy tools/run.sh ifunc-lazy
-PERF=/path/to/perf SCENARIO=ifunc_eager tools/run.sh ifunc-lazy
-```
-
-For samples in `ifunc_spin`, the report counts recovery of the resolver
-(named `ifunc_target`, the IFUNC symbol whose value is the resolver's
-address, or `ifunc_resolver` when perf expands inline frames from debug
-info), `ifunc_user_entry` past the loader frames in the lazy case,
-`ifunc_round` and `main`.
-
-### Inside libgcc's unwinder
-
-`make bin/libgcc-unwind` builds a program that spins in callbacks from
-libgcc's own unwinder in `libgcc_s.so.1`. In `unwind_backtrace`,
-`_Unwind_Backtrace` calls the trace callback. In `unwind_search`, an
-assembly frame whose `"zPR"` CIE names a C personality routine lies between
-the caller and `_Unwind_RaiseException`. The phase 1 search calls the
-routine, which spins and continues the search. No frame handles the
-exception, so `_Unwind_RaiseException` returns to its caller.
-
-```sh
-make bin/libgcc-unwind
-SCENARIO=unwind_backtrace tools/run.sh libgcc-unwind
-SCENARIO=unwind_search tools/run.sh libgcc-unwind
-```
-
-Both scenarios require every caller from `spin` through the libgcc frame to
-`main`.
-
-### Non-zero load base
-
-`c-gcc-O2-base-exe` and `c-gcc-O2-base-dso` run the C workload with the
-program or `libwork` linked at a non-zero base, so the load bias differs
-from the mapping start. GNU ld turns a PIE with a non-zero text segment
-into `ET_EXEC`, so the program is linked with lld, and `c-gcc-O2-lld` is
-its control. `c-gcc-O2` is the control for the library.
-
-```sh
-make bin/c-gcc-O2 bin/c-gcc-O2-lld bin/c-gcc-O2-base-exe bin/c-gcc-O2-base-dso
-SCENARIO=c_shlib tools/run.sh c-gcc-O2-lld c-gcc-O2-base-exe
-SCENARIO=c_shlib tools/run.sh c-gcc-O2 c-gcc-O2-base-dso
-```
-
-### Plugin constructor and destructor
-
-The plugin has separate hot loops in its constructor and destructor.
-Both unwinders must trace constructor samples through the loader to
-`plugin_load` and destructor samples to `plugin_unload`.
-
-```sh
-make bin/plugin-lifecycle
-SCENARIO=plugin_lifecycle tools/run.sh plugin-lifecycle
-```
+## Other recording modes and tools
 
 ### Deferred user callchains
 
@@ -1130,7 +1339,7 @@ also records each sample's user space branch stack of calls and returns
 callers from the hardware records:
 
 ```sh
-PERF=/path/to/perf BRANCHES=1 tools/run.sh c-gcc-O2 rust-release go
+BRANCHES=1 tools/run.sh c-gcc-O2 rust-release go
 ```
 
 Walking the branch stack from the newest entry, each return cancels the
@@ -1152,174 +1361,56 @@ Mismatches at caller 1 that both unwinders share usually come from these
 records. On Intel, `BRANCH_FILTER=stack,u` records the LBR call stack
 instead.
 
-### Precise sampling
-
-`make bin/skid` builds a loop that calls a leaf function with a 4 KiB
-frame every few cycles. The stack pointer moves by more than 4 KiB at
-each call and return. A precise event reports the IP of the sampled
-instruction. If the captured user registers and stack come from the later
-interrupt instead, the unwinder applies the CFA rule for the sampled
-instruction to a stack pointer from another function. Record the same
-program with an ordinary and a precise event and compare the reports.
-`TAG` keeps both recordings:
+### Reporting time at scale
 
 ```sh
-make bin/skid
-PERF=/path/to/perf SCENARIO=skid tools/run.sh skid
-PERF=/path/to/perf SCENARIO=skid EVENT=cycles:pp TAG=pp tools/run.sh skid
+make scale
+EVENT=cpu-clock:u STACK=8192 tools/run.sh scale-functions scale-threads scale-dlopen
 ```
 
-On AMD, `cycles:pp` uses IBS, which cannot exclude the kernel, so leave
-out `:u`. Use `cycles:upp` for PEBS on Intel. The scenario report counts
-recovery of the callers for samples in `skid_leaf` and in `skid_loop`.
+Compare the `script s lu/dw` columns. One round calls 100,000 x86-64
+functions with separate FDEs, starts 1,000 concurrent workers, or loads
+and unloads alternating plugins 10,000 times. Set `SCALE_THREADS` to a
+smaller count on hosts with a low thread limit. These programs are
+excluded from the default run and use one round unless `ROUNDS` is set.
 
-### Faults at a function's first instruction
+### Comparing Rust and C libunwind
 
-`make bin/fault-entry` builds an x86-64 program whose target functions
-fault at their first instruction. The signal handler spins and then
-resumes the target. The interrupted frame's IP is the function's entry
-address. An unwinder must look up that frame's CFI at the IP itself
-because the frame above it is a signal frame. Each target directly follows
-a neighbor whose last instruction runs with a 4 KiB frame, so a lookup at
-IP - 1 reports the neighbor and reads the return address from the wrong
-slot.
+Use one dynamically linked perf executable to replay existing DWARF
+recordings with two builds of libunwind, passing the directories
+containing the Rust and reference libraries:
 
 ```sh
-make bin/fault-entry
-PERF=/path/to/perf SCENARIO=fault_ill tools/run.sh fault-entry
-PERF=/path/to/perf SCENARIO=fault_segv tools/run.sh fault-entry
-PERF=/path/to/perf SCENARIO=fault_trap tools/run.sh fault-entry
+tools/compare_libunwind.py --perf "$PERF" \
+    --rust-lib /path/to/rust-libunwind/lib \
+    --ref-lib /path/to/c-libunwind/lib \
+    --with-libdw --no-buildid-cache --report --bench \
+    data/*.data
 ```
 
-`fault_ill` executes `ud2` and `fault_segv` loads from address 0. The
-`fault_trap` control executes `int3`, after which the kernel reports the
-address of the following instruction. For samples in `fault_spin`, the
-report counts recovery of the handler, the target, its caller, and
-`main`.
+Each directory must contain the libunwind shared libraries required by
+perf (or just `libunwind-<arch>.so*` when `--arch <arch>` is selected).
+Alternatively, pass `--reference-perf PATH` instead of `--ref-lib` to compare
+against a separate perf binary or target runner. The tool checks library paths
+with `ldd` and rejects comparisons that load the same library twice. Both runs
+select `--unwind-style=libunwind` and disable inline expansion and debuginfod.
+Use `--symfs DIR` to replay against a saved filesystem, `--buildid-dir DIR` or
+`--no-buildid-cache` to isolate `PERF_BUILDID_DIR`, `--report` to also diff
+`perf report --stdio`, `--bench` to print wall/CPU time and peak RSS, and
+`--examples N` to limit mismatch details.
 
-### AArch64 pointer authentication
+Pass `--with-libdw` to classify every Rust/C difference against `libdw`
+(`Rust==libdw`, `C==libdw`, or `all-differ`), and `--allow-rust-libdw-matches`
+when testing fixtures where the Rust build intentionally fixes a pinned C
+libunwind bug. Pass `--scenario NAME` to check expected chains on every replay.
 
-Three AArch64 programs run the chain `main > pac_cross_dso > lib_outer >
-lib_inner > pac_spin > pac_leaf`. The short leaf function runs often
-enough to be sampled in its signing and return sequences.
-
-| Binary | Notes |
-|---|---|
-| `pac-aarch64-control` | no return address signing |
-| `pac-aarch64-exe` | executable built with `-mbranch-protection=pac-ret+leaf`, unsigned `libpac-unsigned.so` |
-| `pac-aarch64-dso` | unsigned executable, `libpac-signed.so` built with `-mbranch-protection=pac-ret+leaf` |
-
-Signed code carries `DW_CFA_AARCH64_negate_ra_state` in its CFI. The
-signed variants exit with an error on CPUs without address authentication.
-`AARCH64_CC` selects the compiler, for example `aarch64-linux-gnu-gcc`
-for building on another host. Record on an AArch64 machine:
-
-```sh
-make bin/pac-aarch64-control bin/pac-aarch64-exe bin/pac-aarch64-dso
-PERF=/path/to/perf SCENARIO=pac_leaf tools/run.sh pac-aarch64-control pac-aarch64-exe pac-aarch64-dso
-```
-
-### CPython perf trampolines
-
-`tools/run-python.sh` runs `src/python/workload.py` with `-X perf_jit`.
-The Python chain `py_outer > py_bridge > py_callback > py_spin > py_hot`
-crosses into C twice. `py_bridge` and `py_hot` come from a small extension
-module that the runner compiles against the selected Python's headers.
-CPython writes a jitdump with unwind information for each trampoline. The
-runner records once and injects the jitdump into a second recording.
-
-```sh
-PYTHON=/path/to/python3.13 PERF=/path/to/perf tools/run-python.sh
-tools/compare.py --perf /path/to/perf --python data/python.XXXXXX/{python.raw,python.jit}.data
-```
-
-`PYTHON` must be CPython 3.13 or newer built with perf trampoline support.
-`CC` selects the extension compiler. The other overrides are the same as
-for `run-v8.sh`. CPython always opens `/tmp/jit-<pid>.dump`. The runner
-links that path to a file in its recording directory and removes the link
-after the injection. For samples in `py_hot`, the report counts recovery of each
-Python frame and `py_bridge` in the raw and the injected recording.
-
-### Moved JIT code
-
-`make bin/jitmove` builds an x86-64 program that writes its own jitdump for
-one function, `jitmove_spin`, with `.eh_frame` unwind information. It runs
-the function, copies it to a new address, emits `JIT_CODE_MOVE`, unmaps
-the old copy, and runs it again. Run it with `tools/run-jitmove.sh`:
-
-```sh
-make bin/jitmove
-PERF=/path/to/perf tools/run-jitmove.sh
-```
-
-`tools/check_jitmove.py` reads the two address ranges printed by the
-workload. Each sample in either range must resolve to `jitmove_spin` in
-the same generated ELF file. Otherwise the check exits nonzero. It also
-reports how often each unwinder recovers `jitmove_caller` before and after
-the move.
-
-### Reusing a JIT address
-
-```sh
-make bin/jitmove
-EVENT=cpu-clock:u tools/run-jitmove.sh --reuse
-EVENT=cpu-clock:u tools/run-jitmove.sh --reuse --strict --tmp
-```
-
-Pass `--tmp` to place `perf inject --jit`'s generated `jitted-*.so` files
-directly in `/tmp` (and clean them up on exit). `perf`'s `unwind-libdw.c`
-checks for a hardcoded `"/tmp/jitted-"` path prefix when computing the JIT DSO
-load base, so `--reuse --strict` fails on `libdw` in `data/` and passes with
-`--tmp`.
-
-Two `JIT_CODE_LOAD` records describe different functions at one address.
-The checker separates samples by monotonic load time and requires each
-phase to resolve to its own symbol and generated ELF file. It checks
-`JIT_CODE_DEBUG_INFO` with GNU `addr2line` at sampled offsets
-(`jitmove.pseudo` lines 11 and 21). Only the first function has unwind
-information. The second uses a larger frame, so reusing the first
-function's CFI would read the wrong stack slot. Caller recovery is
-reported separately for each phase. Add `--strict` after `--reuse` to
-require both unwinders to show the matching JIT leaf in every sample
-and recover `jitmove_caller` in every first-phase sample and no
-second-phase samples. This tests that specific unwinding behavior.
-An unwinder with a fallback can recover a caller without CFI.
-
-### Same virtual address in two processes
-
-`make same-address` builds two non-PIE x86-64 executables with distinct leaf
-and caller names. Both leaves occupy the same virtual address range. Record
-both processes together and check each sample against the PID and range
-reported by the corresponding executable.
-
-```sh
-make same-address
-PERF=/path/to/perf tools/run-same-address.sh
-```
-
-The check requires overlapping sampling intervals. Every sampled IP in the
-shared range must resolve to the correct leaf and executable for its PID.
-Both unwinders must also recover the matching caller. Increase `ROUNDS` for
-longer runs. The recording directory contains the PID and range files for
-rechecking with `tools/check_same_address.py`.
-
-### Local `debuginfod` separate `.debug_frame`
-
-`tools/run-debuginfod.sh` builds a stripped C executable and shared library
-whose workload functions have no runtime `.eh_frame` FDEs, no `.debug_frame`,
-and no `.gnu_debuglink` (only CRT startup objects retain `.eh_frame`), serves
-their split `.debug` files using `debuginfod -F` when installed (or
-`tools/debuginfod_server.py` on `127.0.0.1` otherwise), waits until both build
-IDs are indexed, and records twice into isolated `--buildid-dir` directories
-with explicit `PERF_CONFIG=/dev/null` and cleared `DEBUGINFOD_URLS` for the
-control. It verifies that the control fails to recover stripped callers while
-the `--debuginfod` replay recovers `c_shlib`, and runs `bin/dwfl-sources`
-directly against `DEBUGINFOD_URLS` if built. `RECORD_PERF` must be a `perf`
-binary built with `libdebuginfod` support (`HAVE_DEBUGINFOD_SUPPORT`).
-
-```sh
-RECORD_PERF=/usr/bin/perf PERF=/path/to/perf EVENT=cpu-clock:u tools/run-debuginfod.sh
-```
+The comparison checks the full user-space IP, symbol and DSO for every
+frame, including named callers. A separate `--hide-call-graph` pass counts
+samples by TID, nanosecond timestamp and occurrence. Missing or extra
+samples, different chains, failed reports and recordings where either
+run recovers no callers give a nonzero exit status. Matching chains can
+still skip a live frame. Use the scenario checks below to verify callers
+independently.
 
 ### Memory checking
 
@@ -1337,8 +1428,8 @@ make -C tools/perf O=/tmp/perf-asan DEBUG=1 LIBUNWIND=1 LIBUNWIND_DIR=/tmp/lu-as
 LD_LIBRARY_PATH=/tmp/lu-asan/lib tools/memcheck.py --perf /tmp/perf-asan/perf data/*.data
 
 # valgrind is slow; record a smaller set first
-ROUNDS=3 DATA=data-small PERF=/path/to/perf tools/run.sh
-tools/memcheck.py --valgrind --perf /path/to/perf data-small/*.data
+ROUNDS=3 DATA=data-small tools/run.sh
+tools/memcheck.py --valgrind --perf "$PERF" data-small/*.data
 ```
 
 ## TODO

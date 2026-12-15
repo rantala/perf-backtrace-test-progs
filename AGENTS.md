@@ -82,7 +82,8 @@ A new fixture usually touches all of these (see e.g. commits `1d1134f`,
    `tools/run.sh` (standalone cross-arch binaries, opt-in cases).
 6. `README.md`: a table row or section with the `make` and `SCENARIO=...
    tools/run.sh` commands, and an updated program count or target list
-   where one exists.
+   where one exists. Update the Architecture support table when coverage
+   for an architecture changes.
 7. Unit tests in `tools/test_*.py` when tool logic changes.
 
 ## Fixture design rules
@@ -101,8 +102,9 @@ These come from the review history of the existing checks.
 - The default mode of `compare.py` demands full ground-truth recovery
   from both backends, so fixes in perf, libunwind or elfutils show up
   immediately. Record known current-backend behavior only in
-  `KNOWN_DIVERGENCES` (used with `--expect-current`) and list it in the
-  README paragraph about `--expect-current`.
+  `KNOWN_DIVERGENCES`, or `EMPTY_CHAIN_DIVERGENCES` for bounded-stop
+  scenarios (both used with `--expect-current`), and list it in the
+  `--expect-current` paragraph under "Scenario checks" in the README.
 - Do not weaken a check to make a currently failing unwinder pass. A
   fixture that exposes a bug is expected to fail until the bug is fixed.
 - Keep the stack dump in mind: the default recording uses
@@ -121,6 +123,10 @@ These come from the review history of the existing checks.
 - README prose: short, plain sentences describing what a fixture
   exercises and how to run it. Do not put dated measurements, perf
   versions or "findings" in the README; those belong in commit messages.
+  The exception is the "TODO or decision" column title of the
+  Architecture support table, which gives the month the column was last
+  checked against upstream ("checked Dec 2026"). Update it when you
+  recheck the column.
   Remove a TODO item once it is done.
 
 ## Commits
