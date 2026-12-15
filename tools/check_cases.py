@@ -57,6 +57,41 @@ def function_ranges(binary):
     }
 
 
+def eh_hdr_table(binary):
+    """Return (fde_count, entries, room) of a udata4/datarel-sdata4 .eh_frame_hdr.
+
+    entries holds the (initial_location, FDE address) pairs that fit in the
+    section, and room is how many pairs fit.
+    """
+    secs = subprocess.check_output(["readelf", "-WS", binary], text=True)
+    m = re.search(
+        r"^\s*\[\s*\d+\]\s+\.eh_frame_hdr\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", secs, re.M
+    )
+    if not m:
+        return 0, [], 0
+    va, off, size = (int(v, 16) for v in m.groups())
+    data = binary.read_bytes()[off : off + size]
+    if data[:4] != bytes([1, 0x1B, 0x03, 0x3B]):
+        return 0, [], 0
+    count = int.from_bytes(data[8:12], "little")
+    room = (size - 12) // 8
+    entries = [
+        (va + int.from_bytes(data[pos : pos + 4], "little", signed=True),
+         va + int.from_bytes(data[pos + 4 : pos + 8], "little", signed=True))
+        for pos in range(12, 12 + 8 * min(count, room), 8)
+    ]
+    return count, entries, room
+
+
+def cie_block(raw_frames, lo, hi):
+    """Return the `readelf -wfN` text of the CIE used by the FDE covering [lo, hi)."""
+    for cie, start, end in re.findall(r" FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", raw_frames):
+        if (int(start, 16), int(end, 16)) == (lo, hi):
+            m = re.search(rf"^{cie} [0-9a-f]+ [0-9a-f]+ CIE\n(.*?)(?:\n\n|\Z)", raw_frames, re.M | re.S)
+            return m[1] if m else ""
+    return ""
+
+
 def check_overlap(binary, check):
     symbols = function_ranges(binary)
     start, _ = symbols["bridge"]
@@ -269,6 +304,32 @@ def main():
         errors.append(f"{omit}: missing .eh_frame_hdr or .eh_frame section")
     check(subprocess.run([omit, "1"], capture_output=True).returncode == 0, f"{omit}: smoke run failed")
 
+    # The patched search tables differ from the control only in the entries
+    # for leaf and bridge (the last two FDEs) or in fde_count.
+    hdr_tables = {name: eh_hdr_table(args.bin / f"eh-hdr-{name}") for name in ("control", "unsorted", "short", "long")}
+    hdr_syms = function_ranges(args.bin / "eh-hdr-control")
+    ctrl_count, ctrl_entries, ctrl_room = hdr_tables["control"]
+    check(
+        ctrl_count == ctrl_room
+        and ctrl_entries == sorted(ctrl_entries)
+        and [loc for loc, _ in ctrl_entries[-2:]] == [hdr_syms["leaf"][0], hdr_syms["bridge"][0]],
+        f"eh-hdr-control: expected a full sorted table ending with leaf and bridge, got {ctrl_entries}",
+    )
+    swapped = ctrl_entries[:-2] + ctrl_entries[-1:] + ctrl_entries[-2:-1]
+    for name, (count, entries, room), ok in (
+        ("unsorted", hdr_tables["unsorted"], lambda c, e: c == ctrl_count and e == swapped),
+        ("short", hdr_tables["short"], lambda c, e: c == ctrl_count - 1 and e == ctrl_entries[:-1]),
+        ("long", hdr_tables["long"], lambda c, e: c == ctrl_count + 4 and c > ctrl_room and e == ctrl_entries),
+    ):
+        check(ok(count, entries), f"eh-hdr-{name}: unexpected fde_count {count} or table {entries}")
+    hdr_ids = set()
+    for name in hdr_tables:
+        binary = args.bin / f"eh-hdr-{name}"
+        build_id = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", binary], text=True))
+        hdr_ids.add(build_id[1] if build_id else None)
+        check(subprocess.run([binary, "1"], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
+    check(None not in hdr_ids and len(hdr_ids) == len(hdr_tables), f"eh-hdr-*: expected distinct build IDs, got {hdr_ids}")
+
     d64 = args.bin / "cfi-dwarf64"
     d64_eh, _, d64_dbg = subprocess.check_output(["objdump", "-WFN", d64], text=True).partition(
         "Contents of the .debug_frame section:"
@@ -390,6 +451,51 @@ def main():
             )
     else:
         errors.append(f"{enc_bin}: missing .debug_frame section")
+    for fn, tokens in (
+        ("cfi_expr_mod", (
+            "DW_CFA_def_cfa_expression (DW_OP_breg7 (rsp): 0; DW_OP_const1s: -4; "
+            "DW_OP_const1u: 52; DW_OP_mod; DW_OP_plus_uconst: 36; DW_OP_plus)",
+        )),
+        ("cfi_expr_div_zero", ("DW_OP_lit0; DW_OP_div",)),
+        ("cfi_expr_mod_zero", ("DW_OP_lit0; DW_OP_mod",)),
+        ("cfi_data_align_inner", (
+            "DW_CFA_offset_extended_sf: r6 (rbp) at cfa-16",
+            "DW_CFA_def_cfa_offset_sf: 48",
+        )),
+    ):
+        blk = fde_block(enc_frames, *enc_syms[fn])
+        for token in tokens:
+            check(token in blk, f"{enc_bin}: {fn} FDE missing {token}")
+    # Each function must use its own CIE, with the field and return address
+    # rule the scenario is about.
+    for fn, tokens in (
+        ("cfi_code_align", (
+            "Code alignment factor: 4", "Data alignment factor: -8", "Return address column: 16",
+            "DW_CFA_offset: r16 (rip) at cfa-8",
+        )),
+        ("cfi_ra_column", (
+            "Code alignment factor: 1", "Data alignment factor: -8", "Return address column: 11",
+            "DW_CFA_offset: r11 (r11) at cfa-8",
+        )),
+        ("cfi_data_align_inner", (
+            "Code alignment factor: 1", "Data alignment factor: 8", "Return address column: 16",
+            "DW_CFA_offset_extended_sf: r16 (rip) at cfa-8",
+        )),
+    ):
+        cie = cie_block(enc_frames, *enc_syms[fn])
+        for token in tokens:
+            check(token in cie, f"{enc_bin}: {fn} CIE missing {token}")
+    ra_frames = cie_block(enc_frames, *enc_syms["cfi_ra_column"]) + fde_block(enc_frames, *enc_syms["cfi_ra_column"])
+    for token in ("r16", "DW_CFA_undefined", "DW_CFA_same_value", "DW_CFA_register"):
+        check(token not in ra_frames, f"{enc_bin}: cfi_ra_column CIE or FDE must not contain {token}")
+    # The scaled and signed rules must give the real frame size at each call,
+    # and data_align must save %rbp below the CFA.
+    for fn in ("cfi_code_align", "cfi_ra_column", "cfi_data_align_inner"):
+        call = re.search(r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <spin>$", disassemble(enc_bin, fn), re.M)
+        row = frame_row(enc_bin, int(call[1], 16)) if call else []
+        check(row and row[0] == "rsp+48", f"{enc_bin}: {fn} at call spin expected CFA rsp+48, got {row}")
+        if fn == "cfi_data_align_inner":
+            check("c-16" in row, f"{enc_bin}: {fn} at call spin expected %rbp at cfa-16, got {row}")
     for sc in (
         "restore",
         "loop_ok",
@@ -401,6 +507,12 @@ def main():
         "zpr_uleb",
         "sdata2",
         "aligned",
+        "expr_mod",
+        "div_zero",
+        "mod_zero",
+        "code_align",
+        "ra_column",
+        "data_align",
     ):
         res = subprocess.run([enc_bin, "1", sc], capture_output=True, text=True)
         check(res.returncode == 0, f"{enc_bin} {sc}: {res.stderr.strip()}")
@@ -833,6 +945,83 @@ def main():
     stress_fns = re.findall(r"\bstress_fn_\d{4}\b", stress_syms)
     check(len(stress_fns) >= 300, f"{stress}: expected >=300 stress_fn_* symbols, got {len(stress_fns)}")
     check(subprocess.run([stress, "1"], capture_output=True).returncode == 0, "cache-stress failed smoke run")
+
+    # libgcc-unwind: callbacks from libgcc_s's _Unwind_Backtrace and from the
+    # phase 1 search in _Unwind_RaiseException through a "zPR" personality.
+    lgu = args.bin / "libgcc-unwind"
+    lgu_dyn = subprocess.check_output(["readelf", "-dW", "--dyn-syms", lgu], text=True)
+    check("Shared library: [libgcc_s.so.1]" in lgu_dyn, f"{lgu}: expected libgcc_s.so.1 in DT_NEEDED")
+    for sym in ("_Unwind_Backtrace", "_Unwind_RaiseException"):
+        check(
+            re.search(rf"\bUND {sym}@", lgu_dyn),
+            f"{lgu}: {sym} must be imported from libgcc_s.so.1",
+        )
+    lgu_syms = function_ranges(lgu)
+    lgu_frames = subprocess.check_output(["readelf", "-wfN", lgu], text=True)
+    pers_lo, pers_hi = lgu_syms["personality_frame"]
+    pers_cie = None
+    for cie, lo, hi in re.findall(r" FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", lgu_frames):
+        if int(lo, 16) == pers_lo and int(hi, 16) == pers_hi:
+            pers_cie = re.search(rf"^{cie} [0-9a-f]+ [0-9a-f]+ CIE\n(.*?)\n\n", lgu_frames, re.M | re.S)
+    check(
+        pers_cie
+        and 'Augmentation:          "zPR"' in pers_cie[1]
+        and re.search(r"Augmentation data:\s+9b ", pers_cie[1]),
+        f"{lgu}: personality_frame needs a zPR CIE with an indirect pcrel personality (0x9b)",
+    )
+    for caller, callee in (
+        ("bt_callback", "spin"),
+        ("search_personality", "spin"),
+        ("raise_outer", "personality_frame"),
+        ("personality_frame", "raise_inner"),
+    ):
+        check(
+            re.search(rf"\bcallq?\s+[0-9a-f]+ <{callee}>", disassemble(lgu, caller)),
+            f"{lgu}: {caller} must call {callee}",
+        )
+    for sc in ("unwind_backtrace", "unwind_search"):
+        res = subprocess.run([lgu, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{lgu} {sc}: {res.stderr.strip()}")
+
+    # ifunc-lazy: an IFUNC in libifunc-impl.so bound lazily through the PLT of
+    # libifunc-user.so, which must not request immediate binding.
+    impl, user = args.bin / "libifunc-impl.so", args.bin / "libifunc-user.so"
+    check(
+        re.search(r"\bIFUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+ifunc_target$",
+                  subprocess.check_output(["readelf", "-sW", "--dyn-syms", impl], text=True), re.M),
+        f"{impl}: ifunc_target must be an exported STT_GNU_IFUNC symbol",
+    )
+    user_relocs = subprocess.check_output(["readelf", "-rW", user], text=True)
+    user_dyn = subprocess.check_output(["readelf", "-dW", user], text=True)
+    check(
+        re.search(r"R_X86_64_JUMP_SLOT\s+0+\s+ifunc_target \+ 0", user_relocs)
+        and "BIND_NOW" not in user_dyn
+        and not re.search(r"\(FLAGS_1\).*\bNOW\b", user_dyn),
+        f"{user}: expected a lazily bound PLT slot for ifunc_target",
+    )
+    env = {k: v for k, v in os.environ.items() if k != "LD_BIND_NOW"}
+    for sc in ("ifunc_lazy", "ifunc_eager"):
+        res = subprocess.run([args.bin / "ifunc-lazy", "2", sc], capture_output=True, text=True, env=env)
+        check(res.returncode == 0, f"ifunc-lazy {sc}: {res.stderr.strip()}")
+
+    # Position-independent program and shared library linked at non-zero bases.
+    for binary, base in (
+        (args.bin / "c-gcc-O2-base-exe", 0x10000000),
+        (args.bin / "libwork-gcc-O2-base.so", 0x20000000),
+    ):
+        headers = subprocess.check_output(["readelf", "-hlW", binary], text=True)
+        loads = re.findall(r"^\s+LOAD\s+0x[0-9a-f]+ 0x([0-9a-f]+)", headers, re.M)
+        check(
+            re.search(r"Type:\s+DYN ", headers) and loads and int(loads[0], 16) == base,
+            f"{binary}: expected ET_DYN with the first PT_LOAD at {base:#x}",
+        )
+    for name, lib in (("c-gcc-O2-base-exe", "libwork-gcc-O2-lld.so"), ("c-gcc-O2-base-dso", "libwork-gcc-O2-base.so")):
+        check(
+            f"Shared library: [{lib}]" in subprocess.check_output(["readelf", "-dW", args.bin / name], text=True),
+            f"{name}: expected {lib} in DT_NEEDED",
+        )
+        res = subprocess.run([args.bin / name, "1", "c_shlib"], capture_output=True, text=True)
+        check(res.returncode == 0, f"{name} c_shlib: {res.stderr.strip()}")
 
     if errors:
         sys.exit("\n".join(errors))

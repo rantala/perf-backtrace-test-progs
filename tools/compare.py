@@ -127,6 +127,10 @@ SCENARIOS = {
     "zpr_uleb": ("spin", "cfi_zpr_uleb", "main"),
     "sdata2": ("spin", "cfi_sdata2", "main"),
     "aligned": ("spin", "cfi_aligned", "main"),
+    "expr_mod": ("spin", "cfi_expr_mod", "main"),
+    "code_align": ("spin", "cfi_code_align", "main"),
+    "ra_column": ("spin", "cfi_ra_column", "main"),
+    "data_align": ("spin", "cfi_data_align_inner", "cfi_data_align_outer", "main"),
     "expr_rip": ("spin", "cfi_expr_rip", "main"),
     "val_expr_rip": ("spin", "cfi_val_expr_rip", "main"),
     "val_expr_reg": ("spin", "cfi_val_expr_reg", "cfi_val_expr_reg_outer", "main"),
@@ -144,6 +148,16 @@ SCENARIOS = {
         "main",
     ),
     "noreturn_end": ("noreturn_spin", "noreturn_caller", "main"),
+    "unwind_backtrace": ("spin", "bt_callback", "_Unwind_Backtrace", "bt_outer", "main"),
+    "unwind_search": (
+        "spin",
+        "search_personality",
+        "_Unwind_RaiseException",
+        "raise_inner",
+        "personality_frame",
+        "raise_outer",
+        "main",
+    ),
     "ebp_zero_outer": (
         "spin",
         "x86_ebp_zero_outer",
@@ -151,6 +165,8 @@ SCENARIOS = {
         "scenario_ebp_zero_outer",
         "main",
     ),
+    "datarel": ("spin", "datarel_frame", "main"),
+    "pcrel": ("spin", "pcrel_frame", "main"),
     "setloc_debugframe": ("spin", "setloc_bridge", "setloc_outer", "main"),
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
@@ -161,8 +177,14 @@ SCENARIOS = {
         ("reuse_spin_b", "reuse_entry_b", "run_phase", "main"),
     ),
 }
+IFUNC_RESOLVER = ("ifunc_target", "ifunc_resolver", "ifunc_resolver (inlined)")
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),
+    # The IFUNC symbol's value is its resolver's address, so perf names the
+    # resolver frame ifunc_target, or after its DWARF name with inline
+    # expansion. A tuple lists the accepted spellings of one landmark.
+    "ifunc_lazy": ("ifunc_spin", IFUNC_RESOLVER, "ifunc_user_entry", "ifunc_round", "main"),
+    "ifunc_eager": ("ifunc_spin", IFUNC_RESOLVER, "ifunc_round", "main"),
     "sig_nested": ("sig_nested_spin", "sig_handler_b", "sig_handler_a", "sig_nested_outer", "main"),
     "fp_altstack": ("alt_spin", "high_bridge", "mid_caller"),
     "cpp_inlines": (
@@ -234,8 +256,16 @@ LANDMARK_SCENARIOS = {
 # or within the allowed frames without fabricating extra callers.
 BOUNDED_STOP_SCENARIOS = {
     "stack_over": ("spin", "cfi_expr_stack_over"),
+    "div_zero": ("spin", "cfi_expr_div_zero"),
+    "mod_zero": ("spin", "cfi_expr_mod_zero"),
     "swapcontext": ("ctx_spin", "ctx_entry", ("__start_context", "[unknown]")),
 }
+# Frames each backend must recover before it stops (default 1, the leaf).
+# The invalid rule belongs to the second frame, which the leaf's CFI reaches.
+BOUNDED_STOP_MIN_FRAMES = {"swapcontext": 2, "div_zero": 2, "mod_zero": 2}
+# Bounded-stop scenarios in which libunwind currently drops the whole chain
+# (allowed only with --expect-current).
+EMPTY_CHAIN_DIVERGENCES = ("stack_over", "div_zero", "mod_zero")
 # Optional per-backend expected chains when running with --expect-current to
 # verify documented current-backend divergences (default mode requires the full
 # ground-truth chain from both backends so fixes are detected immediately).
@@ -411,11 +441,13 @@ def report_landmarks(name, reports, sampled, expected, *, required=False):
                 continue
             roots += complete(frames)
             for index, landmark in enumerate(landmarks):
-                if landmark not in chain:
+                names = landmark if isinstance(landmark, tuple) else (landmark,)
+                if not any(function in names for function in chain):
                     break
                 reached[index] += 1
         counts = ", ".join(
-            f"{landmark} {count}/{len(keys)}" for landmark, count in zip(landmarks, reached)
+            f"{'/'.join(landmark) if isinstance(landmark, tuple) else landmark} {count}/{len(keys)}"
+            for landmark, count in zip(landmarks, reached)
         )
         print(f"  {style}: {counts}, stack root {roots}/{len(keys)}")
         if required and reached[-1] != len(keys):
@@ -589,7 +621,8 @@ def main():
     ap.add_argument(
         "--expect-current",
         action="store_true",
-        help="check documented current-backend divergences for scenarios in KNOWN_DIVERGENCES",
+        help="check documented current-backend divergences for scenarios in KNOWN_DIVERGENCES "
+        "and EMPTY_CHAIN_DIVERGENCES",
     )
     ap.add_argument(
         "--examples", type=int, default=1, help="example chains per pattern"
@@ -701,6 +734,8 @@ def main():
                             "cpp_inlines",
                             "cache_stress",
                             "newline_dso",
+                            "ifunc_lazy",
+                            "ifunc_eager",
                         ),
                     ):
                         checks_ok = False
@@ -723,12 +758,10 @@ def main():
                         print(f"{name} {style}: no samples in {leaf_sym}")
                         checks_ok = False
                         continue
-                    if args.scenario == "swapcontext":
-                        require_min = 2
-                    elif args.scenario == "stack_over" and args.expect_current and style == "libunwind":
-                        require_min = 0
-                    else:
-                        require_min = 1
+                    allow_empty = (
+                        args.scenario in EMPTY_CHAIN_DIVERGENCES and args.expect_current and style == "libunwind"
+                    )
+                    require_min = BOUNDED_STOP_MIN_FRAMES.get(args.scenario, 1)
                     bounded = 0
                     empty_cnt = 0
                     missing = 0
@@ -740,7 +773,7 @@ def main():
                         syms = tuple(frame[0] for frame in samples[key])
                         if not syms:
                             empty_cnt += 1
-                        matches = (
+                        matches = (not syms and allow_empty) or (
                             require_min <= len(syms) <= len(allowed_spec)
                             and all(
                                 (sym in exp if isinstance(exp, tuple) else sym == exp)

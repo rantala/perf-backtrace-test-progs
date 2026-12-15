@@ -63,6 +63,7 @@ individual case.
 | `c-gcc-O2-debugframe-mold-{split,objcopy}` | same mold-linked workload with `.debug_frame` in a native `.dbg` file or an objcopy `.debug` file |
 | `c-gcc-O2-no-eh-frame-hdr` | dynamic PIE and shared library with `.eh_frame` and no index |
 | `c-gcc-O2-cfi-{exe,dso}` | frame pointers in both objects, with CFI for workload code only in the executable (`exe`) or only in `libwork` (`dso`) |
+| `c-gcc-O2-base-{exe,dso}` | position-independent program (lld `--image-base`) or `libwork` (GNU ld `-Ttext-segment`) whose first `PT_LOAD` is at `0x10000000` or `0x20000000` instead of 0 |
 | `c-gcc-O2-sectionless-{bfd,mold}` | C workload and libwork in one executable with no section headers and a `PT_GNU_EH_FRAME` segment |
 | `c-gcc-O2-sstrip-{lld,static}` | `sstrip`-style post-link sectionless binaries (`tools/sstrip.py -z`) with trailing NUL truncation and non-zero `e_shentsize` |
 | `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |
@@ -89,6 +90,9 @@ individual case.
 | `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, two simultaneously mapped copies of `libplugin.so`, and an explicit `newline_dso` scenario with a space and newline in the DSO filename |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
+| `eh-hdr-{control,unsorted,short,long}` | non-PIE `mixed_cfi` program with an intact `.eh_frame_hdr` table, or with the table patched to be unsorted, to leave out the last FDE, or to count entries past its end |
+| `libgcc-unwind` | samples inside libgcc's `_Unwind_Backtrace` and in the phase 1 search of `_Unwind_RaiseException` |
+| `ifunc-lazy` | GNU IFUNC resolver run by the dynamic loader's lazy binding trampoline or, as the control, inside `dlopen(RTLD_NOW)` |
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
 (requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`, binutils,
@@ -97,7 +101,9 @@ and checks recursion, indirect virtual calls, callback frames, stack sizes,
 and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
 to verify which overlapping FDE the index selects. It exercises direct and
 explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
-cases, and verifies that `corner` reports a failed child exec.
+cases, and verifies that `corner` reports a failed child exec. It also
+decodes the patched `.eh_frame_hdr` tables and checks the lazily bound IFUNC
+slot and the non-zero load bases.
 These checks need no perf sampling permissions. GitHub Actions runs
 `check-cases`, `check-bolt`, `check-arch-edges`, `check-more-edges`,
 `check-m32-cases` and the Python unit tests on pushes and pull requests.
@@ -259,6 +265,7 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 | `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
 | `corner-gcc-O2-m32`, `corner-clang-O2-m32`, `corner-gcc-O2-fp-m32` | `corner` with i386 plugins in `bin/m32/` |
 | `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`), custom CFI-less RT/legacy signal restorers (`sa_restorer`), and a CFI-less FP frame with caller `%ebp == 0` (`ebp_zero_outer`) |
+| `datarel-m32` | `.eh_frame` FDE whose `initial_location` is `DW_EH_PE_datarel`, relative to the GOT (`DT_PLTGOT`) as in libgcc (`datarel`), and an identical function with a `DW_EH_PE_pcrel` FDE (`pcrel`) |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
 Ubuntu). `M32` replaces the default `-m32` flag, for example to add
@@ -269,6 +276,8 @@ make m32-cases
 PERF=/path/to/perf tools/run.sh c-gcc-O2 c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32
 PERF=/path/to/perf SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
 make check-m32-cases
+PERF=/path/to/perf SCENARIO=pcrel tools/run.sh datarel-m32
+PERF=/path/to/perf SCENARIO=datarel tools/run.sh datarel-m32
 PERF=/path/to/perf SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
     c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32
 ```
@@ -400,6 +409,9 @@ make check-more-edges
 - `edge-armhf-exidx` leaves `before_exidx` before the first `.ARM.exidx` entry, the hole glibc has at the start of armhf `.text`.
 - `edge-armhf-interwork` transitions `arm_outer` (ARM) -> `thumb_mid` (Thumb-2, 8-byte-aligned `.pad #28` / `.save {r4, r5, lr}`, odd symtab address with even `.ARM.exidx` entry) -> `arm_leaf` (ARM) via `blx`.
 - `edge-x32` is ELFCLASS32 and `EM_X86_64`. `qemu-i386` rejects it. perf must not use the i386 unwinder.
+  A full x32 workload (`-mx32` with libc) is intentionally left out. It
+  would need x32 libc packages and a kernel with `CONFIG_X86_X32_ABI`
+  enabled at boot, which distribution kernels usually do not provide.
 - `edge-aarch64-gcs` stores `x30` with `gcsstr`. The guarded control stack is outside the ordinary stack dump. qemu-aarch64 raises SIGILL on that instruction.
 - `edge-aarch64-sve` spills scalable vectors across a call to `sve_leaf`.
   The CFA in `sve_frame` depends on the vector length register (VG, r46).
@@ -586,8 +598,8 @@ swapped FDE order in `.eh_frame`, exposing linear-scan order sensitivity.
 
 #### `.eh_frame_hdr` and CFI container edges
 
-Four fixtures using `SCENARIO=mixed_cfi` (`leaf → bridge → outer → main`)
-isolate table-container edge cases found in `libdw` and `libunwind`:
+These fixtures use `SCENARIO=mixed_cfi` (`leaf → bridge → outer → main`)
+to isolate table-container edge cases found in `libdw` and `libunwind`:
 
 - `eh-split-phdr-control` and `eh-split-phdr-sstrip` link `.eh_frame` at a
   separate `PT_LOAD` segment (`vaddr - offset` differs from `.eh_frame_hdr`).
@@ -597,6 +609,14 @@ isolate table-container edge cases found in `libdw` and `libunwind`:
 - `eh-omit-table` patches `.eh_frame_hdr` (`tools/patch_eh_hdr.py`) with
   `DW_EH_PE_omit` (`0xff`) for both FDE count and table encoding, requiring a
   fallback from the header to a linear `.eh_frame` scan.
+- `eh-hdr-unsorted`, `eh-hdr-short` and `eh-hdr-long` patch the search table
+  of `eh-hdr-control` (`tools/patch_eh_hdr.py --mode`). `leaf` and `bridge`
+  are the last two table entries. `unsorted` swaps them, `short` decrements
+  `fde_count` so that `bridge` is not in the table, and `long` adds four to
+  `fde_count`, so the table claims entries past the end of the section. The
+  `.eh_frame` records are intact, so an unwinder can still recover every
+  frame by checking each table result against the FDE and scanning
+  `.eh_frame`.
 - `fde-zero-range` emits an unindexed `.eh_frame` with a zero-length
   (`start == end`) FDE immediately before the live FDE covering `bridge`.
 - `cfi-dwarf64` encodes `bridge`'s CFI only in a 64-bit DWARF v4
@@ -604,8 +624,10 @@ isolate table-container edge cases found in `libdw` and `libunwind`:
 
 ```sh
 make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
-    bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64
+    bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64 \
+    bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long
 SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
+SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
 ```
 
 #### DWARF expressions, exotic CFA opcodes, and `noreturn` function ends
@@ -640,6 +662,18 @@ SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-ran
     legacy non-`z` `"eh"` augmentation, `"zPR"` with `DW_EH_PE_uleb128`
     personality, `DW_EH_PE_sdata2`, and `DW_EH_PE_aligned` starting at
     `4 mod 8` (decoded cleanly by `libdw`, mis-decoded by GNU `readelf`).
+  - `code_align`, `ra_column`, `data_align`: hand-written `.eh_frame` CIEs
+    with `code_alignment_factor` 4 (both `advance_loc` deltas scaled),
+    `return_address_register` 11 (`%r11`, with no rule for `%rip`), and
+    `data_alignment_factor` +8. The last needs negative factored offsets,
+    which only `DW_CFA_offset_extended_sf` encodes, scales
+    `DW_CFA_def_cfa_offset_sf` by +8, and clears `%rbp` so that
+    `cfi_data_align_outer`'s rbp-based CFA depends on the saved slot.
+  - `expr_mod`: CFA expression `rsp + ((-4) mod 52) + 36`. `DW_OP_mod` on
+    the generic type is unsigned, as in libgcc, and gives `rsp + 48`.
+  - `div_zero`, `mod_zero`: invalid CFA expressions dividing by zero with
+    `DW_OP_div` and `DW_OP_mod`. Each backend must keep the sample and stop
+    after `cfi_expr_div_zero` or `cfi_expr_mod_zero` without trapping.
 - `cfi-reg-expr` exercises register/value DWARF expressions and multi-hop
   `DW_CFA_register` chains:
   - `expr_rip`: `DW_CFA_expression` for `%rip` pointing to a relocated return
@@ -662,7 +696,8 @@ SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-ran
 ```sh
 make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
-for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned; do
+for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
+        expr_mod div_zero mod_zero code_align ra_column data_align; do
     SCENARIO=$s tools/run.sh cfi-encoding-edge
 done
 for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do
@@ -672,8 +707,9 @@ SCENARIO=noreturn_end tools/run.sh noreturn-end
 ```
 
 Pass `--expect-current` to `tools/compare.py` on known-divergence scenarios
-(`skip_end`, `steps_over`, `stack_mid`, `stack_over`, `zpr_uleb`, `ebp_zero_outer`,
-`ppc_local`, `noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg`, `reg_chain`)
+(`skip_end`, `steps_over`, `stack_mid`, `stack_over`, `div_zero`, `mod_zero`,
+`zpr_uleb`, `ebp_zero_outer`, `ppc_local`, `noncontig_dso`, `dso_reuse`,
+`val_expr_reg_opreg`, `reg_chain`)
 to assert the documented current-backend behavior instead of full ground-truth
 recovery.
 
@@ -993,6 +1029,64 @@ runner loads the module with `LD_AUDIT` and sets `LD_BIND_NOW` for
 make bin/audit-plt
 PERF=/path/to/perf SCENARIO=audit_lazy tools/run.sh audit-plt
 PERF=/path/to/perf SCENARIO=audit_eager tools/run.sh audit-plt
+```
+
+### IFUNC resolvers under the dynamic loader
+
+`make bin/ifunc-lazy` builds a program that `dlopen()`s
+`libifunc-user.so` in each round, calls it and `dlclose()`s it again. The
+library calls `ifunc_target`, a GNU indirect function in
+`libifunc-impl.so` whose resolver spins. In `ifunc_lazy` the library is
+opened with `RTLD_LAZY` and linked with `-z lazy`, so the first call jumps
+from the PLT into the loader's lazy binding trampoline
+(`_dl_runtime_resolve_*`), which realigns the stack to save the vector
+registers before `_dl_fixup` runs the resolver. In the `ifunc_eager`
+control, `RTLD_NOW` runs the resolver during `dlopen()`. The runner unsets
+`LD_BIND_NOW`.
+
+```sh
+make bin/ifunc-lazy
+PERF=/path/to/perf SCENARIO=ifunc_lazy tools/run.sh ifunc-lazy
+PERF=/path/to/perf SCENARIO=ifunc_eager tools/run.sh ifunc-lazy
+```
+
+For samples in `ifunc_spin`, the report counts recovery of the resolver
+(named `ifunc_target`, the IFUNC symbol whose value is the resolver's
+address, or `ifunc_resolver` when perf expands inline frames from debug
+info), `ifunc_user_entry` past the loader frames in the lazy case,
+`ifunc_round` and `main`.
+
+### Inside libgcc's unwinder
+
+`make bin/libgcc-unwind` builds a program that spins in callbacks from
+libgcc's own unwinder in `libgcc_s.so.1`. In `unwind_backtrace`,
+`_Unwind_Backtrace` calls the trace callback. In `unwind_search`, an
+assembly frame whose `"zPR"` CIE names a C personality routine lies between
+the caller and `_Unwind_RaiseException`. The phase 1 search calls the
+routine, which spins and continues the search. No frame handles the
+exception, so `_Unwind_RaiseException` returns to its caller.
+
+```sh
+make bin/libgcc-unwind
+SCENARIO=unwind_backtrace tools/run.sh libgcc-unwind
+SCENARIO=unwind_search tools/run.sh libgcc-unwind
+```
+
+Both scenarios require every caller from `spin` through the libgcc frame to
+`main`.
+
+### Non-zero load base
+
+`c-gcc-O2-base-exe` and `c-gcc-O2-base-dso` run the C workload with the
+program or `libwork` linked at a non-zero base, so the load bias differs
+from the mapping start. GNU ld turns a PIE with a non-zero text segment
+into `ET_EXEC`, so the program is linked with lld, and `c-gcc-O2-lld` is
+its control. `c-gcc-O2` is the control for the library.
+
+```sh
+make bin/c-gcc-O2 bin/c-gcc-O2-lld bin/c-gcc-O2-base-exe bin/c-gcc-O2-base-dso
+SCENARIO=c_shlib tools/run.sh c-gcc-O2-lld c-gcc-O2-base-exe
+SCENARIO=c_shlib tools/run.sh c-gcc-O2 c-gcc-O2-base-dso
 ```
 
 ### Plugin constructor and destructor

@@ -1,13 +1,25 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
-from compare import baseline_summary, check_baseline, classify, complete, fmt, landmark_function, parse
+from compare import (
+    IFUNC_RESOLVER,
+    baseline_summary,
+    check_baseline,
+    classify,
+    complete,
+    fmt,
+    landmark_function,
+    parse,
+    report_landmarks,
+)
 
 
 class CompareTest(unittest.TestCase):
@@ -18,6 +30,23 @@ class CompareTest(unittest.TestCase):
                     self.assertEqual(
                         landmark_function((symbol + suffix, "go-preempt", 0)), symbol
                     )
+
+    def test_landmark_accepts_any_listed_spelling_in_order(self):
+        expected = ("ifunc_spin", IFUNC_RESOLVER, "ifunc_round", "main")
+        chains = {
+            "target": ("ifunc_spin", "ifunc_target", "ifunc_round", "main"),
+            "inlined": ("ifunc_spin", "ifunc_resolver (inlined)", "_dl_fixup", "ifunc_round", "main"),
+            "skipped": ("ifunc_spin", "ifunc_round", "main"),
+            "reordered": ("ifunc_spin", "ifunc_round", "ifunc_target", "main"),
+        }
+        for label, chain in chains.items():
+            frames = [(symbol, "prog", 0) for symbol in chain]
+            sampled = {("1", 1.0, 0): frames}
+            with self.subTest(label=label), redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    report_landmarks("prog", {"libdw": (sampled, 0.0)}, sampled, expected, required=True),
+                    label in ("target", "inlined"),
+                )
 
     def test_python_uses_the_native_leaf_to_count_jit_trampoline_recovery(self):
         stub = """#!/usr/bin/env python3
@@ -562,6 +591,38 @@ print('    401030 _start (/tmp/prog)')
         res = subprocess.run([*cmd[:-1], "--expect-current", cmd[-1]], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("missing 1 sample(s)", res.stdout)
+
+    def test_bounded_stop_requires_the_faulting_frame(self):
+        # div_zero's invalid rule belongs to its second frame, so a backend
+        # that stops at the leaf has not reached it.
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "if '--hide-call-graph' in sys.argv:\n"
+            "    print('123 1.0:    401000 spin (/tmp/prog)')\n"
+            "    sys.exit(0)\n"
+            "print('123 1.0:')\n"
+            "print('    401000 spin (/tmp/prog)')\n"
+            "if 'libdw' in Path(os.environ['PERF_CONFIG']).read_text():\n"
+            "    print('    401010 cfi_expr_div_zero (/tmp/prog)')\n"
+        )
+        self.perf.chmod(0o755)
+        cmd = [
+            sys.executable,
+            str(Path(__file__).with_name("compare.py")),
+            "--perf",
+            str(self.perf),
+            "--scenario",
+            "div_zero",
+            "prog.data",
+        ]
+        for extra in ((), ("--expect-current",)):
+            with self.subTest(extra=extra):
+                res = subprocess.run([*cmd[:-1], *extra, cmd[-1]], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn("prog libunwind: 0/1 samples stopped cleanly", res.stdout)
+                self.assertIn("prog libdw: 1/1 samples stopped cleanly", res.stdout)
 
     def test_expect_current_checks_known_divergence(self):
         self.perf.write_text(

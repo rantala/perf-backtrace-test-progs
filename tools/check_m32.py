@@ -65,6 +65,99 @@ def check_corner(binary, symbol):
         sys.exit(f"{binary}: expected i386 plugin path $ORIGIN/m32")
 
 
+def leb128(data, pos, signed=False):
+    value = shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            break
+    if signed and byte & 0x40:
+        value -= 1 << shift
+    return value, pos
+
+
+# Initial instructions of both CIEs: DW_CFA_def_cfa %esp+4, %eip at cfa-4.
+DATAREL_CIE_INSNS = bytes((0x0C, 4, 4, 0x88, 1))
+# FDE instructions: DW_CFA_def_cfa_offset 32 after the allocation and 4
+# after the release.
+DATAREL_FDE_OFFSETS = (32, 4)
+
+
+def cfa_offsets(insns):
+    """Return the DW_CFA_def_cfa_offset operands, skipping advances and nops.
+
+    Any other opcode ends the list with a marker so the comparison fails.
+    """
+    offsets, pos = [], 0
+    while pos < len(insns):
+        op = insns[pos]
+        if op & 0xC0 == 0x40 or op == 0:  # DW_CFA_advance_loc, DW_CFA_nop
+            pos += 1
+        elif op == 0x0E:  # DW_CFA_def_cfa_offset
+            value, pos = leb128(insns, pos + 1)
+            offsets.append(value)
+        else:
+            offsets.append(f"opcode {op:#x}")
+            break
+    return tuple(offsets)
+
+
+def check_datarel(binary):
+    """Decode the datarel and pcrel FDEs of datarel-m32 by hand.
+
+    The datarel initial_location is relative to DT_PLTGOT (the GOT), the data
+    base libgcc uses for i386 .eh_frame. GNU readelf does not apply it.
+    """
+    check_elf_header(binary, "m32")
+    sections = output("readelf", "-WS", binary)
+    eh = re.search(r"\]\s+\.eh_frame\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", sections)
+    got = re.search(r"\(PLTGOT\)\s+(0x[0-9a-f]+)", output("readelf", "-dW", binary))
+    if not eh or not got:
+        sys.exit(f"{binary}: missing .eh_frame or DT_PLTGOT")
+    eh_va, eh_off, eh_size = (int(v, 16) for v in eh.groups())
+    data = binary.read_bytes()[eh_off : eh_off + eh_size]
+    bases = {0x1B: None, 0x3B: int(got[1], 16)}  # pcrel, datarel (sdata4)
+    cies, fdes, pos = {}, set(), 0
+    while pos + 8 <= len(data):
+        length = int.from_bytes(data[pos : pos + 4], "little")
+        if length == 0:
+            break
+        body, end = pos + 4, pos + 4 + length
+        cie_id = int.from_bytes(data[body : body + 4], "little")
+        if cie_id == 0:
+            # Only version 1 "zR" CIEs, whose augmentation data is the
+            # FDE pointer encoding.
+            aug_end = data.index(b"\x00", body + 5)
+            if data[body + 4] == 1 and data[body + 5 : aug_end] == b"zR":
+                code, at = leb128(data, aug_end + 1)
+                align, at = leb128(data, at, signed=True)
+                ra = data[at]
+                aug_len, at = leb128(data, at + 1)
+                enc = data[at]
+                insns = data[at + aug_len : end].rstrip(b"\x00")
+                cies[pos] = (enc, (code, align, ra, insns))
+        else:
+            enc, fields = cies.get(body - cie_id, (None, None))
+            if enc in bases:
+                loc = body + 4
+                value = int.from_bytes(data[loc : loc + 4], "little", signed=True)
+                start = (bases[enc] if bases[enc] is not None else eh_va + loc) + value
+                size = int.from_bytes(data[loc + 4 : loc + 8], "little")
+                aug_len, at = leb128(data, loc + 8)
+                fdes.add((enc, start, start + size, fields, cfa_offsets(data[at + aug_len : end])))
+        pos = end
+    symbols = function_ranges(binary)
+    fields = (1, -4, 8, DATAREL_CIE_INSNS)
+    for enc, name in ((0x3B, "datarel_frame"), (0x1B, "pcrel_frame")):
+        if (enc, *symbols[name], fields, DATAREL_FDE_OFFSETS) not in fdes:
+            sys.exit(
+                f"{binary}: no FDE with encoding {enc:#x}, CIE fields {fields} and "
+                f"CFA offsets {DATAREL_FDE_OFFSETS} covering {name}"
+            )
+
 def main():
     directory = Path(sys.argv[1])
     for variant in ("", "-split", "-gz"):
@@ -75,7 +168,8 @@ def main():
         check_corner(directory / f"corner-{compiler}-m32", "scenario_dlopen")
     for plugin in ("a", "b"):
         check_corner(directory / "m32" / f"libplugin-{plugin}.so", "plugin_run")
-    print("i386 debug-frame and corner plugin checks passed.")
+    check_datarel(directory / "datarel-m32")
+    print("i386 debug-frame, corner plugin and datarel checks passed.")
 
 
 if __name__ == "__main__":

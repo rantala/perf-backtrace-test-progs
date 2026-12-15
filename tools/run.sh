@@ -63,6 +63,9 @@ if [ -n "$SCENARIO" ]; then
 			cfi-encoding-edge:stack_mid | cfi-encoding-edge:stack_over | \
 			cfi-encoding-edge:eh_aug | cfi-encoding-edge:zpr_uleb | \
 			cfi-encoding-edge:sdata2 | cfi-encoding-edge:aligned | \
+			cfi-encoding-edge:expr_mod | cfi-encoding-edge:div_zero | \
+			cfi-encoding-edge:mod_zero | cfi-encoding-edge:code_align | \
+			cfi-encoding-edge:ra_column | cfi-encoding-edge:data_align | \
 			cfi-reg-expr:expr_rip | cfi-reg-expr:val_expr_rip | \
 			cfi-reg-expr:val_expr_reg | cfi-reg-expr:val_expr_reg_opreg | \
 			cfi-reg-expr:reg_chain | \
@@ -88,24 +91,29 @@ if [ -n "$SCENARIO" ]; then
 			fde-overlap:fde_overlap | fde-zero-range:mixed_cfi | \
 			eh-split-phdr-control:mixed_cfi | eh-split-phdr-sstrip:mixed_cfi | \
 			eh-omit-table:mixed_cfi | cfi-dwarf64:mixed_cfi | cfi-edge:fde_boundary | \
+			eh-hdr-control:mixed_cfi | eh-hdr-unsorted:mixed_cfi | \
+			eh-hdr-short:mixed_cfi | eh-hdr-long:mixed_cfi | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
 			noncontig-dso:noncontig_dso | dso-reuse:dso_reuse | \
 			sig-nested:sig_nested | sig-nested:swapcontext | \
+			libgcc-unwind:unwind_backtrace | libgcc-unwind:unwind_search | \
 			dynamic-corner:newline_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			haskell:ghc_stack | swift-async:swift_async | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_shlib | \
-			c-gcc-O2-align8-buildid:c_shlib | \
+			c-gcc-O2-align8-buildid:c_shlib | c-gcc-O2-base-exe:c_shlib | c-gcc-O2-base-dso:c_shlib | \
+			c-gcc-O2-lld:c_shlib | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_shlib | \
 			c-*-m32:c_signal | c-*-m32:c_pthread | c-*-m32:c_shlib | \
-			edge-m32:ebp_zero_outer | \
+			edge-m32:ebp_zero_outer | datarel-m32:datarel | datarel-m32:pcrel | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
 			go-preempt:go_preempt | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \
 			audit-plt:audit_lazy | audit-plt:audit_eager | \
+			ifunc-lazy:ifunc_lazy | ifunc-lazy:ifunc_eager | \
 			nofile:nofile_file | nofile:nofile_remap_mremap | nofile:nofile_remap_fixed | \
 			nofile:nofile_memfd_dso | nofile:nofile_memfd_exec | nofile:nofile_memfd_exec_newid | \
 			skid:skid | \
@@ -230,6 +238,10 @@ for p in "$@"; do
 		pthread-cancel)
 			[ -z "$SCENARIO" ] || workload+=("${SCENARIO#pthread_}")
 			;;
+		ifunc-lazy)
+			workload=(env -u LD_BIND_NOW "${workload[@]}")
+			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
+			;;
 		fallback-edge)
 			case $SCENARIO in
 				proepi)
@@ -270,7 +282,7 @@ for p in "$@"; do
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | cfi-dwarf64 | noreturn-end | inlines-cpp | \
+		eh-split-phdr-* | eh-omit-table | eh-hdr-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")

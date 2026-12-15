@@ -3,7 +3,7 @@
 
 import unittest
 
-from patch_eh_hdr import DW_EH_PE_OMIT, find_eh_frame_hdr, patch_bytes
+from patch_eh_hdr import DW_EH_PE_OMIT, LONG_EXTRA, find_eh_frame_hdr, patch_bytes, retag_build_id
 
 SAMPLE_SECTIONS = """\
 Section Headers:
@@ -20,6 +20,49 @@ class PatchEhHdrTest(unittest.TestCase):
         patched = patch_bytes(buf, 8, 8)
         self.assertEqual(patched[8:12], bytes([1, 0x1B, DW_EH_PE_OMIT, DW_EH_PE_OMIT]))
         self.assertEqual(patched[12:], buf[12:])
+
+    def test_table_modes(self):
+        entries = [(0x10, 0x100), (0x20, 0x200), (0x30, 0x300)]
+        table = b"".join(
+            loc.to_bytes(4, "little") + fde.to_bytes(4, "little") for loc, fde in entries
+        )
+        hdr = bytes([1, 0x1B, 0x03, 0x3B]) + (0x40).to_bytes(4, "little") + (3).to_bytes(4, "little") + table
+        size = len(hdr)
+
+        unsorted = patch_bytes(hdr, 0, size, "unsorted")
+        self.assertEqual(unsorted[:20], hdr[:20])
+        self.assertEqual(unsorted[20:28], hdr[28:36])
+        self.assertEqual(unsorted[28:36], hdr[20:28])
+
+        short = patch_bytes(hdr, 0, size, "short")
+        self.assertEqual(int.from_bytes(short[8:12], "little"), 2)
+        self.assertEqual(short[12:], table)
+
+        long = patch_bytes(hdr, 0, size, "long")
+        self.assertEqual(int.from_bytes(long[8:12], "little"), 3 + LONG_EXTRA)
+        self.assertEqual(long[12:], table)
+
+    def test_table_modes_reject_other_encodings_and_counts(self):
+        hdr = bytes([1, 0x1B, 0x03, 0x3B, 0, 0, 0, 0]) + (1).to_bytes(4, "little") + bytes(8)
+        for mode in ("unsorted", "short"):
+            with self.assertRaises(ValueError):
+                patch_bytes(hdr, 0, len(hdr), mode)
+        udata8 = bytes([1, 0x1B, 0x04, 0x3B]) + bytes(20)
+        with self.assertRaises(ValueError):
+            patch_bytes(udata8, 0, len(udata8), "long")
+        with self.assertRaises(ValueError):
+            patch_bytes(hdr, 0, len(hdr), "bogus")
+
+    def test_retags_build_id_per_mode(self):
+        desc = bytes(range(1, 21))
+        note = (4).to_bytes(4, "little") + (20).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"GNU\x00" + desc
+        buf = b"\xaa" * 4 + note
+        ids = {retag_build_id(buf, 4, len(note), mode)[-20:] for mode in ("unsorted", "short", "long")}
+        self.assertEqual(len(ids), 3)
+        self.assertNotIn(desc, ids)
+        self.assertEqual(retag_build_id(buf, 4, len(note), "unsorted")[:-1], buf[:-1])
+        with self.assertRaises(ValueError):
+            retag_build_id(buf[:-1] + b"\x00" * 0, 4, len(note) - 5, "short")
 
     def test_rejects_missing_section_or_bad_version(self):
         with self.assertRaises(ValueError):

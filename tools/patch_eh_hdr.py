@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
-"""Patch a binary's .eh_frame_hdr to omit the FDE search table (DW_EH_PE_omit)."""
+"""Patch a binary's .eh_frame_hdr search table.
+
+omit:     set fde_count_enc and table_enc to DW_EH_PE_omit (no table)
+unsorted: swap the last two table entries, breaking the sort order
+short:    decrement fde_count, leaving the last FDE out of the table
+long:     claim LONG_EXTRA entries past the end of the table
+
+The table modes also change the last byte of the GNU build ID, so that perf's
+build-ID cache cannot confuse a patched copy with the original binary.
+"""
 
 import argparse
 import os
@@ -12,6 +21,10 @@ import tempfile
 from pathlib import Path
 
 DW_EH_PE_OMIT = 0xFF
+DW_EH_PE_UDATA4 = 0x03
+DW_EH_PE_DATAREL_SDATA4 = 0x3B
+MODES = ("omit", "unsorted", "short", "long")
+LONG_EXTRA = 4
 PTR_ENC_SIZES = {
     0x00: 8,  # DW_EH_PE_absptr (64-bit ELF)
     0x02: 2,  # DW_EH_PE_udata2
@@ -21,6 +34,29 @@ PTR_ENC_SIZES = {
     0x0B: 4,  # DW_EH_PE_sdata4
     0x0C: 8,  # DW_EH_PE_sdata8
 }
+
+
+def find_section(readelf_sections, name):
+    """Return (file_offset, size) for section name from `readelf -WS` output, or None."""
+    m = re.search(
+        rf"^\s*\[\s*\d+\]\s+{re.escape(name)}\s+\S+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)",
+        readelf_sections,
+        re.M,
+    )
+    return (int(m[1], 16), int(m[2], 16)) if m else None
+
+
+def retag_build_id(data, offset, size, mode):
+    """Return data with the last build ID byte of the note at offset XORed with the mode index."""
+    if size < 16 or offset + size > len(data):
+        raise ValueError(f"invalid .note.gnu.build-id range {offset:#x}+{size:#x}")
+    namesz, descsz, ntype = (int.from_bytes(data[offset + i : offset + i + 4], "little") for i in (0, 4, 8))
+    desc = offset + 12 + (namesz + 3) // 4 * 4
+    if ntype != 3 or data[offset + 12 : offset + 12 + namesz] != b"GNU\x00" or descsz == 0 or desc + descsz > offset + size:
+        raise ValueError("malformed GNU build ID note")
+    out = bytearray(data)
+    out[desc + descsz - 1] ^= MODES.index(mode)
+    return bytes(out)
 
 
 def find_eh_frame_hdr(readelf_sections):
@@ -53,8 +89,10 @@ def ptr_size_for_encoding(data, ptr_enc):
     return size
 
 
-def patch_bytes(data, offset, size):
-    """Return a patched copy with fde_count_enc and table_enc set to DW_EH_PE_omit."""
+def patch_bytes(data, offset, size, mode="omit"):
+    """Return a copy of data with the .eh_frame_hdr at offset patched for mode."""
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode}")
     if size < 4 or offset + size > len(data):
         raise ValueError(f"invalid .eh_frame_hdr range {offset:#x}+{size:#x}")
     if data[offset] != 1:
@@ -66,13 +104,33 @@ def patch_bytes(data, offset, size):
             f"truncated .eh_frame_hdr: size {size} < {4 + ptr_size} for eh_frame_ptr_enc {ptr_enc:#x}"
         )
     out = bytearray(data)
-    out[offset + 2] = DW_EH_PE_OMIT
-    out[offset + 3] = DW_EH_PE_OMIT
+    if mode == "omit":
+        out[offset + 2] = DW_EH_PE_OMIT
+        out[offset + 3] = DW_EH_PE_OMIT
+        return bytes(out)
+
+    count_enc, table_enc = data[offset + 2], data[offset + 3]
+    if count_enc != DW_EH_PE_UDATA4 or table_enc != DW_EH_PE_DATAREL_SDATA4:
+        raise ValueError(
+            f"{mode} needs udata4 fde_count and datarel sdata4 table, got {count_enc:#x}/{table_enc:#x}"
+        )
+    count_off = offset + 4 + ptr_size
+    table_off = count_off + 4
+    count = int.from_bytes(data[count_off:table_off], "little")
+    if count < 2 or table_off + 8 * count > offset + size:
+        raise ValueError(f"invalid fde_count {count} for .eh_frame_hdr size {size}")
+    if mode == "unsorted":
+        last = table_off + 8 * (count - 1)
+        out[last - 8 : last], out[last : last + 8] = data[last : last + 8], data[last - 8 : last]
+    else:
+        count += -1 if mode == "short" else LONG_EXTRA
+        out[count_off:table_off] = count.to_bytes(4, "little")
     return bytes(out)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--mode", choices=MODES, default="omit")
     ap.add_argument("binary", type=Path, help="ELF binary to patch in place")
     args = ap.parse_args()
     try:
@@ -80,7 +138,12 @@ def main():
         secs = subprocess.check_output(["readelf", "-WS", target], text=True)
         offset, size = find_eh_frame_hdr(secs)
         st = target.stat()
-        patched = patch_bytes(target.read_bytes(), offset, size)
+        patched = patch_bytes(target.read_bytes(), offset, size, args.mode)
+        if args.mode != "omit":
+            note = find_section(secs, ".note.gnu.build-id")
+            if not note:
+                raise ValueError("no .note.gnu.build-id to retag")
+            patched = retag_build_id(patched, *note, args.mode)
         fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
         try:
             with os.fdopen(fd, "wb") as fp:

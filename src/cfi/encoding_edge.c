@@ -13,6 +13,18 @@
  *   zpr_uleb:   "zPR" CIE with DW_EH_PE_uleb128 personality in .debug_frame
  *   sdata2:     "zR" CIE with DW_EH_PE_sdata2 16-bit FDE pointers in .debug_frame
  *   aligned:    "zR" CIE with DW_EH_PE_aligned FDE pointers starting at 4 mod 8
+ *   expr_mod:   CFA expression with DW_OP_mod on a negative (unsigned) operand
+ *   div_zero:   invalid CFA expression dividing by zero (DW_OP_div)
+ *   mod_zero:   invalid CFA expression dividing by zero (DW_OP_mod)
+ *   code_align: .eh_frame CIE with code_alignment_factor 4
+ *   ra_column:  .eh_frame CIE with return_address_register 11 (%r11)
+ *   data_align: .eh_frame CIE with data_alignment_factor +8 and
+ *               DW_CFA_offset_extended_sf / DW_CFA_def_cfa_offset_sf
+ *
+ * Expected chains: spin > cfi_<case> > main, except
+ *   restore:    spin > cfi_restore_inner > cfi_restore_outer > main
+ *   data_align: spin > cfi_data_align_inner > cfi_data_align_outer > main
+ *   div_zero, mod_zero, stack_over: stop after cfi_expr_<case>
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +53,12 @@ extern unsigned long cfi_eh_aug(unsigned long n);
 extern unsigned long cfi_zpr_uleb(unsigned long n);
 extern unsigned long cfi_sdata2(unsigned long n);
 extern unsigned long cfi_aligned(unsigned long n);
+extern unsigned long cfi_expr_mod(unsigned long n);
+extern unsigned long cfi_expr_div_zero(unsigned long n);
+extern unsigned long cfi_expr_mod_zero(unsigned long n);
+extern unsigned long cfi_code_align(unsigned long n);
+extern unsigned long cfi_ra_column(unsigned long n);
+extern unsigned long cfi_data_align_outer(unsigned long n);
 
 int main(int argc, char **argv)
 {
@@ -58,13 +76,20 @@ int main(int argc, char **argv)
 		{ "zpr_uleb", cfi_zpr_uleb },
 		{ "sdata2", cfi_sdata2 },
 		{ "aligned", cfi_aligned },
+		{ "expr_mod", cfi_expr_mod },
+		{ "div_zero", cfi_expr_div_zero },
+		{ "mod_zero", cfi_expr_mod_zero },
+		{ "code_align", cfi_code_align },
+		{ "ra_column", cfi_ra_column },
+		{ "data_align", cfi_data_align_outer },
 	};
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	size_t first = 0, end = sizeof(scenarios) / sizeof(scenarios[0]);
 
 	if (argc > 3) {
 		fprintf(stderr,
-			"Usage: %s [rounds [restore|loop_ok|skip_end|steps_over|stack_mid|stack_over|eh_aug|zpr_uleb|sdata2|aligned]]\n",
+			"Usage: %s [rounds [restore|loop_ok|skip_end|steps_over|stack_mid|stack_over|eh_aug|zpr_uleb|"
+			"sdata2|aligned|expr_mod|div_zero|mod_zero|code_align|ra_column|data_align]]\n",
 			argv[0]);
 		return 2;
 	}

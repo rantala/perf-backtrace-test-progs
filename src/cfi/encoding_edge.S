@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
-# Hand-crafted CIE pointer encoding, DW_CFA_restore, and DWARF expression
-# limit fixtures.
+# Hand-crafted CIE pointer encoding, non-default CIE field, DW_CFA_restore,
+# and DWARF expression limit fixtures.
 
 .text
 
@@ -208,6 +208,132 @@ cfi_aligned:
 .Lal_end:
 .size cfi_aligned, .-cfi_aligned
 
+# 11. DW_OP_mod on the generic (unsigned) type, as libgcc evaluates it:
+#     (2^64 - 4) mod 52 = 12, and rsp + 12 + 36 = rsp + 48. A signed modulus
+#     yields -4 and a CFA of rsp + 32.
+.globl cfi_expr_mod
+.type cfi_expr_mod,@function
+cfi_expr_mod:
+	.cfi_startproc
+	subq $40, %rsp
+	# DW_CFA_def_cfa_expression: breg7(rsp) 0; const1s -4; const1u 52; mod;
+	# plus_uconst 36; plus
+	.cfi_escape 0x0f, 10, \
+		0x77, 0x00, 0x09, 0xfc, 0x08, 52, 0x1d, 0x23, 36, 0x22
+	call spin
+	addq $40, %rsp
+	.cfi_def_cfa %rsp, 8
+	ret
+	.cfi_endproc
+.size cfi_expr_mod, .-cfi_expr_mod
+
+# 12-13. Invalid CFA expressions dividing by zero: rsp + 48 / 0 with DW_OP_div
+#     and rsp + 48 mod 0 with DW_OP_mod. An unwinder must reject the rule and
+#     stop after this frame instead of trapping or inventing a CFA.
+.globl cfi_expr_div_zero
+.type cfi_expr_div_zero,@function
+cfi_expr_div_zero:
+	.cfi_startproc
+	subq $40, %rsp
+	# DW_CFA_def_cfa_expression: breg7(rsp) 0; const1u 48; lit0; div; plus
+	.cfi_escape 0x0f, 7, 0x77, 0x00, 0x08, 48, 0x30, 0x1b, 0x22
+	call spin
+	addq $40, %rsp
+	.cfi_def_cfa %rsp, 8
+	ret
+	.cfi_endproc
+.size cfi_expr_div_zero, .-cfi_expr_div_zero
+
+.globl cfi_expr_mod_zero
+.type cfi_expr_mod_zero,@function
+cfi_expr_mod_zero:
+	.cfi_startproc
+	subq $40, %rsp
+	# DW_CFA_def_cfa_expression: breg7(rsp) 0; const1u 48; lit0; mod; plus
+	.cfi_escape 0x0f, 7, 0x77, 0x00, 0x08, 48, 0x30, 0x1d, 0x22
+	call spin
+	addq $40, %rsp
+	.cfi_def_cfa %rsp, 8
+	ret
+	.cfi_endproc
+.size cfi_expr_mod_zero, .-cfi_expr_mod_zero
+
+# 14-16. Functions covered only by the hand-crafted .eh_frame records at the
+#     end of this file. Instruction sizes are fixed so that the FDEs can use
+#     the offsets directly.
+#
+# 14. CIE code_alignment_factor 4: both advance_loc deltas are scaled by 4.
+#     An unwinder that ignores the factor applies the rsp+8 row during spin.
+.p2align 4
+.globl cfi_code_align
+.type cfi_code_align,@function
+cfi_code_align:
+	subq $40, %rsp			# 4 bytes
+.Lca_alloc:
+	call spin			# 5 bytes
+	nop				# pad to a multiple of 4
+	nop
+	nop
+	addq $40, %rsp
+.Lca_rest:
+	ret
+.Lca_end:
+.size cfi_code_align, .-cfi_code_align
+
+# 15. CIE return_address_register 11 (%r11) instead of 16 (%rip). The return
+#     address rule is DW_CFA_offset r11, and the CIE says nothing about %rip.
+.p2align 4
+.globl cfi_ra_column
+.type cfi_ra_column,@function
+cfi_ra_column:
+	subq $40, %rsp
+.Lrc_alloc:
+	call spin
+	addq $40, %rsp
+.Lrc_rest:
+	ret
+.Lrc_end:
+.size cfi_ra_column, .-cfi_ra_column
+
+# 16. CIE data_alignment_factor +8. Saved slots below the CFA then need
+#     negative factored offsets, which only DW_CFA_offset_extended_sf can
+#     encode, and DW_CFA_def_cfa_offset_sf is scaled by +8. The inner function
+#     clears %rbp, so its caller's rbp-based CFA depends on the saved slot.
+.globl cfi_data_align_outer
+.type cfi_data_align_outer,@function
+cfi_data_align_outer:
+	.cfi_startproc
+	pushq %rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset %rbp, -16
+	movq %rsp, %rbp
+	.cfi_def_cfa_register %rbp
+	subq $16, %rsp
+	call cfi_data_align_inner
+	leave
+	.cfi_def_cfa %rsp, 8
+	ret
+	.cfi_endproc
+.size cfi_data_align_outer, .-cfi_data_align_outer
+
+.p2align 4
+.globl cfi_data_align_inner
+.type cfi_data_align_inner,@function
+cfi_data_align_inner:
+	pushq %rbp
+.Lda_push:
+	xorl %ebp, %ebp
+	subq $32, %rsp
+.Lda_alloc:
+	call spin
+	addq $32, %rsp
+.Lda_free:
+	popq %rbp
+.Lda_pop:
+	ret
+.Lda_end:
+.size cfi_data_align_inner, .-cfi_data_align_inner
+
 .section .debug_frame,"",@progbits
 .balign 8
 
@@ -334,5 +460,103 @@ cfi_aligned:
 	.byte 0x0e, 8
 	.balign 8, 0
 .Lal_fde_end:
+
+.section .eh_frame,"a",@unwind
+
+# 14. code_alignment_factor 4.
+.Lca_cie:
+	.long .Lca_cie_end - .Lca_cie_body
+.Lca_cie_body:
+	.long 0			# CIE_id
+	.byte 1			# version
+	.asciz "zR"
+	.uleb128 4		# code_alignment_factor
+	.sleb128 -8		# data_alignment_factor
+	.byte 16		# return_address_register (%rip)
+	.uleb128 1
+	.byte 0x1b		# DW_EH_PE_pcrel | DW_EH_PE_sdata4
+	.byte 0x0c, 7, 8	# DW_CFA_def_cfa %rsp, 8
+	.byte 0x90, 1		# DW_CFA_offset %rip, -8
+	.p2align 3
+.Lca_cie_end:
+
+	.long .Lca_fde_end - .Lca_fde_body
+.Lca_fde_body:
+	.long . - .Lca_cie
+	.long cfi_code_align - .
+	.long .Lca_end - cfi_code_align
+	.uleb128 0
+	.byte 0x40 + (.Lca_alloc - cfi_code_align) / 4	# advance_loc 1 (4 bytes)
+	.byte 0x0e, 48
+	.byte 0x40 + (.Lca_rest - .Lca_alloc) / 4	# advance_loc 3 (12 bytes)
+	.byte 0x0e, 8
+	.p2align 3
+.Lca_fde_end:
+
+# 15. return_address_register 11.
+.Lrc_cie:
+	.long .Lrc_cie_end - .Lrc_cie_body
+.Lrc_cie_body:
+	.long 0
+	.byte 1
+	.asciz "zR"
+	.uleb128 1
+	.sleb128 -8
+	.byte 11		# return_address_register (%r11)
+	.uleb128 1
+	.byte 0x1b
+	.byte 0x0c, 7, 8	# DW_CFA_def_cfa %rsp, 8
+	.byte 0x8b, 1		# DW_CFA_offset %r11, -8
+	.p2align 3
+.Lrc_cie_end:
+
+	.long .Lrc_fde_end - .Lrc_fde_body
+.Lrc_fde_body:
+	.long . - .Lrc_cie
+	.long cfi_ra_column - .
+	.long .Lrc_end - cfi_ra_column
+	.uleb128 0
+	.byte 0x40 + (.Lrc_alloc - cfi_ra_column)
+	.byte 0x0e, 48
+	.byte 0x40 + (.Lrc_rest - .Lrc_alloc)
+	.byte 0x0e, 8
+	.p2align 3
+.Lrc_fde_end:
+
+# 16. data_alignment_factor +8.
+.Lda_cie:
+	.long .Lda_cie_end - .Lda_cie_body
+.Lda_cie_body:
+	.long 0
+	.byte 1
+	.asciz "zR"
+	.uleb128 1
+	.sleb128 8		# data_alignment_factor +8
+	.byte 16
+	.uleb128 1
+	.byte 0x1b
+	.byte 0x0c, 7, 8	# DW_CFA_def_cfa %rsp, 8
+	.byte 0x11, 16, 0x7f	# DW_CFA_offset_extended_sf %rip, -1 (-8)
+	.p2align 3
+.Lda_cie_end:
+
+	.long .Lda_fde_end - .Lda_fde_body
+.Lda_fde_body:
+	.long . - .Lda_cie
+	.long cfi_data_align_inner - .
+	.long .Lda_end - cfi_data_align_inner
+	.uleb128 0
+	.byte 0x40 + (.Lda_push - cfi_data_align_inner)
+	.byte 0x13, 2		# DW_CFA_def_cfa_offset_sf 2 (16)
+	.byte 0x11, 6, 0x7e	# DW_CFA_offset_extended_sf %rbp, -2 (-16)
+	.byte 0x40 + (.Lda_alloc - .Lda_push)
+	.byte 0x13, 6		# DW_CFA_def_cfa_offset_sf 6 (48)
+	.byte 0x40 + (.Lda_free - .Lda_alloc)
+	.byte 0x13, 2		# DW_CFA_def_cfa_offset_sf 2 (16)
+	.byte 0x40 + (.Lda_pop - .Lda_free)
+	.byte 0x13, 1		# DW_CFA_def_cfa_offset_sf 1 (8)
+	.byte 0xc6		# DW_CFA_restore %rbp
+	.p2align 3
+.Lda_fde_end:
 
 .section .note.GNU-stack,"",@progbits

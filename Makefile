@@ -63,19 +63,22 @@ MOLD_SPLIT := $(BIN)/c-gcc-O2-debugframe-mold-split
 MOLD_OBJCOPY := $(BIN)/c-gcc-O2-debugframe-mold-objcopy
 ICF := $(addprefix $(BIN)/icf-clang-,control gold lld mold)
 CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
+NONZERO_BASE := $(addprefix $(BIN)/c-gcc-O2-base-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
-EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64)
+EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long)
+EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64 \
+	eh-hdr-control) $(EH_HDR_PATCHED)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
 SECOND_RX := $(addprefix $(BIN)/second-rx-,segment control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
 M32_CORNER := $(addprefix $(BIN)/corner-,gcc-O2-m32 clang-O2-m32 gcc-O2-fp-m32)
 M32_CASES := $(M32_CORNER) $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc-O2-fp-m32 \
 	c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32 \
-	edge-m32)
+	edge-m32 datarel-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
 CROSS_ARCHES := aarch64 riscv64 armhf s390x loongarch64
@@ -88,9 +91,9 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
 	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress \
-	splitstack-gcc-control splitstack-gcc) \
+	libgcc-unwind ifunc-lazy splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
-	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(CFI_BRIDGES) \
+	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
 	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
@@ -105,7 +108,8 @@ check-m32-cases: m32-cases
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
-	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress cpp-gcc-O2 cpp-clang-O2 nofile) \
+	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress cpp-gcc-O2 cpp-clang-O2 nofile \
+	libgcc-unwind ifunc-lazy) $(NONZERO_BASE) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
@@ -229,6 +233,20 @@ $(BIN)/c-gcc-O2-cfi-exe: WORKLOAD_CFLAGS := $(CFLAGS-gcc-O2-fp)
 $(BIN)/c-gcc-O2-cfi-exe: $(BIN)/libwork-gcc-O2-fp-nocfi.so
 $(BIN)/c-gcc-O2-cfi-dso: WORKLOAD_CFLAGS := $(CFLAGS-gcc-O2-fp-nocfi)
 $(BIN)/c-gcc-O2-cfi-dso: $(BIN)/libwork-gcc-O2-fp.so
+
+# Position-independent objects whose first PT_LOAD is at a non-zero address:
+# the program in -base-exe (lld, as GNU ld makes a non-zero-based PIE ET_EXEC;
+# c-gcc-O2-lld with the same library is its control), libwork in -base-dso
+# (GNU ld; c-gcc-O2 is its control).
+$(BIN)/libwork-gcc-O2-base.so: src/c/libwork.c src/c/work.h | $(BIN)
+	gcc -O2 -g -fPIC -shared -Wl,-Ttext-segment=0x20000000 -Wl,-soname,$(@F) -o $@ $<
+
+$(BIN)/c-gcc-O2-base-exe: src/c/workload.c src/c/work.h $(BIN)/libwork-gcc-O2-lld.so
+	gcc -O2 -g -pthread -fuse-ld=lld -Wl,--image-base=0x10000000 -o $@ $< \
+		-L$(BIN) -l:libwork-gcc-O2-lld.so -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/c-gcc-O2-base-dso: src/c/workload.c src/c/work.h $(BIN)/libwork-gcc-O2-base.so
+	gcc -O2 -g -pthread -o $@ $< -L$(BIN) -l:libwork-gcc-O2-base.so -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/c-gcc-O2-static: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g -static -pthread -o $@ src/c/workload.c src/c/libwork.c
@@ -409,6 +427,9 @@ $(BIN)/cache-stress: build/cache-stress/stress.c | $(BIN)
 $(BIN)/edge-m32: src/x86/edge_main.c src/x86/edge.S | $(BIN)
 	gcc -O2 -g $(M32) -o $@ $^
 
+$(BIN)/datarel-m32: src/x86/datarel_main.c src/x86/datarel.S | $(BIN)
+	gcc -O2 -g $(M32) -o $@ $^
+
 $(BIN)/fp-stride-limit: STRIDE_FLAGS := -DSTRIDE=16384
 $(BIN)/fp-stride-over: STRIDE_FLAGS := -DSTRIDE=16400
 $(BIN)/fp-stride-control: STRIDE_FLAGS := -DSTRIDE=16400 -DWITH_CFI
@@ -461,8 +482,32 @@ $(BIN)/eh-omit-table: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c tools/pat
 	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $(filter %.c,$^)
 	python3 tools/patch_eh_hdr.py $@
 
+# A non-PIE mixed_cfi program with its .eh_frame_hdr table left intact or
+# patched so that bridge (the last FDE) and leaf are swapped, bridge is not
+# counted, or fde_count claims entries past the end of the section.
+$(BIN)/eh-hdr-control: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c | $(BIN)
+	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+$(EH_HDR_PATCHED): $(BIN)/eh-hdr-%: $(BIN)/eh-hdr-control tools/patch_eh_hdr.py | $(BIN)
+	cp $< $@
+	python3 tools/patch_eh_hdr.py --mode $* $@
+
 $(BIN)/cfi-dwarf64: src/cfi/driver.c src/cfi/leaf.c src/cfi/dwarf64.S | $(BIN)
 	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+# _Unwind_Backtrace and _Unwind_RaiseException come from libgcc_s.so.1.
+$(BIN)/libgcc-unwind: src/unwinder/workload.c src/unwinder/personality.S | $(BIN)
+	gcc -O2 -g -shared-libgcc -o $@ $^
+
+$(BIN)/libifunc-impl.so: src/ifunc/impl.c | $(BIN)
+	gcc -O2 -g -fPIC -shared -Wl,-soname,libifunc-impl.so -o $@ $<
+
+$(BIN)/libifunc-user.so: src/ifunc/user.c $(BIN)/libifunc-impl.so
+	gcc -O2 -g -fPIC -shared -Wl,-z,lazy -Wl,-soname,libifunc-user.so -o $@ $< \
+		-L$(BIN) -l:libifunc-impl.so
+
+$(BIN)/ifunc-lazy: src/ifunc/workload.c $(BIN)/libifunc-impl.so $(BIN)/libifunc-user.so
+	gcc -O2 -g -o $@ $< -L$(BIN) -l:libifunc-impl.so -Wl,-rpath,'$$ORIGIN'
 
 $(BIN)/cfi-cycle: src/c/cfi_cycle_main.c src/c/cfi_cycle.s | $(BIN)
 	gcc -O2 -g -o $@ $^
