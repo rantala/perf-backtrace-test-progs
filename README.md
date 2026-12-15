@@ -39,7 +39,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `x86`: x32 | x86-64 register set | `edge-x32` (offline check only) | x32 intentionally ignored in this project |
 | `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, SME, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
 | `arm` | libunwind, libdw | armhf (ARMv7, hard float) C workload variants, including `.ARM.exidx`-only and ARM-mode frame pointers, EHABI opcode, `.ARM.exidx` and interworking edge cases | shrinking upstream: the port is "Odd Fixes", and BE8, OABI and ARMv4/v5-era platforms are deprecated or scheduled for removal. ARMv7 EABI programs, as used here, are not affected. Soft-float `armel` and AArch32 tasks on an arm64 kernel are not covered |
-| `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
+| `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp, Zcmt and Zicfiss binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
 | `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x`, `edge-s390x-frames` | 31-bit compat user space has been removed upstream |
 | `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
 | `powerpc` | libunwind (native builds link ppc64; ppc32 as an extra replay backend), libdw | ppc64le C workload variants, `edge-ppc64le`, `edge-ppc64le-savegpr` | big-endian ppc64 (ELFv1) and ppc32 are not covered |
@@ -1129,6 +1129,10 @@ qemu-riscv64 -cpu rv64,c=false,zca=true,zcd=false,zcmt=true bin/edge-riscv64-zcm
 qemu-riscv32 bin/edge-riscv32-cjal
 ```
 
+`edge-riscv64-zicfiss` needs a kernel that enables the Zicfiss shadow
+stack (`PR_SET_SHADOW_STACK_STATUS`). It exits with status 77 otherwise,
+as it does under `qemu-riscv64`.
+
 `edge-riscv64` also runs `millicode` and `vlenb`.
 
 ```sh
@@ -1137,12 +1141,14 @@ SCENARIO=vlenb tools/run.sh edge-riscv64
 SCENARIO=zcmp_wide tools/run.sh edge-riscv64-zcmp-wide
 SCENARIO=zcmt tools/run.sh edge-riscv64-zcmt
 SCENARIO=c_jal tools/run.sh edge-riscv32-cjal
+SCENARIO=zicfiss tools/run.sh edge-riscv64-zicfiss
 ```
 
 - `millicode` expects `spin → riscv_millicode → main`. The wrapper saves `ra` and `s0`–`s11` in a 112-byte frame, the RV64 size of `cm.push {ra,s0-s11}`, then calls `spin` before restoring. It has no CFI, and it clears `s0`.
 - `vlenb` expects `spin → riscv_vlenb → main`. The CFA expression is `sp + vlenb + 64` (`vlenb` is CSR `0xC22`, DWARF register 7202). The return address of the call sits under `DW_CFA_def_cfa_offset` while that expression is still current. A perf sample does not include `vlenb`, so this run exits nonzero until the register is recorded.
 - `zcmp_wide` expects `spin → riscv_zcmp_wide → _start`. The frame is `{ra,s0-s11}` and the function uses both `cm.pop` and `cm.popretz`.
 - `zcmt` expects `spin → riscv_zcmt → _start`. `cm.jalt 32` writes `ra = pc+2` and loads the target from `jvt` index 32.
+- `zicfiss` expects `spin → riscv_zicfiss → _start`. The wrapper pushes `ra` with `sspush` and keeps no copy on the ordinary stack. Its CFI says that `ra` is saved at the address in `ssp` (`DW_CFA_expression` with `DW_OP_bregx 4113`, CSR `0x011` + 4096), which perf neither samples nor dumps. It reads `ra` back from the shadow stack before `sspopchk`.
 - `c_jal` expects `spin → riscv_c_jal → _start` on RV32. `c.jal` is the other `pc+2` link. That 16-bit encoding is `c.addiw` on RV64.
 
 ### s390x, LoongArch, and PowerPC64 ELFv2

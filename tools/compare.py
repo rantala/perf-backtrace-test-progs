@@ -190,6 +190,7 @@ SCENARIOS = {
         ("spin_legacy", "s390x_legacy_handler", "s390x_sigreturn_tramp", "s390x_sig_loop", "_start"),
     ),
     "s390_packed": ("spin", "s390x_packed", "_start"),
+    "zicfiss": ("spin", "riscv_zicfiss", "_start"),
     "sme_vg": ("spin", "sme_switch", "sme_sve_frame", "_start"),
     "pc_thunk": ("__x86.get_pc_thunk.si", "x86_thunk_loop", "scenario_pc_thunk", "main"),
     "pc_thunk_nocfi": ("x86_nocfi_pc_thunk", "x86_nocfi_thunk_loop", "scenario_pc_thunk_nocfi", "main"),

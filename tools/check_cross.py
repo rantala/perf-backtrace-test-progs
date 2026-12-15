@@ -394,6 +394,50 @@ def check_riscv32_cjal(binary):
     sys.exit(f"{binary}: expected c.swsp ra,12(sp) followed by c.jal spin")
 
 
+def check_riscv_zicfiss(binary):
+    """sspush ra with ra described only through ssp (DWARF 4113)."""
+    headers = check_elf_header(binary, "riscv64")
+    info = output("readelf", "-AWs", binary)
+    arch = re.search(r'Tag_RISCV_arch: "([^"]+)"', info)
+    if (not arch or "_zicfiss" not in arch[1]) and "riscv_zicfiss_untagged" not in info:
+        sys.exit(f"{binary}: missing Zicfiss in Tag_RISCV_arch")
+    symbols = function_ranges(binary)
+    ranges = frame_ranges(frame_dump(binary))
+    for name in ("_start", "riscv_zicfiss", "spin"):
+        if not covered(ranges, *symbols[name]):
+            sys.exit(f"{binary}: missing CFI on {name}")
+    data, bias = text_image(binary, headers)
+    start, end = symbols["riscv_zicfiss"]
+    words = [int.from_bytes(data[pc - bias : pc - bias + 4], "little") for pc in range(start, end, 4)]
+    # sspush ra first; ssrdp t0, ld ra,0(t0), sspopchk ra, ret last.
+    if words[:1] != [0xCE104073] or words[-4:] != [0xCDC042F3, 0x0002B083, 0xCDC0C073, 0x00008067]:
+        sys.exit(f"{binary}: unexpected riscv_zicfiss shadow stack sequence {[hex(w) for w in words]}")
+    # The last rule for ra before the call to spin must be the ssp+0
+    # expression, set right after sspush.
+    fde = re.search(rf"FDE .* pc=0*{start:x}\.\.0*{end:x}\n((?:  .*\n)*)", output("readelf", "-wf", binary))
+    pc, ra_rules = start, []
+    for line in (fde[1] if fde else "").splitlines():
+        advance = re.search(r"DW_CFA_advance_loc\d?: \d+ to ([0-9a-f]+)", line)
+        if advance:
+            pc = int(advance[1], 16)
+        elif "r1 (ra)" in line:
+            ra_rules.append((pc, line.strip()))
+    cfi = output("readelf", "--debug-dump=frames-interp", binary)
+    block = re.search(rf"pc=0*{start:x}\.\.0*{end:x}\n\s+LOC\s+(.+)\n((?:[0-9a-f]+ .*\n)+)", cfi)
+    calls = [pc for pc, w in zip(range(start, end, 4), words) if w & 0xFFF == 0x0EF]
+    if not block or len(calls) != 1:
+        sys.exit(f"{binary}: expected one call in riscv_zicfiss with CFI rows")
+    cols = block[1].split()
+    rows = [(int(line.split()[0], 16), line.split()[1:]) for line in block[2].splitlines()]
+    row = dict(zip(cols, next(r for a, r in reversed(rows) if a <= calls[0])))
+    if row.get("CFA") != "sp+16" or row.get("ra") != "exp" or row.get("s0") != "c-16":
+        sys.exit(f"{binary}: riscv_zicfiss at the call to spin got {row}")
+    active = [rule for addr, rule in ra_rules if addr <= calls[0]]
+    if (len(active) != 1 or ra_rules[0][0] != start + 4
+            or not re.fullmatch(r"DW_CFA_expression: r1 \(ra\) \(DW_OP_bregx: 4113(?: \(ssp\))? 0\)", active[0])):
+        sys.exit(f"{binary}: ra must be described as saved at ssp+0 right after sspush, got {ra_rules}")
+
+
 def check_riscv_edge(binary, *, zcmp=False, standalone=None):
     if zcmp:
         standalone = standalone or "zcmp"
@@ -479,6 +523,7 @@ def check_edge(directory, arch):
         check_riscv_edge(directory / "edge-riscv64-zcmp-wide", standalone="zcmp_wide")
         check_riscv_edge(directory / "edge-riscv64-zcmt", standalone="zcmt")
         check_riscv32_cjal(directory / "edge-riscv32-cjal")
+        check_riscv_zicfiss(directory / "edge-riscv64-zicfiss")
     elif arch == "m32":
         binary = directory / "edge-m32"
         check_elf_header(binary, arch)

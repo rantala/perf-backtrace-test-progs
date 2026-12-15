@@ -798,7 +798,7 @@ $(BIN)/edge-riscv64: src/riscv64/edge_main.c src/riscv64/edge.S build/riscv64/sa
 
 # Zcmp and Zcmt reuse Zcd encodings, so keep RV64GC startup code and libc out.
 cross-riscv64: $(BIN)/edge-riscv64-zcmp $(BIN)/edge-riscv64-zcmp-wide \
-	$(BIN)/edge-riscv64-zcmt $(BIN)/edge-riscv32-cjal
+	$(BIN)/edge-riscv64-zcmt $(BIN)/edge-riscv32-cjal $(BIN)/edge-riscv64-zicfiss
 
 define riscv_standalone
 $(BIN)/edge-riscv64-$(1): src/riscv64/$(2) | $(BIN)
@@ -811,6 +811,7 @@ endef
 
 $(eval $(call riscv_standalone,zcmp,zcmp.S,-march=rv64imafd_zca_zcmp,-march=rv64imafd_zca -DZCMP_RAW))
 $(eval $(call riscv_standalone,zcmp-wide,zcmp_wide.S,-march=rv64imafd_zca_zcmp,-march=rv64imafd_zca -DZCMP_RAW))
+$(eval $(call riscv_standalone,zicfiss,zicfiss.S,-march=rv64imafd_zicsr_zimop_zicfiss,-march=rv64imafd_zicsr -DZICFISS_RAW))
 $(BIN)/edge-riscv64-zcmt: src/riscv64/zcmt.S | $(BIN)
 	arch=-march=rv64ima_zicsr_zca_zcmt; \
 	abi=-mabi=lp64; \
