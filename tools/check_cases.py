@@ -19,6 +19,11 @@ def disassemble(binary, symbol):
     )
 
 
+def row_rules(text):
+    """Split a frames-interp row into rules, keeping "r3 (rbx)" as "r3"."""
+    return re.sub(r"\b(r\d+) \([^)]*\)", r"\1", text).split()
+
+
 def parse_frames(text):
     """Parse readelf --debug-dump=frames-interp output.
 
@@ -32,11 +37,147 @@ def parse_frames(text):
             start, end = (int(value, 16) for value in fde.groups())
             header = re.search(r"^\s+LOC\s+(.+)$", block, re.M)
             rows = [
-                (int(match[1], 16), match[2].split())
+                (int(match[1], 16), row_rules(match[2]))
                 for match in re.finditer(r"^([0-9a-f]+)\s+([^\n]+)$", block, re.M)
             ]
             tables.append((start, end, header[1].split() if header else [], rows))
     return tables
+
+
+# x86-64 DWARF register numbers by readelf and llvm-dwarfdump name. APX
+# %r16-%r31 are 130-145; readelf prints them as r130-r145.
+READELF_X86_64 = {
+    **{name: num for num, name in enumerate(("rax", "rdx", "rcx", "rbx", "rsi", "rdi", "rbp", "rsp"))},
+    **{f"r{num}": num for num in range(8, 16)},
+}
+LLVM_X86_64 = {
+    **{name.upper(): num for name, num in READELF_X86_64.items()},
+    "RIP": 16,
+    **{f"R{num}": 114 + num for num in range(16, 32)},
+}
+
+
+def readelf_rule(rule):
+    """Normalize a readelf rule: u, s, c+N, v+N, exp, vexp, rN, or rN+M for a CFA."""
+    m = re.fullmatch(r"([a-z]\w*)([+-]\d+)", rule)
+    if m and m[1] not in ("c", "v"):
+        reg = READELF_X86_64.get(m[1], int(m[1][1:]) if re.fullmatch(r"r\d+", m[1]) else None)
+        return f"r{reg}{m[2]}" if reg is not None else rule
+    return rule
+
+
+def llvm_rule(rule, cfa=False):
+    """Normalize an llvm-dwarfdump rule to the readelf_rule() vocabulary.
+
+    llvm-dwarfdump leaves out zero offsets: RBP is rbp+0 as a CFA, [CFA]
+    is c+0 and CFA is v+0.
+    """
+    if rule in ("undefined", "same"):
+        return rule[0]
+    if rule.startswith("[DW_OP") or rule.startswith("DW_OP"):
+        return "exp" if rule[0] == "[" or cfa else "vexp"
+    m = re.fullmatch(r"\[CFA([+-]\d+)?\]|CFA([+-]\d+)?|([A-Z]\w*)([+-]\d+)?", rule)
+    if m and m[0].startswith("["):
+        return f"c{m[1] or '+0'}"
+    if m and m[0].startswith("CFA"):
+        return f"v{m[2] or '+0'}"
+    if m and m[3] in LLVM_X86_64:
+        return f"r{LLVM_X86_64[m[3]]}{m[4] or ('+0' if cfa else '')}"
+    return rule
+
+
+def frame_sections(text, headers):
+    """Split decoder output into {section: text} at the given header lines."""
+    parts = re.split(rf"^({'|'.join(map(re.escape, headers))})$", text, flags=re.M)
+    return {headers.index(parts[i]): parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def readelf_frame_rows(text):
+    """Return {(section, fde offset): {address: {regnum or "CFA": rule}}}.
+
+    readelf prints no table for an FDE without instructions; its only row
+    is then the CIE's initial row at the FDE's start.
+    """
+    sections = frame_sections(text, ("Contents of the .debug_frame section:", "Contents of the .eh_frame section:"))
+    result = {}
+    for section, body in sections.items():
+        cies = {}
+        for block in body.split("\n\n"):
+            entry = re.search(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ (?:CIE .* ra=(\d+)|FDE cie=([0-9a-f]+) "
+                              r"pc=([0-9a-f]+)\.\.)", block, re.M)
+            if not entry:
+                continue
+            header = re.search(r"^\s+LOC\s+(.+)\n((?:[0-9a-f]+ .*(?:\n|$))*)", block, re.M)
+            ra = int(entry[2]) if entry[2] else cies.get(entry[3], (None, {}))[0]
+            columns = []
+            for name in header[1].split() if header else []:
+                if name == "CFA":
+                    columns.append("CFA")
+                elif name == "ra":
+                    columns.append(ra)
+                else:
+                    columns.append(READELF_X86_64.get(name, int(name[1:]) if re.fullmatch(r"r\d+", name) else None))
+            rows = {}
+            for m in re.finditer(r"^([0-9a-f]+)\s+(.+)$", header[2] if header else "", re.M):
+                rows[int(m[1], 16)] = {
+                    col: readelf_rule(rule) for col, rule in zip(columns, row_rules(m[2]))
+                    if col is not None and rule != "u"
+                }
+            if entry[2]:
+                cies[entry[1]] = (ra, rows.get(0, {}))
+            else:
+                result[(section, int(entry[1], 16))] = rows or {int(entry[4], 16): cies.get(entry[3], (None, {}))[1]}
+    return result
+
+
+def llvm_frame_rows(text):
+    """Return llvm-dwarfdump --eh-frame rows in the readelf_frame_rows() form.
+
+    Only .eh_frame is decoded: llvm-dwarfdump ignores the augmentation
+    data of .debug_frame CIEs, which the GNU tools and both unwinders read.
+    """
+    sections = frame_sections(text, (".debug_frame contents:", ".eh_frame contents:"))
+    result = {}
+    for section, body in sections.items():
+        if section != 1:
+            continue
+        for block in re.split(r"\n(?=[0-9a-f]{8} )", body):
+            fde = re.match(r"([0-9a-f]{8}) [0-9a-f]+ [0-9a-f]+ FDE ", block)
+            if not fde:
+                continue
+            rows = {}
+            for m in re.finditer(r"^\s+0x([0-9a-f]+): CFA=(.*?): (.*)$|^\s+0x([0-9a-f]+): CFA=(.*)$", block, re.M):
+                addr, cfa, rules = (m[1], m[2], m[3]) if m[1] else (m[4], m[5], "")
+                row = {"CFA": llvm_rule(cfa, cfa=True)}
+                for rule in re.split(r", (?=[A-Z][A-Z0-9]*=)", rules) if rules else []:
+                    name, _, value = rule.partition("=")
+                    if name in LLVM_X86_64 and value != "undefined":
+                        row[LLVM_X86_64[name]] = llvm_rule(value)
+                rows[int(addr, 16)] = row
+            result[(section, int(fde[1], 16))] = rows
+    return result
+
+
+def compare_frame_rows(readelf_rows, llvm_rows):
+    """Return (rows compared, mismatches) between the .eh_frame FDEs of both.
+
+    Every FDE and every row must be in both. Expressions compare only as
+    exp or vexp, since the two tools print their operands differently.
+    """
+    compared, mismatches = 0, []
+    mine = {key: rows for key, rows in readelf_rows.items() if key[0] == 1}
+    for key in sorted(mine.keys() | llvm_rows.keys()):
+        if key not in mine or key not in llvm_rows:
+            mismatches.append(f"FDE {key[1]:#x} only in {'llvm-dwarfdump' if key in llvm_rows else 'readelf'}")
+            continue
+        for addr in sorted(mine[key].keys() | llvm_rows[key].keys()):
+            # A row without any rule (a CIE without instructions) is the
+            # same as no row: llvm-dwarfdump prints none.
+            ours, theirs = mine[key].get(addr) or None, llvm_rows[key].get(addr) or None
+            if ours != theirs:
+                mismatches.append(f"FDE {key[1]:#x} at {addr:#x}: readelf {ours}, llvm-dwarfdump {theirs}")
+            compared += 1
+    return compared, mismatches
 
 
 @cache
@@ -838,6 +979,36 @@ def main():
     for sc in ("shstk_control", "shstk_ra", "shstk_signal"):
         res = subprocess.run([sh, "1", sc, "any"], capture_output=True, text=True)
         check(res.returncode == 0, f"{sh} {sc}: {res.stderr.strip()}")
+
+    # Decode .eh_frame with llvm-dwarfdump too and compare its rows with
+    # readelf's, so that a check does not rest on one decoder. llvm-dwarfdump
+    # cannot decode cfi-expr-edge (DW_CFA_GNU_negative_offset_extended) or
+    # cfi-sized-aug (augmentation length), so they are not listed. The two
+    # differ on the offset that DW_CFA_def_cfa_register keeps after a CFA
+    # expression, which DWARF leaves undefined (cfi_def_cfa_after_expr).
+    for name, skip in (
+        ("c-gcc-O2", None), ("corner-gcc-O2", None), ("cfi-edge", "cfi_def_cfa_after_expr"),
+        ("cfi-encoding-edge", None), ("cfi-reg-expr", None), ("cfi-cycle", None), ("fde-overlap", None),
+        ("fde-nested", None), ("fallback-edge", None), ("sig-nested", None), ("noreturn-end", None),
+        ("apx-edge", None), ("shstk-edge", None), ("uprobe-workload", None), ("eh-hdr-control", None),
+    ):
+        binary = args.bin / name
+        readelf_rows = readelf_frame_rows(
+            subprocess.check_output(["readelf", "--debug-dump=frames-interp", binary], text=True))
+        dump = subprocess.run(["llvm-dwarfdump", "--eh-frame", binary], capture_output=True, text=True)
+        # The option also dumps .debug_frame, whose hand-written CIEs in
+        # cfi-encoding-edge llvm-dwarfdump cannot decode.
+        check(dump.returncode == 0 or name == "cfi-encoding-edge",
+              f"{binary}: llvm-dwarfdump failed: {dump.stderr.strip()}")
+        llvm_rows = llvm_frame_rows(dump.stdout)
+        lo, hi = function_ranges(binary)[skip] if skip else (0, 0)
+        for rows in (*readelf_rows.values(), *llvm_rows.values()):
+            for addr in [addr for addr in rows if lo <= addr < hi]:
+                del rows[addr]
+        compared, mismatches = compare_frame_rows(readelf_rows, llvm_rows)
+        check(compared, f"{binary}: llvm-dwarfdump decoded no .eh_frame rows")
+        for mismatch in mismatches:
+            errors.append(f"{binary}: {mismatch}")
 
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")

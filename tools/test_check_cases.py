@@ -2,7 +2,16 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 import unittest
 
-from check_cases import columns_at, parse_frames
+from check_cases import (
+    columns_at,
+    compare_frame_rows,
+    llvm_frame_rows,
+    llvm_rule,
+    parse_frames,
+    readelf_frame_rows,
+    readelf_rule,
+    row_rules,
+)
 
 FRAMES = """\
 Contents of the .eh_frame section:
@@ -45,3 +54,87 @@ class FrameColumnsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+READELF_ROWS = """\
+Contents of the .eh_frame section:
+
+
+00000000 0000000000000014 00000000 CIE "zR" cf=1 df=-8 ra=16
+   LOC           CFA      ra
+0000000000000000 rsp+8    c-8
+
+00000018 0000000000000024 0000001c FDE cie=00000000 pc=0000000000001000..0000000000001020
+   LOC           CFA      rbx   r130  ra
+0000000000001000 rsp+8    u     u     c-8
+0000000000001004 rsp+16   c-16  u     r3 (rbx)
+0000000000001008 r131+0   s     v+8   exp
+000000000000100c rbp+16   u     u     vexp
+
+00000040 0000000000000014 00000000 CIE "zR" cf=1 df=-8 ra=11
+   LOC           CFA      ra
+0000000000000000 rsp+8    c-8
+
+00000058 0000000000000014 00000044 FDE cie=00000040 pc=0000000000001020..0000000000001030
+   LOC           CFA      ra
+0000000000001020 rsp+8    c-8
+"""
+
+LLVM_ROWS = """\
+.eh_frame contents:
+
+00000000 00000014 00000000 CIE
+  Return address column: 16
+
+  CFA=RSP+8: RIP=[CFA-8]
+
+00000018 00000024 0000001c FDE cie=00000000 pc=00001000...00001020
+  DW_CFA_advance_loc: 4 to 0x1004
+
+  0x1000: CFA=RSP+8: RIP=[CFA-8]
+  0x1004: CFA=RSP+16: RBX=[CFA-16], RIP=RBX
+  0x1008: CFA=R17: RBX=same, R16=CFA+8, RIP=[DW_OP_breg7 RSP+0, DW_OP_deref]
+  0x100c: CFA=RBP+16: RBX=undefined, RIP=DW_OP_breg7 RSP+0, DW_OP_lit1, DW_OP_plus
+
+00000058 00000014 00000044 FDE cie=00000040 pc=00001020...00001030
+
+  0x1020: CFA=RSP+8: R11=[CFA-8]
+"""
+
+
+class FrameRowsTest(unittest.TestCase):
+    def test_rules_normalize_to_the_same_form(self):
+        self.assertEqual(row_rules("rsp+16   c-16  r3 (rbx) "), ["rsp+16", "c-16", "r3"])
+        self.assertEqual([readelf_rule(r) for r in ("rsp+8", "r131+0", "rbp-8", "c-8", "v+8", "s", "exp")],
+                         ["r7+8", "r131+0", "r6-8", "c-8", "v+8", "s", "exp"])
+        self.assertEqual(llvm_rule("RBP", cfa=True), "r6+0")
+        self.assertEqual(llvm_rule("R16"), "r130")
+        self.assertEqual(llvm_rule("[CFA]"), "c+0")
+        self.assertEqual(llvm_rule("CFA-8"), "v-8")
+        self.assertEqual(llvm_rule("DW_OP_breg7 RSP+8, DW_OP_deref", cfa=True), "exp")
+
+    def test_decoders_agree_including_the_cie_return_column(self):
+        readelf = readelf_frame_rows(READELF_ROWS)
+        llvm = llvm_frame_rows(LLVM_ROWS)
+        self.assertEqual(llvm[(1, 0x18)][0x1008], {"CFA": "r131+0", 3: "s", 130: "v+8", 16: "exp"})
+        self.assertEqual(readelf[(1, 0x58)][0x1020], {"CFA": "r7+8", 11: "c-8"})
+        self.assertEqual(compare_frame_rows(readelf, llvm), (5, []))
+
+    def test_a_differing_rule_is_reported(self):
+        llvm = llvm_frame_rows(LLVM_ROWS.replace("CFA=RBP+16", "CFA=RBP+0"))
+        compared, mismatches = compare_frame_rows(readelf_frame_rows(READELF_ROWS), llvm)
+        self.assertEqual(compared, 5)
+        self.assertEqual(len(mismatches), 1)
+        self.assertIn("0x100c", mismatches[0])
+
+    def test_missing_fdes_and_rows_are_reported(self):
+        readelf = readelf_frame_rows(READELF_ROWS)
+        no_row = llvm_frame_rows(LLVM_ROWS.replace("  0x1004: CFA=RSP+16: RBX=[CFA-16], RIP=RBX\n", ""))
+        self.assertIn("0x1004", " ".join(compare_frame_rows(readelf, no_row)[1]))
+        no_fde = llvm_frame_rows(LLVM_ROWS.split("00000058")[0])
+        self.assertEqual(compare_frame_rows(readelf, no_fde)[1], ["FDE 0x58 only in readelf"])
+
+    def test_fde_without_instructions_takes_the_cie_row(self):
+        text = READELF_ROWS.replace(
+            "   LOC           CFA      ra\n0000000000001020 rsp+8    c-8\n", "")
+        self.assertEqual(readelf_frame_rows(text)[(1, 0x58)], {0x1020: {"CFA": "r7+8", 11: "c-8"}})

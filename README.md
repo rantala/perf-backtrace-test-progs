@@ -146,8 +146,8 @@ GitHub Actions runs `check-cases`, `check-bolt`, `check-arch-edges`,
 (`python3 -m unittest discover -s tools`) on pushes and pull requests.
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
-(requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`, binutils,
-and `libffi` development files)
+(requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`,
+`llvm-dwarfdump`, binutils, and `libffi` development files)
 and checks recursion, indirect virtual calls, callback frames, stack sizes,
 and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
 to verify which overlapping FDE the index selects. It exercises direct and
@@ -155,6 +155,17 @@ explicit-loader launches for `dynamic-corner` and the three `nofile` memfd
 cases, and verifies that `corner` reports a failed child exec. It also
 decodes the patched `.eh_frame_hdr` tables and checks the lazily bound IFUNC
 slot and the non-zero load bases.
+
+The CFI checks read the rules from `readelf`. For most x86-64 fixtures,
+`check-cases` also decodes `.eh_frame` with `llvm-dwarfdump` and requires
+both tools to list the same FDEs and rows with the same CFA and register
+rules, so that a check does not rest on one decoder. Expressions compare
+only by kind, since the tools print their operands differently. `llvm-dwarfdump` cannot decode `cfi-expr-edge`
+(`DW_CFA_GNU_negative_offset_extended`) or `cfi-sized-aug`, and it ignores
+the augmentation data of `.debug_frame` CIEs, so those are left out. The
+tools differ on the offset that `DW_CFA_def_cfa_register` keeps after a
+CFA expression, which DWARF leaves undefined, so the comparison skips
+`cfi_def_cfa_after_expr`.
 
 ### Saved baselines
 
