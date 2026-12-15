@@ -51,6 +51,7 @@ if [ -n "$SCENARIO" ]; then
 			edge-riscv64-zcmp:zcmp | edge-riscv64-zcmp-wide:zcmp_wide | \
 			edge-riscv64-zcmt:zcmt | edge-riscv32-cjal:c_jal | \
 			edge-s390x:s390_backchain | edge-loongarch64:la_frame | \
+			edge-s390x-frames:s390_sigreturn | edge-s390x-frames:s390_packed | \
 			edge-ppc64le:ppc_local | \
 			edge-aarch64-sme:sme_vg | edge-ppc64le-savegpr:ppc_savegpr | \
 			edge-armhf-ehabi:ehabi_vsave | edge-armhf-ehabi:ehabi_fstmfdx | \
@@ -149,7 +150,7 @@ if [ $# -eq 0 ]; then
 		case $f in
 			*.so | *.debug | *.dbg | bin/c-gcc-O2-static-upx | bin/jitmove | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
-			bin/edge-s390x | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \
+			bin/edge-s390x | bin/edge-s390x-frames | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \
 			bin/apx-edge | bin/shstk-edge | bin/uprobe-workload | bin/edge-armhf-* | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | \
 			bin/dwfl-sources | bin/dwflst-sample) ;;
 			*) set -- "$@" "${f#bin/}" ;;
@@ -220,7 +221,8 @@ for p in "$@"; do
 			;;
 		second-rx-segment | second-rx-control | edge-riscv64-zcmp | \
 		edge-riscv64-zcmp-wide | edge-riscv64-zcmt | edge-riscv32-cjal | \
-		edge-s390x | edge-loongarch64 | edge-ppc64le | edge-ppc64le-savegpr | edge-aarch64-sme) ;;
+		edge-s390x | edge-s390x-frames | edge-loongarch64 | edge-ppc64le | edge-ppc64le-savegpr | \
+		edge-aarch64-sme) ;;
 		*) workload+=("$ROUNDS") ;;
 	esac
 	if [ -n "$LOADER" ]; then
@@ -297,8 +299,8 @@ for p in "$@"; do
 			[ "$SCENARIO" = fde_nested_tail ] && workload+=("$SCENARIO")
 			;;
 		edge-riscv64-zcmp | edge-riscv64-zcmp-wide | edge-riscv64-zcmt | \
-		edge-riscv32-cjal | edge-s390x | edge-loongarch64 | edge-ppc64le | edge-ppc64le-savegpr | \
-		edge-aarch64-sme | \
+		edge-riscv32-cjal | edge-s390x | edge-s390x-frames | edge-loongarch64 | edge-ppc64le | \
+		edge-ppc64le-savegpr | edge-aarch64-sme | \
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \

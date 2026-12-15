@@ -833,6 +833,9 @@ EDGE_PPC64LE_CC ?= $(shell command -v powerpc64le-linux-gnu-gcc >/dev/null && ec
 $(BIN)/edge-s390x: src/s390x/edge.S | $(BIN)
 	$(EDGE_S390X_CC) -nostdlib -static -Wl,--no-eh-frame-hdr -o $@ $<
 
+$(BIN)/edge-s390x-frames: src/s390x/frames.S | $(BIN)
+	$(EDGE_S390X_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+
 $(BIN)/edge-loongarch64: src/loongarch64/edge.S | $(BIN)
 	$(EDGE_LOONGARCH64_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
@@ -842,7 +845,7 @@ $(BIN)/edge-ppc64le: src/ppc64le/edge.S | $(BIN)
 $(BIN)/edge-ppc64le-savegpr: src/ppc64le/savegpr.S | $(BIN)
 	$(EDGE_PPC64LE_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
-check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le $(BIN)/edge-ppc64le-savegpr
+check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-s390x-frames $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le $(BIN)/edge-ppc64le-savegpr
 	python3 tools/check_cross.py $(BIN) edges
 
 $(BIN)/edge-armhf-exidx: src/arm/exidx_hole.S | $(BIN)

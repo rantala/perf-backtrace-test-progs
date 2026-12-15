@@ -40,7 +40,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, SME, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
 | `arm` | libunwind, libdw | armhf (ARMv7, hard float) C workload variants, including `.ARM.exidx`-only and ARM-mode frame pointers, EHABI opcode, `.ARM.exidx` and interworking edge cases | shrinking upstream: the port is "Odd Fixes", and BE8, OABI and ARMv4/v5-era platforms are deprecated or scheduled for removal. ARMv7 EABI programs, as used here, are not affected. Soft-float `armel` and AArch32 tasks on an arm64 kernel are not covered |
 | `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
-| `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x` | 31-bit compat user space has been removed upstream |
+| `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x`, `edge-s390x-frames` | 31-bit compat user space has been removed upstream |
 | `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
 | `powerpc` | libunwind (native builds link ppc64; ppc32 as an extra replay backend), libdw | ppc64le C workload variants, `edge-ppc64le`, `edge-ppc64le-savegpr` | big-endian ppc64 (ELFv1) and ppc32 are not covered |
 | `mips` | libunwind, libdw | none | candidate for C workload variants |
@@ -1153,16 +1153,21 @@ is absent. `make check-arch-edges` checks them without a libc.
 ```sh
 make check-arch-edges
 qemu-s390x bin/edge-s390x
+qemu-s390x bin/edge-s390x-frames
 qemu-loongarch64 bin/edge-loongarch64
 qemu-ppc64le bin/edge-ppc64le
 qemu-ppc64le bin/edge-ppc64le-savegpr
 SCENARIO=s390_backchain tools/run.sh edge-s390x
+SCENARIO=s390_sigreturn tools/run.sh edge-s390x-frames
+SCENARIO=s390_packed tools/run.sh edge-s390x-frames
 SCENARIO=la_frame tools/run.sh edge-loongarch64
 SCENARIO=ppc_local tools/run.sh edge-ppc64le
 SCENARIO=ppc_savegpr tools/run.sh edge-ppc64le-savegpr
 ```
 
 - `s390_backchain` expects `spin → s390x_backchain → _start`. The wrapper stores the incoming `r15` at `0(r15)` and `r14`/`r15` in the caller's save area, then clears `r11`. The binary has `.eh_frame` and no `.eh_frame_hdr`. `s390x_sigreturn_tramp` is `lghi r1,173; svc 0`.
+- `s390_sigreturn` raises `SIGUSR1` and `SIGUSR2` in `s390x_sig_loop` with handlers installed through `rt_sigaction` with CFI-less restorers. `SIGUSR1` has `SA_SIGINFO` and returns through `svc 173` (`rt_sigreturn`). `SIGUSR2` has none, so the kernel builds the older non-RT signal frame, and its restorer is `svc 119` (`sigreturn`), as glibc uses for such handlers. The chains are `spin_rt → s390x_rt_handler → s390x_rt_sigreturn_tramp → s390x_sig_loop → _start` and the same with `spin_legacy`, `s390x_legacy_handler` and `s390x_sigreturn_tramp`.
+- `s390_packed` expects `spin → s390x_packed → _start`. The CFI-less wrapper uses the `-mpacked-stack -mbackchain` layout: the back chain is the topmost word of the 160-byte save area (offset 152) and `r14` is saved two words below it (136), instead of the back chain at 0 and `r14` at 112.
 - `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
 - `ppc_local` expects `spin → ppc_backchain → ppc_entry → _start`. `ppc_entry`'s local entry is 8 bytes after the global entry (outside every FDE) with full CFA+LR CFI, and `ppc_backchain` is a CFI-less ELFv2 backchain frame (`*r1` -> caller SP, `16(caller SP)` -> LR). An unwinder that reports the incoming LR before following the backchain shows `ppc_backchain` twice.
 - `ppc_savegpr` runs `ppc_save_frame`, which saves `r29`–`r31` and LR by calling the ELFv2 routine `_savegpr0_29` before it allocates its frame, and tail-branches to `_restgpr0_29` after freeing it, as GCC does at `-Os`. The routines are the ABI's sample implementation and have no CFI. Samples in `spin` expect `spin → ppc_save_frame → ppc_save_loop → _start`. In `_savegpr0_29`, LR returns to `ppc_save_frame`, whose own return address is still in `r0` (`DW_CFA_register lr, r0`), so the chain is `_savegpr0_29 → ppc_save_frame → ppc_save_loop → _start`. `_restgpr0_29` runs after the frame is gone and returns to `ppc_save_loop` with the LR it loads from `16(r1)`. Until its `mtlr`, LR still points into `ppc_save_frame`, so the expected chain is `_restgpr0_29 → ppc_save_loop → _start`.

@@ -577,6 +577,67 @@ def check_s390x_edge(binary):
         sys.exit(f"{binary}: expected lghi r1,173; svc 0")
 
 
+S390X_FRAME_CODE = {
+    "s390x_rt_sigreturn_tramp": b"\x0a\xad",  # svc 173
+    "s390x_sigreturn_tramp": b"\x0a\x77",  # svc 119
+    # stmg %r14,%r15,136(%r15); lgr %r1,%r15; aghi %r15,-160;
+    # stg %r1,152(%r15); lghi %r11,0
+    "s390x_packed": b"\xeb\xef\xf0\x88\x00\x24\xb9\x04\x00\x1f\xa7\xfb\xff\x60"
+                    b"\xe3\x10\xf0\x98\x00\x24\xa7\xb9\x00\x00",
+}
+
+
+def check_s390x_frames(binary):
+    """Signal returns through svc 173 and svc 119, and a packed-stack frame."""
+    headers = check_elf_header(binary, "s390x")
+    ranges = frame_ranges(frame_dump(binary))
+    symbols = function_ranges(binary)
+    data, bias = text_image(binary, headers)
+    for name, prefix in S390X_FRAME_CODE.items():
+        start, end = symbols[name]
+        if overlaps(ranges, start, end) or not data[start - bias : end - bias].startswith(prefix):
+            sys.exit(f"{binary}: {name} must be CFI-less and start with {prefix.hex()}")
+    for name in ("_start", "s390x_sig_loop", "s390x_rt_handler", "s390x_legacy_handler",
+                 "spin", "spin_rt", "spin_legacy"):
+        if not covered(ranges, *symbols[name]):
+            sys.exit(f"{binary}: missing CFI on {name}")
+    code = output("llvm-objdump", "-d", "--no-show-raw-insn", binary)
+    for handler, leaf in (("s390x_rt_handler", "spin_rt"), ("s390x_legacy_handler", "spin_legacy")):
+        call = re.search(rf"^\s*([0-9a-f]+):\s+brasl\s+%r14, 0x0*{symbols[leaf][0]:x}\b", code, re.M)
+        cols = frame_columns_at(binary, int(call[1], 16)) if call else {}
+        if cols.get("CFA") != "r15+320" or cols.get("ra") != "c-48":
+            sys.exit(f"{binary}: {handler} at the call to {leaf} got {cols}")
+    # s390x_packed calls spin and returns through the packed back chain.
+    packed = re.search(r"<s390x_packed>:\n((?:.*\n)*?)\n", code + "\n")
+    packed_insns = [" ".join(m[1].split()) for m in re.finditer(r"^\s*[0-9a-f]+:\s+(.*)$", packed[1] if packed else "", re.M)]
+    if packed_insns != ["stmg %r14, %r15, 136(%r15)", "lgr %r1, %r15", "aghi %r15, -160", "stg %r1, 152(%r15)",
+                        "lghi %r11, 0", f"brasl %r14, 0x{symbols['spin'][0]:x}", "lg %r15, 152(%r15)",
+                        "lg %r14, 136(%r15)", "br %r14"]:
+        sys.exit(f"{binary}: unexpected s390x_packed code {packed_insns}")
+    # Each loop iteration sends SIGUSR1 and SIGUSR2 to the process itself.
+    loop = re.search(r"<s390x_sig_loop>:\n((?:.*\n)*?)\n", code + "\n")
+    loop_insns = [" ".join(m[1].split()) for m in re.finditer(r"^\s*[0-9a-f]+:\s+(.*)$", loop[1] if loop else "", re.M)]
+    if loop_insns[3:11] != ["svc 20", "lgr %r13, %r2", "lgr %r2, %r13", "lghi %r3, 10", "svc 37",
+                            "lgr %r2, %r13", "lghi %r3, 12", "svc 37"]:
+        sys.exit(f"{binary}: s390x_sig_loop must send SIGUSR1 and SIGUSR2 to itself, got {loop_insns}")
+    # rt_sigaction installs both handlers: SIGUSR1 with SA_SIGINFO and the
+    # svc 173 restorer, SIGUSR2 without it and with the svc 119 restorer.
+    actions = re.findall(r"lghi\s+%r2, (\d+)\n.*larl\s+%r3, 0x([0-9a-f]+)(?:\n.*){3}svc\s+174", code)
+    data_hdr = re.search(r"\.data\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)", headers)
+    if len(actions) != 2 or not data_hdr:
+        sys.exit(f"{binary}: expected two rt_sigaction calls")
+    data_bias = int(data_hdr[1], 16) - int(data_hdr[2], 16)
+    want = {
+        "10": (symbols["s390x_rt_handler"][0], 4 | 0x04000000, symbols["s390x_rt_sigreturn_tramp"][0]),
+        "12": (symbols["s390x_legacy_handler"][0], 0x04000000, symbols["s390x_sigreturn_tramp"][0]),
+    }
+    for sig, addr in actions:
+        pos = int(addr, 16) - data_bias
+        got = tuple(int.from_bytes(data[pos + i : pos + i + 8], "big") for i in (0, 8, 16))
+        if got != want.get(sig):
+            sys.exit(f"{binary}: unexpected sigaction for signal {sig}: {got}")
+
+
 def check_loongarch_edge(binary):
     headers = check_elf_header(binary, "loongarch64")
     frames = frame_dump(binary)
@@ -996,10 +1057,11 @@ def check_more_edges(directory):
 
 def check_standalone_edges(directory):
     check_s390x_edge(directory / "edge-s390x")
+    check_s390x_frames(directory / "edge-s390x-frames")
     check_loongarch_edge(directory / "edge-loongarch64")
     check_ppc64le_edge(directory / "edge-ppc64le")
     check_ppc64le_savegpr(directory / "edge-ppc64le-savegpr")
-    print("s390x, loongarch64, ppc64le and ppc64le save/restore routine edge checks passed.")
+    print("s390x, s390x signal/packed-stack, loongarch64, ppc64le and ppc64le save/restore edge checks passed.")
 
 
 def main():
