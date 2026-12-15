@@ -511,10 +511,12 @@ SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-h
 #### Clang CFI (`cfi-jump`)
 
 `cfi-jump` is built with Clang `-fsanitize=cfi` and LLD, which turns the
-indirect call in `go` into a checked jump. That producer has emitted
-nested FDEs and then omitted the outer record from `.eh_frame_hdr`. The
-`cfi_jump` scenario expects `go → main` for samples in `go`.
-`make check-more-edges` checks its FDEs and runs it.
+indirect call in `go` into a type check and a jump through the target's
+jump table entry. That producer has emitted nested FDEs and then omitted
+the outer record from `.eh_frame_hdr`. `go` spins before each checked
+call, and the `cfi_jump` scenario expects `go → main` for samples there.
+`make check-more-edges` checks the loop, the checked jump and the FDE
+coverage of `go`, and runs the program.
 
 ```sh
 make bin/cfi-jump

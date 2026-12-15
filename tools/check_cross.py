@@ -719,10 +719,26 @@ def check_aarch64_sve_sig(binary):
 
 def check_cfi_jump(binary):
     frames = frame_dump(binary)
-    if len(frame_ranges(frames)) < 2:
+    ranges = frame_ranges(frames)
+    if len(ranges) < 2:
         sys.exit(f"{binary}: expected Clang CFI to emit multiple FDEs")
-    if "go" not in function_ranges(binary):
+    functions = function_ranges(binary)
+    if "go" not in functions:
         sys.exit(f"{binary}: missing the indirect-call function")
+    if not covered(ranges, *functions["go"]):
+        sys.exit(f"{binary}: go is not covered by an FDE")
+    go = output("objdump", "-d", "--no-show-raw-insn", "--disassemble=go", str(binary))
+    # The hot loop, then the type check: a compare, an indirect call or jump
+    # through the pointer and a trap on mismatch.
+    if not re.search(r"^\s*[0-9a-f]+:\s+j[a-z]+\s+[0-9a-f]+ <go\+0x[0-9a-f]+>$", go, re.M):
+        sys.exit(f"{binary}: go has no loop")
+    if not re.search(r"^\s*[0-9a-f]+:\s+(?:call|jmp)q?\s+\*%", go, re.M):
+        sys.exit(f"{binary}: go has no indirect call or jump")
+    if not re.search(r"^\s*[0-9a-f]+:\s+ud[12]\b", go, re.M):
+        sys.exit(f"{binary}: go has no Clang CFI type check trap")
+    main = output("objdump", "-d", "--no-show-raw-insn", "--disassemble=main", str(binary))
+    if not re.search(r"^\s*[0-9a-f]+:\s+callq?\s+[0-9a-f]+ <go>$", main, re.M):
+        sys.exit(f"{binary}: main does not call go")
 
 
 def check_more_edges(directory):
