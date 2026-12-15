@@ -4,6 +4,13 @@
  * i386 unwinding edge cases (paired with src/x86/edge.S):
  *   ebp_below_sp: main > scenario_ebp_below_sp > x86_ebp_below_sp (%ebp < %esp, no CFI)
  *   sa_restorer:  main > scenario_sa_restorer > x86_rt_sigreturn_tramp > x86_sig_handler > spin
+ *   ebp_zero_outer: main > scenario_ebp_zero_outer > x86_ebp_zero_caller > x86_ebp_zero_outer > spin
+ *   pc_thunk:     main > scenario_pc_thunk > x86_thunk_loop > __x86.get_pc_thunk.si
+ *   pc_thunk_nocfi: main > scenario_pc_thunk_nocfi > x86_nocfi_thunk_loop > x86_nocfi_pc_thunk
+ *   vdso_syscall: main > scenario_vdso_syscall > syscall > __kernel_vsyscall
+ *                 glibc's syscall() enters the kernel through the vDSO's
+ *                 __kernel_vsyscall, so user-mode samples there come from
+ *                 the loop.
  */
 #define _GNU_SOURCE
 #include <signal.h>
@@ -31,6 +38,8 @@ extern unsigned long x86_ebp_below_sp(unsigned long n);
 extern unsigned long x86_ebp_zero_caller(unsigned long n);
 extern void x86_rt_sigreturn_tramp(void);
 extern void x86_sigreturn_tramp(void);
+extern unsigned long x86_thunk_loop(unsigned long n);
+extern unsigned long x86_nocfi_thunk_loop(unsigned long n);
 
 NOINLINE unsigned long spin(unsigned long n)
 {
@@ -98,13 +107,41 @@ NOINLINE void scenario_sa_restorer(int rounds)
 	syscall(SYS_rt_sigaction, SIGUSR1, &old, NULL, sizeof(old.k_sa_mask));
 }
 
+NOINLINE void scenario_pc_thunk(int rounds)
+{
+	for (int r = 0; r < rounds; r++)
+		sink += x86_thunk_loop(5 * iters);
+}
+
+NOINLINE void scenario_pc_thunk_nocfi(int rounds)
+{
+	for (int r = 0; r < rounds; r++)
+		sink += x86_nocfi_thunk_loop(5 * iters);
+}
+
+NOINLINE void scenario_vdso_syscall(int rounds)
+{
+	long pid = syscall(SYS_getpid);
+
+	for (int r = 0; r < rounds; r++) {
+		for (int i = 0; i < 200000; i++) {
+			if (syscall(SYS_getpid) != pid) {
+				fprintf(stderr, "getpid mismatch\n");
+				exit(1);
+			}
+		}
+	}
+}
+
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	const char *scenario = argc > 2 ? argv[2] : NULL;
 
 	if (scenario && strcmp(scenario, "ebp_below_sp") &&
-	    strcmp(scenario, "sa_restorer") && strcmp(scenario, "ebp_zero_outer")) {
+	    strcmp(scenario, "sa_restorer") && strcmp(scenario, "ebp_zero_outer") &&
+	    strcmp(scenario, "pc_thunk") && strcmp(scenario, "pc_thunk_nocfi") &&
+	    strcmp(scenario, "vdso_syscall")) {
 		fprintf(stderr, "Unknown scenario: %s\n", scenario);
 		return 2;
 	}
@@ -116,5 +153,11 @@ int main(int argc, char **argv)
 		scenario_sa_restorer(rounds);
 	if (!scenario || !strcmp(scenario, "ebp_zero_outer"))
 		scenario_ebp_zero_outer(rounds);
+	if (!scenario || !strcmp(scenario, "pc_thunk"))
+		scenario_pc_thunk(rounds);
+	if (!scenario || !strcmp(scenario, "pc_thunk_nocfi"))
+		scenario_pc_thunk_nocfi(rounds);
+	if (!scenario || !strcmp(scenario, "vdso_syscall"))
+		scenario_vdso_syscall(rounds);
 	return 0;
 }

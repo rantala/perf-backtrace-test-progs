@@ -109,9 +109,9 @@ with no samples in the leaf fails. There are three kinds of check:
   caller in order, allowing other frames in between. `cache_stress`,
   `coroutine_migrate`, `cpp_inlines`, `ffi_sysv`, `ffi_win64`,
   `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`,
-  `plugin_lifecycle`, `second_rx`, `shstk_signal` and `sig_nested` fail
-  when a backend misses the last landmark in any sample. The other
-  landmark scenarios only report the counts.
+  `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested` and
+  `vdso_syscall` fail when a backend misses the last landmark in any
+  sample. The other landmark scenarios only report the counts.
 - Bounded stops, for invalid CFI and for the `swapcontext` context
   root: each backend must keep every sample and stop within the allowed
   callers after a minimum number of frames.
@@ -1026,7 +1026,7 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 | `c-gcc-O2-debugframe-split-m32` | separate `.debug` files located through each object's `.gnu_debuglink` |
 | `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
 | `corner-gcc-O2-m32`, `corner-clang-O2-m32`, `corner-gcc-O2-fp-m32` | `corner` with i386 plugins in `bin/m32/` |
-| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`), custom CFI-less RT/legacy signal restorers (`sa_restorer`), and a CFI-less FP frame with caller `%ebp == 0` (`ebp_zero_outer`) |
+| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`), custom CFI-less RT/legacy signal restorers (`sa_restorer`), a CFI-less FP frame with caller `%ebp == 0` (`ebp_zero_outer`), samples in a PC thunk with CFI (`pc_thunk`, `__x86.get_pc_thunk.si`) and without (`pc_thunk_nocfi`), and in the vDSO's `__kernel_vsyscall`, called from glibc's `syscall()` (`vdso_syscall`) |
 | `datarel-m32` | `.eh_frame` FDE whose `initial_location` is `DW_EH_PE_datarel`, relative to the GOT (`DT_PLTGOT`) as in libgcc (`datarel`), and an identical function with a `DW_EH_PE_pcrel` FDE (`pcrel`) |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
@@ -1040,13 +1040,15 @@ SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
 make check-m32-cases
 SCENARIO=pcrel tools/run.sh datarel-m32
 SCENARIO=datarel tools/run.sh datarel-m32
+for s in pc_thunk pc_thunk_nocfi vdso_syscall; do SCENARIO=$s tools/run.sh edge-m32; done
 SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
     c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32
 ```
 
 `check-m32-cases` checks the ELF class, debug links and checksums, compression
 and FDE coverage of the callback chain without sampling. It also checks
-the i386 plugin search path and CFI in both plugins. Keep the two
+the i386 plugin search path, CFI in both plugins, and the CFI of the
+thunks and their loops in `edge-m32`. Keep the two
 `.debug` files next to their binaries for replay.
 
 `c_shlib` requires every sample in `spin` to unwind through `shlib_cb`,

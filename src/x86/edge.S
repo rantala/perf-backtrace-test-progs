@@ -4,6 +4,8 @@
 #   x86_ebp_below_sp:       CFI-less function setting %ebp < %esp
 #   x86_rt_sigreturn_tramp: CFI-less rt_sigreturn (mov $173, %eax; int $0x80)
 #   x86_sigreturn_tramp:    CFI-less legacy sigreturn (pop %eax; mov $119, %eax; int $0x80)
+#   __x86.get_pc_thunk.si:  PC thunk with CFI, as GCC emits it, called in a loop
+#   x86_nocfi_pc_thunk:     the same thunk without CFI
 
 .text
 
@@ -92,5 +94,91 @@ x86_ebp_zero_outer:
 	popl %ebp
 	ret
 .size x86_ebp_zero_outer, .-x86_ebp_zero_outer
+
+# --- 5. PC thunks called in a loop ---
+# i386 PIC code reads its own address with `call __x86.get_pc_thunk.<reg>`,
+# which returns the return address in that register. A sample in the thunk
+# sees the CFA at %esp+4 and the caller's return address at 0(%esp). The
+# linker keeps one comdat copy of __x86.get_pc_thunk.si, which may be GCC's
+# identical thunk from edge_main.c.
+.section .text.__x86.get_pc_thunk.si,"axG",@progbits,__x86.get_pc_thunk.si,comdat
+.globl __x86.get_pc_thunk.si
+.hidden __x86.get_pc_thunk.si
+.type __x86.get_pc_thunk.si, @function
+__x86.get_pc_thunk.si:
+	.cfi_startproc
+	movl (%esp), %esi
+	ret
+	.cfi_endproc
+.size __x86.get_pc_thunk.si, .-__x86.get_pc_thunk.si
+
+.text
+.p2align 4
+.globl x86_nocfi_pc_thunk
+.type x86_nocfi_pc_thunk, @function
+x86_nocfi_pc_thunk:
+	movl (%esp), %esi
+	ret
+.size x86_nocfi_pc_thunk, .-x86_nocfi_pc_thunk
+
+# unsigned long x86_thunk_loop(unsigned long n): n calls of the CFI thunk.
+# %ebp is cleared, so a frame-pointer walk cannot find the caller.
+.p2align 4
+.globl x86_thunk_loop
+.type x86_thunk_loop, @function
+x86_thunk_loop:
+	.cfi_startproc
+	pushl %ebp
+	.cfi_adjust_cfa_offset 4
+	.cfi_offset %ebp, -8
+	pushl %esi
+	.cfi_adjust_cfa_offset 4
+	.cfi_offset %esi, -12
+	movl 12(%esp), %ecx
+	xorl %ebp, %ebp
+.Lthunk_loop:
+	call __x86.get_pc_thunk.si
+	subl $1, %ecx
+	jnz .Lthunk_loop
+	movl %esi, %eax
+	popl %esi
+	.cfi_adjust_cfa_offset -4
+	.cfi_restore %esi
+	popl %ebp
+	.cfi_adjust_cfa_offset -4
+	.cfi_restore %ebp
+	ret
+	.cfi_endproc
+.size x86_thunk_loop, .-x86_thunk_loop
+
+# unsigned long x86_nocfi_thunk_loop(unsigned long n): n calls of the
+# CFI-less thunk, from a frame with CFI.
+.p2align 4
+.globl x86_nocfi_thunk_loop
+.type x86_nocfi_thunk_loop, @function
+x86_nocfi_thunk_loop:
+	.cfi_startproc
+	pushl %ebp
+	.cfi_adjust_cfa_offset 4
+	.cfi_offset %ebp, -8
+	pushl %esi
+	.cfi_adjust_cfa_offset 4
+	.cfi_offset %esi, -12
+	movl 12(%esp), %ecx
+	xorl %ebp, %ebp
+.Lnocfi_thunk_loop:
+	call x86_nocfi_pc_thunk
+	subl $1, %ecx
+	jnz .Lnocfi_thunk_loop
+	movl %esi, %eax
+	popl %esi
+	.cfi_adjust_cfa_offset -4
+	.cfi_restore %esi
+	popl %ebp
+	.cfi_adjust_cfa_offset -4
+	.cfi_restore %ebp
+	ret
+	.cfi_endproc
+.size x86_nocfi_thunk_loop, .-x86_nocfi_thunk_loop
 
 .section .note.GNU-stack,"",@progbits

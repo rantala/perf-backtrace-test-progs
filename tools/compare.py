@@ -174,6 +174,8 @@ SCENARIOS = {
         "main",
     ),
     "datarel": ("spin", "datarel_frame", "main"),
+    "pc_thunk": ("__x86.get_pc_thunk.si", "x86_thunk_loop", "scenario_pc_thunk", "main"),
+    "pc_thunk_nocfi": ("x86_nocfi_pc_thunk", "x86_nocfi_thunk_loop", "scenario_pc_thunk_nocfi", "main"),
     "pcrel": ("spin", "pcrel_frame", "main"),
     "setloc_debugframe": ("spin", "setloc_bridge", "setloc_outer", "main"),
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
@@ -220,6 +222,7 @@ LANDMARK_SCENARIOS = {
     "ocaml_callback": ("ocaml_spin", "callback_body", "ocaml_call_back", "scenario_callback"),
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
     "shstk_signal": ("spin", "shstk_handler", "shstk_signal", "main"),
+    "vdso_syscall": ("__kernel_vsyscall", "syscall", "scenario_vdso_syscall", "main"),
     "c_pthread": ("spin", "thread_fn"),
     "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
     "go_preempt": (
@@ -746,6 +749,7 @@ def main():
                             "ifunc_lazy",
                             "ifunc_eager",
                             "shstk_signal",
+                            "vdso_syscall",
                         ),
                     ):
                         checks_ok = False

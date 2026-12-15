@@ -113,6 +113,7 @@ if [ -n "$SCENARIO" ]; then
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_shlib | \
 			c-*-m32:c_signal | c-*-m32:c_pthread | c-*-m32:c_shlib | \
 			edge-m32:ebp_zero_outer | datarel-m32:datarel | datarel-m32:pcrel | \
+			edge-m32:pc_thunk | edge-m32:pc_thunk_nocfi | edge-m32:vdso_syscall | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
 			go-preempt:go_preempt | \
 			pthread-cancel:pthread_cancel | pthread-cancel:pthread_throw | \

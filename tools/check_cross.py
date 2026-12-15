@@ -463,6 +463,41 @@ def check_edge(directory, arch):
         for label in ("x86_rt_sigreturn_int80", "x86_sigreturn_mov", "x86_sigreturn_int80"):
             if label not in syms_text:
                 sys.exit(f"{binary}: missing {label} symbol")
+        check_m32_thunks(binary, frames, symbols, eh_ranges)
+
+
+def check_m32_thunks(binary, frames, symbols, eh_ranges):
+    """Check the PC thunk loops and the vDSO syscall loop in edge-m32."""
+    # GCC's comdat copy of the thunk, which the linker may keep instead of
+    # ours, has no symbol size.
+    thunk = re.search(r"^\s*\d+: ([0-9a-f]+)\s+\d+ FUNC .* __x86\.get_pc_thunk\.si$",
+                      output("readelf", "-Ws", binary), re.M)
+    start = int(thunk[1], 16) if thunk else 0
+    fde = re.search(rf"^[0-9a-f]+ [0-9a-f]+ [0-9a-f]+ FDE cie=([0-9a-f]+) pc=0*{start:x}\.\.[0-9a-f]+\n((?:  .*\n)*)",
+                    frames, re.M)
+    if not start or not fde:
+        sys.exit(f"{binary}: missing CFI on __x86.get_pc_thunk.si")
+    # The thunk keeps the CIE's entry rules: CFA esp+4, return address at CFA-4.
+    cie = re.search(rf"^{fde[1]} [0-9a-f]+ [0-9a-f]+ CIE\n((?:  .*\n)*)", frames, re.M)
+    if (set(fde[2].split("\n")) - {"", "  DW_CFA_nop"} or not cie
+            or "DW_CFA_def_cfa: r4 (esp) ofs 4" not in cie[1] or "DW_CFA_offset: r8 (eip) at cfa-4" not in cie[1]):
+        sys.exit(f"{binary}: __x86.get_pc_thunk.si must keep CFA esp+4 and the return address at CFA-4")
+    nocfi = symbols["x86_nocfi_pc_thunk"]
+    if overlaps(eh_ranges, *nocfi):
+        sys.exit(f"{binary}: unexpected CFI on x86_nocfi_pc_thunk")
+    for loop, callee in (("x86_thunk_loop", "__x86.get_pc_thunk.si"),
+                         ("x86_nocfi_thunk_loop", "x86_nocfi_pc_thunk")):
+        if not covered(eh_ranges, *symbols[loop]):
+            sys.exit(f"{binary}: missing CFI on {loop}")
+        code = output("objdump", "-d", "--no-show-raw-insn", f"--disassemble={loop}", binary)
+        if not re.search(r"xor\s+%ebp,%ebp", code) or not re.search(rf"\bcall\s+[0-9a-f]+ <{re.escape(callee)}>", code):
+            sys.exit(f"{binary}: {loop} must clear %ebp and call {callee}")
+    for scenario, callee in (("scenario_pc_thunk", "x86_thunk_loop"),
+                             ("scenario_pc_thunk_nocfi", "x86_nocfi_thunk_loop"),
+                             ("scenario_vdso_syscall", "syscall")):
+        code = output("objdump", "-d", "--no-show-raw-insn", f"--disassemble={scenario}", binary)
+        if not re.search(rf"\bcall\s+[0-9a-f]+ <{callee}(?:@plt)?>", code):
+            sys.exit(f"{binary}: {scenario} must call {callee}")
 
 
 def text_image(binary, headers):
