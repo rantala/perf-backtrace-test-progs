@@ -38,7 +38,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `x86`: i386 | libunwind, libdw | C workload, `corner`, `edge-m32`, `datarel-m32` | shrinking upstream: 32-bit x86 kernels lost 486, TSC-less 586 and `HIGHMEM64G` support. i386 programs on an x86-64 kernel (`IA32_EMULATION`), as used here, are not affected |
 | `x86`: x32 | x86-64 register set | `edge-x32` (offline check only) | x32 intentionally ignored in this project |
 | `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
-| `arm` | libunwind, libdw | armhf (ARMv7, hard float) C workload variants, `.ARM.exidx` and interworking edge cases | shrinking upstream: the port is "Odd Fixes", and BE8, OABI and ARMv4/v5-era platforms are deprecated or scheduled for removal. ARMv7 EABI programs, as used here, are not affected. Soft-float `armel` and AArch32 tasks on an arm64 kernel are not covered |
+| `arm` | libunwind, libdw | armhf (ARMv7, hard float) C workload variants, including `.ARM.exidx`-only and ARM-mode frame pointers, EHABI opcode, `.ARM.exidx` and interworking edge cases | shrinking upstream: the port is "Odd Fixes", and BE8, OABI and ARMv4/v5-era platforms are deprecated or scheduled for removal. ARMv7 EABI programs, as used here, are not affected. Soft-float `armel` and AArch32 tasks on an arm64 kernel are not covered |
 | `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
 | `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x` | 31-bit compat user space has been removed upstream |
 | `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
@@ -1061,7 +1061,7 @@ for an i386 process can fail even with `.eh_frame` present.
 
 `make cross-<arch>` builds the C workload, its shared library (`-O2`, `-fp`,
 `-debugframe`, `-debugframe-split`, `-no-eh-frame-hdr`, plus `-nocfi` on
-`riscv64`), and architecture-specific edge fixtures (`edge-aarch64`,
+`riscv64`, and `-exidx` and `-fp-arm` on `armhf`), and architecture-specific edge fixtures (`edge-aarch64`,
 `edge-armhf`, `edge-riscv64`, `edge-riscv64-zcmp`) for `aarch64`, `riscv64`, `armhf`, `s390x`, and
 `loongarch64`. Override compilers with `CROSS_<ARCH>_CC` and verify ELF
 headers, `.debug_frame` coverage, debuglink CRCs, `.ARM.exidx`, and custom CFI
@@ -1074,6 +1074,11 @@ make check-cross-armhf
 ```
 
 - `edge-aarch64` (`src/aarch64/edge.S`): SVE frame with `UNW_AARCH64_VG` (DWARF reg 46) in a CFA expression, frameless leaf with `x29 = 0` and live `x30`, and CFI-less `rt_sigreturn` trampoline (`svc #0`).
+- `c-armhf-O2-exidx` has unwind tables only in `.ARM.exidx` and
+  `.ARM.extab` (`-g0 -funwind-tables`), as distribution binaries without
+  debug info do. libdw reads no EHABI tables. `c-armhf-O2-fp-arm` keeps
+  frame pointers in ARM mode, where the frame pointer is `r11`, while the
+  default Thumb-2 build uses `r7`.
 - `edge-armhf` (`src/arm/edge.S`): A32 → Thumb-2 → A32 interworking with LR saved in VFP `s0` (`.cfi_register 14, 64`), `.ARM.exidx` `.cantunwind` leaf, and EABI `rt_sigreturn` trampoline.
 - `edge-riscv64` covers an `s0` frame without CFI (`nocfi_fp`), a CFA expression across a saved and restored epilogue state (`vec_epilogue`), an `rt_sigreturn` trampoline and the two RV64GC cases below.
 - `edge-riscv64-zcmp` runs a fixed workload on **RV64 with Zcmp**. Zcmp shares encodings with Zcd, so this standalone executable uses no RV64GC loader or libc. The runner skips it during automatic discovery.
@@ -1159,6 +1164,21 @@ make check-more-edges
 
 - `edge-armhf-exidx` leaves `before_exidx` before the first `.ARM.exidx` entry, the hole glibc has at the start of armhf `.text`.
 - `edge-armhf-interwork` transitions `arm_outer` (ARM) -> `thumb_mid` (Thumb-2, 8-byte-aligned `.pad #28` / `.save {r4, r5, lr}`, odd symtab address with even `.ARM.exidx` entry) -> `arm_leaf` (ARM) via `blx`.
+- `edge-armhf-ehabi` describes its functions only with `.ARM.exidx` and
+  `.ARM.extab` opcodes that the other fixtures do not use. Each scenario
+  expects `spin → <scenario> → main`:
+  - `ehabi_vsave`: `.vsave {d8-d9}` after `vpush` (`0xc9`).
+  - `ehabi_fstmfdx`: D8–D9 saved as if by `FSTMFDX` (`0xb3`), whose
+    format word makes the save area 20 bytes.
+  - `ehabi_setfp`: `.setfp r11, sp, #4` (`0x9b`, vsp = r11), then `sp`
+    aligned down to 64 bytes.
+  - `ehabi_bigpad`: `.pad #1088`, encoded as `0xb2` with a two-byte
+    ULEB128.
+  - `ehabi_long`: an `__aeabi_unwind_cpp_pr1` entry in `.ARM.extab`.
+  - `ehabi_generic`: a `__gxx_personality_v0` entry in `.ARM.extab`, whose
+    opcodes follow the personality pointer in the compact format, before
+    the LSDA. The program has no C++ runtime, so it defines a stub routine
+    of that name.
 - `edge-x32` is ELFCLASS32 and `EM_X86_64`. `qemu-i386` rejects it. perf must not use the i386 unwinder.
   A full x32 workload (`-mx32` with libc) is intentionally left out. It
   would need x32 libc packages and a kernel with `CONFIG_X86_X32_ABI`
@@ -1184,9 +1204,16 @@ make check-more-edges
   (`0x2c`, FEAT_PAuth_LR).
 
 `check-more-edges` verifies these binaries statically (ELF headers,
-`.ARM.exidx`, `.eh_frame` and custom CFI opcodes) without running them.
-It also checks and runs the x86-64 [`cfi-jump`](#clang-cfi-cfi-jump)
-fixture.
+`.ARM.exidx`, `.ARM.extab`, `.eh_frame` and custom CFI opcodes) without
+running them. It also checks and runs the x86-64
+[`cfi-jump`](#clang-cfi-cfi-jump) fixture. Record the EHABI scenarios on
+an armhf host:
+
+```sh
+for s in ehabi_vsave ehabi_fstmfdx ehabi_setfp ehabi_bigpad ehabi_long ehabi_generic; do
+    SCENARIO=$s tools/run.sh edge-armhf-ehabi
+done
+```
 
 ### AArch64 pointer authentication
 

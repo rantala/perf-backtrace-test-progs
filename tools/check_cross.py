@@ -99,6 +99,40 @@ def check_workload(binary, arch, variant, names):
                 sys.exit(f"{binary}: unexpected CFI coverage for {name}")
         return
 
+    if variant == "-exidx":
+        eh, _, debug = frame_dump(binary).partition(
+            "Contents of the .debug_frame section:"
+        )
+        if frame_ranges(eh) or frame_ranges(debug):
+            sys.exit(f"{binary}: expected no .eh_frame or .debug_frame CFI")
+        exidx = output("readelf", "-u", binary)
+        for name in names:
+            block = re.search(rf"^0x[0-9a-f]+ <{name}>:(.*?)(?:^0x|\Z)", exidx, re.M | re.S)
+            # spin is a leaf, so its entry only says "finish".
+            if not block or "cantunwind" in block[1].lower() or (name != "spin" and "r14}" not in block[1]):
+                sys.exit(f"{binary}: missing .ARM.exidx unwind opcodes for {name}")
+        return
+
+    if variant == "-fp-arm":
+        # The build keeps its unwind tables: -g gives every function
+        # .debug_frame CFI.
+        ranges = frame_ranges(frame_dump(binary))
+        functions = function_ranges(binary)
+        for name in names:
+            if name not in functions or not covered(ranges, *functions[name]):
+                sys.exit(f"{binary}: missing DWARF CFI for {name}")
+        symbols = output("readelf", "-Ws", binary)
+        for name in names:
+            m = re.search(rf"^\s*\d+:\s+([0-9a-f]+)\s+\d+\s+FUNC\b.*\s{name}$", symbols, re.M)
+            if not m or int(m[1], 16) & 3:
+                sys.exit(f"{binary}: {name} must be an ARM-mode function")
+            if name == "spin":
+                continue
+            code = output("llvm-objdump", "-d", "--no-show-raw-insn", f"--disassemble-symbols={name}", binary)
+            if not re.search(r"\badd\s+(?:fp|r11), sp, #\d+", code):
+                sys.exit(f"{binary}: {name} must set up fp (r11)")
+        return
+
     if variant in ("-debugframe", "-debugframe-split"):
         eh, _, debug = frame_dump(binary).partition(
             "Contents of the .debug_frame section:"
@@ -645,6 +679,58 @@ def check_arm_interwork(binary):
         sys.exit(f"{binary}: thumb_mid missing blx targeting arm_leaf ({sym_addr['arm_leaf']:#x})")
 
 
+EHABI_OPCODES = {
+    "ehabi_vsave": ("0xc9 0x81 pop {D8-D9}", "0xa8      pop {r4, r14}"),
+    "ehabi_fstmfdx": ("0xb3 0x81 pop {D8-D9}", "0xa9      pop {r4, r5, r14}"),
+    "ehabi_setfp": ("0x9b      vsp = r11", "0x40      vsp = vsp - 4", "pop {r4, r11, r14}"),
+    "ehabi_bigpad": ("0xb2 0x8f 0x01 vsp = vsp + 1088", "0xa8      pop {r4, r14}"),
+    "ehabi_long": ("Compact model index: 1", "0x02      vsp = vsp + 12", "0xa9      pop {r4, r5, r14}"),
+    "ehabi_generic": ("Personality routine:",),
+}
+# Each function's instructions up to the call to spin, which the opcodes
+# above must undo exactly.
+EHABI_CODE = {
+    "ehabi_vsave": ("push {r4, lr}", "vpush {d8, d9}", "vmov.f64 d8, #1.000000e+00", "vmov.f64 d9, #2.000000e+00"),
+    "ehabi_fstmfdx": ("push {r4, r5, lr}", "sub sp, sp, #4", "vpush {d8, d9}"),
+    "ehabi_setfp": ("push {r4, r11, lr}", "add r11, sp, #4", "mov r4, sp", "bic r4, r4, #63", "sub sp, r4, #64"),
+    "ehabi_bigpad": ("push {r4, lr}", "sub sp, sp, #1088"),
+    "ehabi_long": ("push {r4, r5, lr}", "sub sp, sp, #12"),
+    "ehabi_generic": ("push {r4, lr}", "sub sp, sp, #8"),
+}
+
+
+def check_arm_ehabi(binary):
+    headers = output("readelf", "-h", binary)
+    if "ELF32" not in headers or "ARM" not in headers:
+        sys.exit(f"{binary}: expected an ELF32 ARM binary")
+    eh, _, debug = frame_dump(binary).partition("Contents of the .debug_frame section:")
+    if frame_ranges(eh) or frame_ranges(debug):
+        sys.exit(f"{binary}: expected no DWARF CFI")
+    exidx = output("readelf", "-u", binary)
+    symbols = function_ranges(binary)
+    for name, tokens in EHABI_OPCODES.items():
+        block = re.search(rf"^0x([0-9a-f]+) <{name}>:(.*?)(?:^0x|\Z)", exidx, re.M | re.S)
+        if not block or int(block[1], 16) != symbols[name][0] or any(t not in block[2] for t in tokens):
+            sys.exit(f"{binary}: {name} .ARM.exidx entry must contain {tokens}")
+        code = output("llvm-objdump", "-d", "--no-show-raw-insn", f"--disassemble-symbols={name}", binary)
+        insns = [" ".join(m[1].split("@")[0].split()) for m in re.finditer(r"^\s*[0-9a-f]+:\s+(.*)$", code, re.M)]
+        call = next((i for i, insn in enumerate(insns) if re.fullmatch(r"bl 0x[0-9a-f]+ <spin>", insn)), None)
+        if call is None or tuple(insns[:call]) != EHABI_CODE[name]:
+            sys.exit(f"{binary}: {name} does not match its unwind opcodes: {insns[:call]}")
+    # ehabi_generic: prel31 to __gxx_personality_v0, then the opcode word with
+    # no extra words (vsp += 8, pop {r4, r14}, finish) and a zero LSDA.
+    entry = re.search(r"^0x[0-9a-f]+ <ehabi_generic>: @0x([0-9a-f]+)\n\s+Personality routine: "
+                      r"0x([0-9a-f]+) <__gxx_personality_v0>", exidx, re.M)
+    extab = re.search(r"\.ARM\.extab\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)",
+                      output("readelf", "-WS", binary))
+    if not entry or not extab:
+        sys.exit(f"{binary}: ehabi_generic must use __gxx_personality_v0 from .ARM.extab")
+    pos = int(entry[1], 16) - int(extab[1], 16) + int(extab[2], 16)
+    words = binary.read_bytes()[pos + 4 : pos + 12]
+    if words != bytes([0xB0, 0xA8, 0x01, 0x00, 0, 0, 0, 0]):
+        sys.exit(f"{binary}: unexpected ehabi_generic opcodes and LSDA {words.hex()}")
+
+
 def check_x32_edge(binary):
     headers = output("readelf", "-hWS", binary)
     if "ELF32" not in headers or "Advanced Micro Devices X86-64" not in headers:
@@ -781,6 +867,7 @@ def check_cfi_jump(binary):
 def check_more_edges(directory):
     check_arm_exidx_hole(directory / "edge-armhf-exidx")
     check_arm_interwork(directory / "edge-armhf-interwork")
+    check_arm_ehabi(directory / "edge-armhf-ehabi")
     check_x32_edge(directory / "edge-x32")
     check_gcs_edge(directory / "edge-aarch64-gcs")
     check_sve_edge(directory / "edge-aarch64-sve")
@@ -790,7 +877,7 @@ def check_more_edges(directory):
     check_aarch64_sve_sig(directory / "edge-aarch64-sve-sig")
     check_cfi_jump(directory / "cfi-jump")
     print(
-        "armhf exidx hole/interworking, x32, GCS, SVE, SVE+signal, shadow call stack, "
+        "armhf exidx hole/interworking/EHABI opcodes, x32, GCS, SVE, SVE+signal, shadow call stack, "
         "PAC B-key/PC, AArch64 bigframe, and Clang CFI checks passed."
     )
 
@@ -824,6 +911,8 @@ def main():
     variants = ["", "-fp", "-debugframe", "-debugframe-split", "-no-eh-frame-hdr"]
     if args.arch == "riscv64":
         variants.append("-nocfi")
+    if args.arch == "armhf":
+        variants += ["-exidx", "-fp-arm"]
 
     for variant in variants:
         stem = f"{args.arch}-O2{variant}"

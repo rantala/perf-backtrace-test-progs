@@ -732,6 +732,7 @@ $(BIN)/pac-aarch64-dso: $(BIN)/libpac-signed.so
 # Parameterized cross-compiled C + shared-library workloads and arch edge fixtures.
 CROSS_VARIANTS-common := O2 O2-fp O2-debugframe O2-debugframe-split O2-no-eh-frame-hdr
 CROSS_VARIANTS-riscv64 := $(CROSS_VARIANTS-common) O2-nocfi
+CROSS_VARIANTS-armhf := $(CROSS_VARIANTS-common) O2-exidx O2-fp-arm
 
 CROSS_CFLAGS-O2                  := -O2 -g
 CROSS_CFLAGS-O2-fp               := -O2 -g -fno-omit-frame-pointer
@@ -740,6 +741,11 @@ CROSS_CFLAGS-O2-debugframe-split := -O2 -g $(NOCFI)
 CROSS_CFLAGS-O2-no-eh-frame-hdr  := -O2 -g
 CROSS_LDFLAGS-O2-no-eh-frame-hdr := -Wl,--no-eh-frame-hdr
 CROSS_CFLAGS-O2-nocfi            := -O2 -g0 -fno-omit-frame-pointer $(NOCFI)
+# armhf: unwind tables only in .ARM.exidx, as in distribution binaries
+# without debug info, and frame pointers in ARM mode (r11) instead of the
+# Thumb-2 default (r7).
+CROSS_CFLAGS-O2-exidx            := -O2 -g0 -funwind-tables
+CROSS_CFLAGS-O2-fp-arm           := -O2 -g -marm -fno-omit-frame-pointer
 
 CROSS_CC-aarch64     = $(CROSS_AARCH64_CC)
 CROSS_CC-riscv64     = $(CROSS_RISCV64_CC)
@@ -839,6 +845,10 @@ $(BIN)/edge-armhf-exidx: src/arm/exidx_hole.S | $(BIN)
 $(BIN)/edge-armhf-interwork: src/arm/interwork.S | $(BIN)
 	clang --target=arm-linux-gnueabihf -marm -nostdlib -static -fuse-ld=lld -o $@ $<
 
+$(BIN)/edge-armhf-ehabi: src/arm/ehabi_main.c src/arm/ehabi.S | $(BIN)
+	clang --target=arm-linux-gnueabihf -marm -mfpu=vfpv3-d16 -O2 -ffreestanding -funwind-tables \
+		-fno-asynchronous-unwind-tables -nostdlib -static -fuse-ld=lld -o $@ $^
+
 $(BIN)/edge-x32: src/x32/edge.S | $(BIN)
 	clang --target=x86_64-linux-gnux32 -mx32 -nostdlib -static -o $@ $<
 
@@ -866,7 +876,7 @@ $(BIN)/edge-aarch64-sve-sig: src/aarch64/sve_sig.c src/aarch64/sve_sig_tramp.S |
 $(BIN)/cfi-jump: src/cfi/jump.c | $(BIN)
 	clang -O2 -flto -fsanitize=cfi -fvisibility=hidden -fuse-ld=lld -o $@ $<
 
-check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-armhf-interwork $(BIN)/edge-x32 \
+check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-armhf-interwork $(BIN)/edge-armhf-ehabi $(BIN)/edge-x32 \
 	$(BIN)/edge-aarch64-gcs $(BIN)/edge-aarch64-sve $(BIN)/edge-aarch64-scs \
 	$(BIN)/edge-aarch64-pac-bkey $(BIN)/edge-aarch64-bigframe $(BIN)/edge-aarch64-sve-sig $(BIN)/cfi-jump
 	python3 tools/check_cross.py $(BIN) more

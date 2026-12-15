@@ -52,6 +52,9 @@ if [ -n "$SCENARIO" ]; then
 			edge-riscv64-zcmt:zcmt | edge-riscv32-cjal:c_jal | \
 			edge-s390x:s390_backchain | edge-loongarch64:la_frame | \
 			edge-ppc64le:ppc_local | \
+			edge-armhf-ehabi:ehabi_vsave | edge-armhf-ehabi:ehabi_fstmfdx | \
+			edge-armhf-ehabi:ehabi_setfp | edge-armhf-ehabi:ehabi_bigpad | \
+			edge-armhf-ehabi:ehabi_long | edge-armhf-ehabi:ehabi_generic | \
 			outermost:outermost | rseq-abort:rseq_abort | tlsdesc:tlsdesc | \
 			cfi-jump:cfi_jump | \
 			cfi-edge:val_offset | cfi-edge:deref_size | \
