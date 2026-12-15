@@ -771,6 +771,28 @@ def main():
         errors.append(f"{inl}: could not find call to _Z11inline_leafm inside _Z12inline_outerm")
     check(subprocess.run([inl, "1"], capture_output=True).returncode == 0, f"{inl}: smoke run failed")
 
+    # uprobe-workload: uprobe_target starts with the nop10 that x86-64 kernels
+    # can optimize, under an FDE whose first row is the entry state, and the
+    # uretprobe chain keeps each frame's call.
+    up = args.bin / "uprobe-workload"
+    up_syms = function_ranges(up)
+    up_raw = subprocess.check_output(["objdump", "-d", "--disassemble=uprobe_target", up], text=True)
+    check(
+        re.search(r"<uprobe_target>:\n\s*[0-9a-f]+:\s+66 2e 0f 1f 84 00 00\s+cs nopw 0x0\(%rax,%rax,1\)\n"
+                  r"\s*[0-9a-f]+:\s+00 00 00\s*\n", up_raw),
+        f"{up}: uprobe_target must start with the 10-byte NOP 66 2e 0f 1f 84 00 00 00 00 00",
+    )
+    up_start = up_syms.get("uprobe_target", (0, 0))[0]
+    check(frame_columns(up, up_start) == {"CFA": "rsp+8", "ra": "c-8"},
+          f"{up}: uprobe_target entry row {frame_columns(up, up_start)}")
+    for caller, callee in (("uprobe_mid", "spin"), ("uprobe_outer", "uprobe_mid"),
+                           ("uprobe_loop", "uprobe_target"), ("main", "uprobe_outer"), ("main", "uprobe_loop")):
+        check(re.search(rf"\bcallq?\s+[0-9a-f]+ <{callee}>", disassemble(up, caller)),
+              f"{up}: {caller} must call {callee}")
+    for sc in ("uretprobe", "uprobe_entry"):
+        res = subprocess.run([up, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{up} {sc}: {res.stderr.strip()}")
+
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")
     saved_pc = re.search(r"\blea\s+.*\(%rip\),%rax\s+#\s+([0-9a-f]+)", code)

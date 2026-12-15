@@ -131,6 +131,8 @@ SCENARIOS = {
     "code_align": ("spin", "cfi_code_align", "main"),
     "ra_column": ("spin", "cfi_ra_column", "main"),
     "data_align": ("spin", "cfi_data_align_inner", "cfi_data_align_outer", "main"),
+    "uretprobe": ("spin", "uprobe_mid", "uprobe_outer", "main"),
+    "uprobe_entry": ("uprobe_target", "uprobe_loop", "main"),
     "cie_v3": ("spin", "cfi_cie_v3", "main"),
     "extended": ("spin", "cfi_extended_inner", "cfi_extended_outer", "main"),
     "expr_rip": ("spin", "cfi_expr_rip", "main"),

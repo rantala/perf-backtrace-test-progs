@@ -907,6 +907,31 @@ address of the following instruction. For samples in `fault_spin`, the
 report counts recovery of the handler, the target, its caller, and
 `main`.
 
+### uprobes and uretprobes
+
+`tools/run-uprobe.sh` attaches uprobes to `bin/uprobe-workload` with
+`perf probe`, which needs root, records two scenarios and removes the
+probes again. `PROBE_PERF` selects the perf command used for the probes,
+for example `PROBE_PERF="sudo $PERF"`.
+
+- `uretprobe` samples `cycles:u` while a uretprobe on `uprobe_mid` is
+  pending. The kernel has replaced `uprobe_mid`'s return address on the
+  stack with the address of the `[uprobes]` trampoline, and the original
+  is kept only in the kernel. The scenario expects
+  `spin → uprobe_mid → uprobe_outer → main`.
+- `uprobe_entry` samples the uprobe itself. `uprobe_target` starts with the
+  10-byte NOP `66 2e 0f 1f 84 00 00 00 00 00`, which x86-64 kernels with
+  optimized uprobes rewrite into a call to the trampoline after the first
+  hit. The scenario expects `uprobe_target → uprobe_loop → main`.
+
+```sh
+make bin/uprobe-workload
+PROBE_PERF="sudo $PERF" tools/run-uprobe.sh
+```
+
+`make check-cases` checks the NOP, the entry CFI row and the calls, and
+runs both scenarios without probes.
+
 ### Same virtual address in two processes
 
 `make same-address` builds two non-PIE x86-64 executables with distinct leaf
