@@ -69,7 +69,7 @@ CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
-EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long)
+EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long version pcrel datarel)
 EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64 \
 	eh-hdr-control) $(EH_HDR_PATCHED)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
@@ -484,8 +484,10 @@ $(BIN)/eh-omit-table: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c tools/pat
 
 # A non-PIE mixed_cfi program with its .eh_frame_hdr table left intact or
 # patched so that bridge (the last FDE) and leaf are swapped, bridge is not
-# counted, or fde_count claims entries past the end of the section. The
-# patcher gives each copy its own build ID, so the control must have one.
+# counted, or fde_count claims entries past the end of the section. Three
+# more copies set an unknown header version, or re-encode the table entries
+# as pcrel or eh_frame_ptr as datarel. The patcher gives each copy its own
+# build ID, so the control must have one.
 $(BIN)/eh-hdr-control: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c | $(BIN)
 	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id -o $@ $^
 

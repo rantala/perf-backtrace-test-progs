@@ -3,7 +3,7 @@
 
 import unittest
 
-from patch_eh_hdr import DW_EH_PE_OMIT, LONG_EXTRA, find_eh_frame_hdr, patch_bytes, retag_build_id
+from patch_eh_hdr import DW_EH_PE_OMIT, LONG_EXTRA, MODES, find_eh_frame_hdr, patch_bytes, retag_build_id
 
 SAMPLE_SECTIONS = """\
 Section Headers:
@@ -42,6 +42,34 @@ class PatchEhHdrTest(unittest.TestCase):
         self.assertEqual(int.from_bytes(long[8:12], "little"), 3 + LONG_EXTRA)
         self.assertEqual(long[12:], table)
 
+    def test_header_encoding_modes(self):
+        entries = [(0x10, 0x100), (0x20, 0x200)]
+        table = b"".join(
+            loc.to_bytes(4, "little") + fde.to_bytes(4, "little") for loc, fde in entries
+        )
+        hdr = bytes([1, 0x1B, 0x03, 0x3B]) + (0x40).to_bytes(4, "little") + (2).to_bytes(4, "little") + table
+
+        version = patch_bytes(hdr, 0, len(hdr), "version")
+        self.assertEqual(version, bytes([2]) + hdr[1:])
+
+        # Each entry is now relative to its own field: field offsets 12, 16, 20, 24.
+        pcrel = patch_bytes(hdr, 0, len(hdr), "pcrel")
+        self.assertEqual(pcrel[:3], hdr[:3])
+        self.assertEqual(pcrel[3], 0x1B)
+        self.assertEqual(pcrel[4:12], hdr[4:12])
+        decoded = [
+            pos + int.from_bytes(pcrel[pos : pos + 4], "little", signed=True) for pos in range(12, 28, 4)
+        ]
+        self.assertEqual(decoded, [0x10, 0x100, 0x20, 0x200])
+
+        # eh_frame_ptr pcrel at offset 4 becomes header-relative.
+        datarel = patch_bytes(hdr, 0, len(hdr), "datarel")
+        self.assertEqual(datarel[1], 0x3B)
+        self.assertEqual(int.from_bytes(datarel[4:8], "little", signed=True), 0x44)
+        self.assertEqual(datarel[8:], hdr[8:])
+        with self.assertRaises(ValueError):
+            patch_bytes(bytes([1, 0x03]) + hdr[2:], 0, len(hdr), "datarel")
+
     def test_table_modes_reject_other_encodings_and_counts(self):
         hdr = bytes([1, 0x1B, 0x03, 0x3B, 0, 0, 0, 0]) + (1).to_bytes(4, "little") + bytes(8)
         for mode in ("unsorted", "short"):
@@ -57,8 +85,8 @@ class PatchEhHdrTest(unittest.TestCase):
         desc = bytes(range(1, 21))
         note = (4).to_bytes(4, "little") + (20).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"GNU\x00" + desc
         buf = b"\xaa" * 4 + note
-        ids = {retag_build_id(buf, 4, len(note), mode)[-20:] for mode in ("unsorted", "short", "long")}
-        self.assertEqual(len(ids), 3)
+        ids = {retag_build_id(buf, 4, len(note), mode)[-20:] for mode in MODES[1:]}
+        self.assertEqual(len(ids), len(MODES) - 1)
         self.assertNotIn(desc, ids)
         self.assertEqual(retag_build_id(buf, 4, len(note), "unsorted")[:-1], buf[:-1])
         with self.assertRaises(ValueError):

@@ -334,6 +334,65 @@ cfi_data_align_inner:
 .Lda_end:
 .size cfi_data_align_inner, .-cfi_data_align_inner
 
+# 17. CIE version 3 in .eh_frame. Its return_address_register is a ULEB128,
+#     written here as the two-byte padded form 0x90 0x00 (16, %rip). A reader
+#     that takes one byte for version 3 gets register 144.
+.p2align 4
+.globl cfi_cie_v3
+.type cfi_cie_v3,@function
+cfi_cie_v3:
+	subq $40, %rsp
+.Lv3_alloc:
+	call spin
+	addq $40, %rsp
+.Lv3_rest:
+	ret
+.Lv3_end:
+.size cfi_cie_v3, .-cfi_cie_v3
+
+# 18. DW_CFA_offset_extended, DW_CFA_restore_extended and DW_CFA_advance_loc4.
+#     The CIE has no rule for %rip; the FDE gives it with
+#     DW_CFA_offset_extended. The inner function saves %rbp, overwrites the
+#     saved slot and then marks %rbp restored with DW_CFA_restore_extended
+#     before calling spin. The outer function's rbp-based CFA is right only
+#     when an unwinder applies the restore.
+.globl cfi_extended_outer
+.type cfi_extended_outer,@function
+cfi_extended_outer:
+	.cfi_startproc
+	pushq %rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset %rbp, -16
+	movq %rsp, %rbp
+	.cfi_def_cfa_register %rbp
+	subq $16, %rsp
+	call cfi_extended_inner
+	leave
+	.cfi_def_cfa %rsp, 8
+	ret
+	.cfi_endproc
+.size cfi_extended_outer, .-cfi_extended_outer
+
+.p2align 4
+.globl cfi_extended_inner
+.type cfi_extended_inner,@function
+cfi_extended_inner:
+	pushq %rbp
+.Lex_push:
+	subq $32, %rsp
+.Lex_alloc:
+	movq $0, 32(%rsp)
+.Lex_clear:
+	call spin
+	movq %rbp, 32(%rsp)
+	addq $32, %rsp
+.Lex_free:
+	popq %rbp
+.Lex_pop:
+	ret
+.Lex_end:
+.size cfi_extended_inner, .-cfi_extended_inner
+
 .section .debug_frame,"",@progbits
 .balign 8
 
@@ -558,5 +617,79 @@ cfi_data_align_inner:
 	.byte 0xc6		# DW_CFA_restore %rbp
 	.p2align 3
 .Lda_fde_end:
+
+# 17. CIE version 3 with a padded ULEB128 return_address_register.
+.Lv3_cie:
+	.long .Lv3_cie_end - .Lv3_cie_body
+.Lv3_cie_body:
+	.long 0
+	.byte 3			# version
+	.asciz "zR"
+	.uleb128 1
+	.sleb128 -8
+	.byte 0x90, 0x00	# return_address_register 16, padded ULEB128
+	.uleb128 1
+	.byte 0x1b
+	.byte 0x0c, 7, 8	# DW_CFA_def_cfa %rsp, 8
+	.byte 0x90, 1		# DW_CFA_offset %rip, -8
+	.p2align 3
+.Lv3_cie_end:
+
+	.long .Lv3_fde_end - .Lv3_fde_body
+.Lv3_fde_body:
+	.long . - .Lv3_cie
+	.long cfi_cie_v3 - .
+	.long .Lv3_end - cfi_cie_v3
+	.uleb128 0
+	.byte 0x40 + (.Lv3_alloc - cfi_cie_v3)
+	.byte 0x0e, 48
+	.byte 0x40 + (.Lv3_rest - .Lv3_alloc)
+	.byte 0x0e, 8
+	.p2align 3
+.Lv3_fde_end:
+
+# 18. Extended opcodes. The CIE leaves %rip without a rule. The advances are
+#     string bytes because gas shrinks DW_CFA_advance_loc4 opcodes that it
+#     sees as .byte and .long data in .eh_frame.
+.if (.Lex_push - cfi_extended_inner) != 1 || (.Lex_alloc - .Lex_push) != 4 \
+	|| (.Lex_clear - .Lex_alloc) != 9 || (.Lex_free - .Lex_clear) != 14 \
+	|| (.Lex_pop - .Lex_free) != 1
+.error "cfi_extended_inner instruction sizes changed"
+.endif
+.Lex_cie:
+	.long .Lex_cie_end - .Lex_cie_body
+.Lex_cie_body:
+	.long 0
+	.byte 1
+	.asciz "zR"
+	.uleb128 1
+	.sleb128 -8
+	.byte 16
+	.uleb128 1
+	.byte 0x1b
+	.byte 0x0c, 7, 8	# DW_CFA_def_cfa %rsp, 8
+	.p2align 3
+.Lex_cie_end:
+
+	.long .Lex_fde_end - .Lex_fde_body
+.Lex_fde_body:
+	.long . - .Lex_cie
+	.long cfi_extended_inner - .
+	.long .Lex_end - cfi_extended_inner
+	.uleb128 0
+	.byte 0x05, 16, 1	# DW_CFA_offset_extended %rip, 1 (-8)
+	.ascii "\4\1\0\0\0"	# DW_CFA_advance_loc4 1 (pushq %rbp)
+	.byte 0x0e, 16		# DW_CFA_def_cfa_offset 16
+	.byte 0x05, 6, 2	# DW_CFA_offset_extended %rbp, 2 (-16)
+	.ascii "\4\4\0\0\0"	# advance_loc4 4 (subq $32, %rsp)
+	.byte 0x0e, 48
+	.ascii "\4\11\0\0\0"	# advance_loc4 9 (movq $0, 32(%rsp))
+	.byte 0x06, 6		# DW_CFA_restore_extended %rbp
+	.ascii "\4\16\0\0\0"	# advance_loc4 14 (call, movq, addq)
+	.byte 0x0e, 16
+	.ascii "\4\1\0\0\0"	# advance_loc4 1 (popq %rbp)
+	.byte 0x0e, 8
+	.p2align 3
+.Lex_fde_end:
 
 .section .note.GNU-stack,"",@progbits

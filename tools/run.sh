@@ -66,6 +66,7 @@ if [ -n "$SCENARIO" ]; then
 			cfi-encoding-edge:expr_mod | cfi-encoding-edge:div_zero | \
 			cfi-encoding-edge:mod_zero | cfi-encoding-edge:code_align | \
 			cfi-encoding-edge:ra_column | cfi-encoding-edge:data_align | \
+			cfi-encoding-edge:cie_v3 | cfi-encoding-edge:extended | \
 			cfi-reg-expr:expr_rip | cfi-reg-expr:val_expr_rip | \
 			cfi-reg-expr:val_expr_reg | cfi-reg-expr:val_expr_reg_opreg | \
 			cfi-reg-expr:reg_chain | \
@@ -93,6 +94,7 @@ if [ -n "$SCENARIO" ]; then
 			eh-omit-table:mixed_cfi | cfi-dwarf64:mixed_cfi | cfi-edge:fde_boundary | \
 			eh-hdr-control:mixed_cfi | eh-hdr-unsorted:mixed_cfi | \
 			eh-hdr-short:mixed_cfi | eh-hdr-long:mixed_cfi | \
+			eh-hdr-version:mixed_cfi | eh-hdr-pcrel:mixed_cfi | eh-hdr-datarel:mixed_cfi | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \

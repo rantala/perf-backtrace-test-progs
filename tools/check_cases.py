@@ -98,29 +98,54 @@ def function_ranges(binary):
 
 
 def eh_hdr_table(binary):
-    """Return (fde_count, entries, room) of a udata4/datarel-sdata4 .eh_frame_hdr.
+    """Return (fde_count, entries, room) of a version 1 .eh_frame_hdr.
 
-    entries holds the (initial_location, FDE address) pairs that fit in the
-    section, and room is how many pairs fit.
+    The table may be datarel or pcrel sdata4. entries holds the decoded
+    (initial_location, FDE address) pairs that fit in the section, and room
+    is how many pairs fit.
     """
+    info = eh_hdr_info(binary)
+    return (info["count"], info["entries"], info["room"]) if info else (0, [], 0)
+
+
+def eh_hdr_info(binary):
+    """Decode an .eh_frame_hdr with an sdata4 eh_frame_ptr and a udata4 count.
+
+    Return a dict with version, ptr_enc, table_enc, eh_frame (the decoded
+    eh_frame_ptr), count, entries and room, or None for other layouts.
+    """
+    va, data = section_bytes(binary, ".eh_frame_hdr")
+    if len(data) < 12 or data[1] not in (0x1B, 0x3B) or data[2] != 0x03 or data[3] not in (0x1B, 0x3B):
+        return None
+
+    def value(pos, enc):
+        base = va + pos if enc == 0x1B else va
+        return base + int.from_bytes(data[pos : pos + 4], "little", signed=True)
+
+    count = int.from_bytes(data[8:12], "little")
+    room = (len(data) - 12) // 8
+    return {
+        "version": data[0],
+        "ptr_enc": data[1],
+        "table_enc": data[3],
+        "eh_frame": value(4, data[1]),
+        "count": count,
+        "entries": [(value(pos, data[3]), value(pos + 4, data[3]))
+                    for pos in range(12, 12 + 8 * min(count, room), 8)],
+        "room": room,
+    }
+
+
+def section_bytes(binary, name):
+    """Return (address, contents) of section name, or (0, b"") if absent."""
     secs = subprocess.check_output(["readelf", "-WS", binary], text=True)
     m = re.search(
-        r"^\s*\[\s*\d+\]\s+\.eh_frame_hdr\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", secs, re.M
+        rf"^\s*\[\s*\d+\]\s+{re.escape(name)}\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", secs, re.M
     )
     if not m:
-        return 0, [], 0
+        return 0, b""
     va, off, size = (int(v, 16) for v in m.groups())
-    data = binary.read_bytes()[off : off + size]
-    if data[:4] != bytes([1, 0x1B, 0x03, 0x3B]):
-        return 0, [], 0
-    count = int.from_bytes(data[8:12], "little")
-    room = (size - 12) // 8
-    entries = [
-        (va + int.from_bytes(data[pos : pos + 4], "little", signed=True),
-         va + int.from_bytes(data[pos + 4 : pos + 8], "little", signed=True))
-        for pos in range(12, 12 + 8 * min(count, room), 8)
-    ]
-    return count, entries, room
+    return va, Path(binary).read_bytes()[off : off + size]
 
 
 def cie_block(raw_frames, lo, hi):
@@ -346,7 +371,9 @@ def main():
 
     # The patched search tables differ from the control only in the entries
     # for leaf and bridge (the last two FDEs) or in fde_count.
-    hdr_tables = {name: eh_hdr_table(args.bin / f"eh-hdr-{name}") for name in ("control", "unsorted", "short", "long")}
+    hdr_names = ("control", "unsorted", "short", "long", "version", "pcrel", "datarel")
+    hdr_info = {name: eh_hdr_info(args.bin / f"eh-hdr-{name}") for name in hdr_names}
+    hdr_tables = {name: eh_hdr_table(args.bin / f"eh-hdr-{name}") for name in hdr_names}
     hdr_syms = function_ranges(args.bin / "eh-hdr-control")
     ctrl_count, ctrl_entries, ctrl_room = hdr_tables["control"]
     check(
@@ -362,6 +389,28 @@ def main():
         ("long", hdr_tables["long"], lambda c, e: c == ctrl_count + 4 and c > ctrl_room and e == ctrl_entries),
     ):
         check(ok(count, entries), f"eh-hdr-{name}: unexpected fde_count {count} or table {entries}")
+    # The other copies decode to the control's table and .eh_frame address,
+    # with only the version or one encoding changed.
+    ctrl_info = hdr_info["control"] or {}
+    eh_va, _ = section_bytes(args.bin / "eh-hdr-control", ".eh_frame")
+    check(
+        ctrl_info.get("version") == 1 and ctrl_info.get("ptr_enc") == 0x1B
+        and ctrl_info.get("table_enc") == 0x3B and ctrl_info.get("eh_frame") == eh_va,
+        f"eh-hdr-control: unexpected header {ctrl_info}",
+    )
+    for name, field, want in (("version", "version", 2), ("pcrel", "table_enc", 0x1B), ("datarel", "ptr_enc", 0x3B)):
+        info = hdr_info[name] or {}
+        check(
+            info == {**ctrl_info, field: want},
+            f"eh-hdr-{name}: expected the control header with {field}={want:#x}, got {info}",
+        )
+    # The patcher must leave the records and code that a fallback scan reads
+    # exactly as in the control.
+    ctrl_sections = {sec: section_bytes(args.bin / "eh-hdr-control", sec) for sec in (".eh_frame", ".text")}
+    for name in hdr_names[1:]:
+        for sec, contents in ctrl_sections.items():
+            check(contents[1] and section_bytes(args.bin / f"eh-hdr-{name}", sec) == contents,
+                  f"eh-hdr-{name}: {sec} differs from eh-hdr-control")
     hdr_ids = set()
     for name in hdr_tables:
         binary = args.bin / f"eh-hdr-{name}"
@@ -547,6 +596,57 @@ def main():
             all(cols.get(name) == rule for name, rule in want.items()),
             f"{enc_bin}: {fn} at call spin expected {want}, got {cols}",
         )
+    # cie_v3: a version 3 CIE whose return address column is the padded
+    # ULEB128 0x90 0x00 (16).
+    v3_cie = cie_block(enc_frames, *enc_syms["cfi_cie_v3"])
+    check(
+        "Version:               3" in v3_cie and "Return address column: 16" in v3_cie,
+        f"{enc_bin}: cfi_cie_v3 needs a version 3 CIE with return address column 16, got {v3_cie!r}",
+    )
+    eh_va, eh_data = section_bytes(enc_bin, ".eh_frame")
+    check(
+        b"\x03zR\x00\x01\x78\x90\x00\x01\x1b" in eh_data,
+        f"{enc_bin}: missing the padded ULEB128 return address column in the version 3 CIE",
+    )
+    # extended: the FDE starts with DW_CFA_offset_extended %rip, advances only
+    # with DW_CFA_advance_loc4 and marks %rbp restored before the call.
+    ex_lo, ex_hi = enc_syms["cfi_extended_inner"]
+    ex_fde = re.search(rf"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ FDE cie=[0-9a-f]+ pc=0*{ex_lo:x}\.\.0*{ex_hi:x}$",
+                       enc_frames, re.M)
+    ex_insns = b""
+    if ex_fde:
+        off = int(ex_fde[1], 16)
+        length = int.from_bytes(eh_data[off : off + 4], "little")
+        ex_insns = eh_data[off + 17 : off + 4 + length]
+    check(
+        ex_insns.startswith(b"\x05\x10\x01\x04") and ex_insns.count(b"\x06\x06") == 1
+        and [ex_insns[i] for i in (3, 13, 20, 27, 34)] == [4] * 5,
+        f"{enc_bin}: unexpected cfi_extended_inner FDE instructions {ex_insns.hex()}",
+    )
+    ex_blk = fde_block(enc_frames, ex_lo, ex_hi)
+    for token in (
+        "DW_CFA_offset_extended: r16 (rip) at cfa-8",
+        "DW_CFA_offset_extended: r6 (rbp) at cfa-16",
+        "DW_CFA_restore_extended: r6 (rbp)",
+    ):
+        check(token in ex_blk, f"{enc_bin}: cfi_extended_inner FDE missing {token}")
+    check("r16" not in cie_block(enc_frames, ex_lo, ex_hi),
+          f"{enc_bin}: cfi_extended_inner CIE must not give a %rip rule")
+    ex_code = disassemble(enc_bin, "cfi_extended_inner")
+    check(
+        re.search(r"movq\s+\$0x0,0x20\(%rsp\)\n.*\bcall\s+[0-9a-f]+ <spin>\n.*\bmov\s+%rbp,0x20\(%rsp\)", ex_code),
+        f"{enc_bin}: cfi_extended_inner must clear the saved %rbp slot across spin",
+    )
+    for fn, want in (
+        ("cfi_cie_v3", {"CFA": "rsp+48", "ra": "c-8"}),
+        ("cfi_extended_inner", {"CFA": "rsp+48", "ra": "c-8", "rbp": "u"}),
+    ):
+        pc = unwind_pc(enc_bin, fn)
+        cols = frame_columns(enc_bin, pc) if pc is not None else {}
+        check(
+            all(cols.get(name) == rule for name, rule in want.items()),
+            f"{enc_bin}: {fn} at call spin expected {want}, got {cols}",
+        )
     for sc in (
         "restore",
         "loop_ok",
@@ -564,6 +664,8 @@ def main():
         "code_align",
         "ra_column",
         "data_align",
+        "cie_v3",
+        "extended",
     ):
         res = subprocess.run([enc_bin, "1", sc], capture_output=True, text=True)
         check(res.returncode == 0, f"{enc_bin} {sc}: {res.stderr.strip()}")

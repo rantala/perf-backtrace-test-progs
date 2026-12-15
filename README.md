@@ -495,6 +495,13 @@ to isolate table-container edge cases found in `libdw` and `libunwind`:
   `.eh_frame` records are intact, so an unwinder can still recover every
   frame by checking each table result against the FDE and scanning
   `.eh_frame`.
+- `eh-hdr-version`, `eh-hdr-pcrel` and `eh-hdr-datarel` patch only the
+  header of `eh-hdr-control`. `version` sets the version byte to 2, which
+  an unwinder must not interpret, so it has to scan `.eh_frame` instead.
+  `pcrel` re-encodes every table entry as `DW_EH_PE_pcrel | DW_EH_PE_sdata4`
+  and `datarel` re-encodes `eh_frame_ptr` as
+  `DW_EH_PE_datarel | DW_EH_PE_sdata4`. The LSB allows both encodings, and
+  each table still decodes to the control's.
 - `fde-zero-range` emits an unindexed `.eh_frame` with a zero-length
   (`start == end`) FDE immediately before the live FDE covering `bridge`.
 - `cfi-dwarf64` encodes `bridge`'s CFI only in a 64-bit DWARF v4
@@ -503,9 +510,11 @@ to isolate table-container edge cases found in `libdw` and `libunwind`:
 ```sh
 make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
     bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64 \
-    bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long
+    bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long \
+    bin/eh-hdr-version bin/eh-hdr-pcrel bin/eh-hdr-datarel
 SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
 SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
+SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-version eh-hdr-pcrel eh-hdr-datarel
 ```
 
 #### Clang CFI (`cfi-jump`)
@@ -562,6 +571,15 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
     which only `DW_CFA_offset_extended_sf` encodes, scales
     `DW_CFA_def_cfa_offset_sf` by +8, and clears `%rbp` so that
     `cfi_data_align_outer`'s rbp-based CFA depends on the saved slot.
+  - `cie_v3`: an `.eh_frame` CIE with version 3, whose return-address
+    column is a ULEB128. It is written as the padded two-byte form
+    `0x90 0x00` (16), so a reader that takes a single byte gets 144.
+  - `extended`: `DW_CFA_offset_extended`, `DW_CFA_restore_extended` and
+    `DW_CFA_advance_loc4` in an `.eh_frame` FDE. The CIE has no rule for
+    `%rip`, so the return address comes from `DW_CFA_offset_extended`.
+    `cfi_extended_inner` clears its saved `%rbp` slot and marks `%rbp`
+    restored before calling `spin`, so the rbp-based CFA of
+    `cfi_extended_outer` is right only if the restore is applied.
   - `expr_mod`: CFA expression `rsp + ((-4) mod 52) + 36`. `DW_OP_mod` on
     the generic type is unsigned, as in libgcc, and gives `rsp + 48`.
   - `div_zero`, `mod_zero`: invalid CFA expressions dividing by zero with
@@ -590,7 +608,7 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
 make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
 for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
-        expr_mod div_zero mod_zero code_align ra_column data_align; do
+        expr_mod div_zero mod_zero code_align ra_column data_align cie_v3 extended; do
     SCENARIO=$s tools/run.sh cfi-encoding-edge
 done
 for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do

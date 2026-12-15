@@ -7,8 +7,11 @@ omit:     set fde_count_enc and table_enc to DW_EH_PE_omit (no table)
 unsorted: swap the last two table entries, breaking the sort order
 short:    decrement fde_count, leaving the last FDE out of the table
 long:     claim LONG_EXTRA entries past the end of the table
+version:  set the header version to 2, which no consumer knows
+pcrel:    re-encode the table entries as DW_EH_PE_pcrel | DW_EH_PE_sdata4
+datarel:  re-encode eh_frame_ptr as DW_EH_PE_datarel | DW_EH_PE_sdata4
 
-The table modes also change the last byte of the GNU build ID, so that perf's
+All modes except omit also change the last byte of the GNU build ID, so that perf's
 build-ID cache cannot confuse a patched copy with the original binary.
 """
 
@@ -22,8 +25,9 @@ from pathlib import Path
 
 DW_EH_PE_OMIT = 0xFF
 DW_EH_PE_UDATA4 = 0x03
+DW_EH_PE_PCREL_SDATA4 = 0x1B
 DW_EH_PE_DATAREL_SDATA4 = 0x3B
-MODES = ("omit", "unsorted", "short", "long")
+MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel")
 LONG_EXTRA = 4
 PTR_ENC_SIZES = {
     0x00: 8,  # DW_EH_PE_absptr (64-bit ELF)
@@ -108,6 +112,17 @@ def patch_bytes(data, offset, size, mode="omit"):
         out[offset + 2] = DW_EH_PE_OMIT
         out[offset + 3] = DW_EH_PE_OMIT
         return bytes(out)
+    if mode == "version":
+        out[offset] = 2
+        return bytes(out)
+    if mode == "datarel":
+        # pcrel is relative to the field at offset 4, datarel to the header.
+        if ptr_enc != DW_EH_PE_PCREL_SDATA4:
+            raise ValueError(f"datarel needs a pcrel sdata4 eh_frame_ptr, got {ptr_enc:#x}")
+        value = int.from_bytes(data[offset + 4 : offset + 8], "little", signed=True) + 4
+        out[offset + 1] = DW_EH_PE_DATAREL_SDATA4
+        out[offset + 4 : offset + 8] = value.to_bytes(4, "little", signed=True)
+        return bytes(out)
 
     count_enc, table_enc = data[offset + 2], data[offset + 3]
     if count_enc != DW_EH_PE_UDATA4 or table_enc != DW_EH_PE_DATAREL_SDATA4:
@@ -122,6 +137,11 @@ def patch_bytes(data, offset, size, mode="omit"):
     if mode == "unsorted":
         last = table_off + 8 * (count - 1)
         out[last - 8 : last], out[last : last + 8] = data[last : last + 8], data[last - 8 : last]
+    elif mode == "pcrel":
+        out[offset + 3] = DW_EH_PE_PCREL_SDATA4
+        for pos in range(table_off, table_off + 8 * count, 4):
+            value = int.from_bytes(data[pos : pos + 4], "little", signed=True) - (pos - offset)
+            out[pos : pos + 4] = value.to_bytes(4, "little", signed=True)
     else:
         count += -1 if mode == "short" else LONG_EXTRA
         out[count_off:table_off] = count.to_bytes(4, "little")
