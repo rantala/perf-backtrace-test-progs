@@ -24,6 +24,7 @@ CROSS_RISCV32_CC ?= $(shell command -v riscv32-linux-gnu-gcc >/dev/null && echo 
 CROSS_ARMHF_CC ?= arm-linux-gnueabihf-gcc
 CROSS_S390X_CC ?= s390x-linux-gnu-gcc
 CROSS_LOONGARCH64_CC ?= loongarch64-linux-gnu-gcc
+CROSS_PPC64LE_CC ?= powerpc64le-linux-gnu-gcc
 CROSS_OBJCOPY ?= $(LLVM_OBJCOPY)
 M32 ?= -m32
 OBJCOPY ?= objcopy
@@ -81,7 +82,7 @@ M32_CASES := $(M32_CORNER) $(addprefix $(BIN)/,c-gcc-O2-m32 c-clang-O2-m32 c-gcc
 	edge-m32 datarel-m32)
 PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
-CROSS_ARCHES := aarch64 riscv64 armhf s390x loongarch64
+CROSS_ARCHES := aarch64 riscv64 armhf s390x loongarch64 ppc64le
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
 	c-gcc-O2-stripped c-gcc-O2-minidebuginfo c-gcc-O2-align8-buildid \
@@ -752,12 +753,14 @@ CROSS_CC-riscv64     = $(CROSS_RISCV64_CC)
 CROSS_CC-armhf       = $(CROSS_ARMHF_CC)
 CROSS_CC-s390x       = $(CROSS_S390X_CC)
 CROSS_CC-loongarch64 = $(CROSS_LOONGARCH64_CC)
+CROSS_CC-ppc64le     = $(CROSS_PPC64LE_CC)
 
 CROSS_OBJCOPY-aarch64     ?= $(or $(shell command -v aarch64-linux-gnu-objcopy),$(CROSS_OBJCOPY))
 CROSS_OBJCOPY-riscv64     ?= $(or $(shell command -v riscv64-linux-gnu-objcopy),$(CROSS_OBJCOPY))
 CROSS_OBJCOPY-armhf       ?= $(or $(shell command -v arm-linux-gnueabihf-objcopy),$(CROSS_OBJCOPY))
 CROSS_OBJCOPY-s390x       ?= $(or $(shell command -v s390x-linux-gnu-objcopy),$(CROSS_OBJCOPY))
 CROSS_OBJCOPY-loongarch64 ?= $(or $(shell command -v loongarch64-linux-gnu-objcopy),$(CROSS_OBJCOPY))
+CROSS_OBJCOPY-ppc64le     ?= $(or $(shell command -v powerpc64le-linux-gnu-objcopy),$(CROSS_OBJCOPY))
 
 define cross_rules
 CROSS_TARGETS-$(1) := $$(addprefix $$(BIN)/c-$(1)-,$$(if $$(CROSS_VARIANTS-$(1)),$$(CROSS_VARIANTS-$(1)),$$(CROSS_VARIANTS-common))) \
@@ -836,7 +839,10 @@ $(BIN)/edge-loongarch64: src/loongarch64/edge.S | $(BIN)
 $(BIN)/edge-ppc64le: src/ppc64le/edge.S | $(BIN)
 	$(EDGE_PPC64LE_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
 
-check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le
+$(BIN)/edge-ppc64le-savegpr: src/ppc64le/savegpr.S | $(BIN)
+	$(EDGE_PPC64LE_CC) -nostdlib -static -Wl,--eh-frame-hdr -o $@ $<
+
+check-arch-edges: $(BIN)/edge-s390x $(BIN)/edge-loongarch64 $(BIN)/edge-ppc64le $(BIN)/edge-ppc64le-savegpr
 	python3 tools/check_cross.py $(BIN) edges
 
 $(BIN)/edge-armhf-exidx: src/arm/exidx_hole.S | $(BIN)

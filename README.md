@@ -42,7 +42,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
 | `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x` | 31-bit compat user space has been removed upstream |
 | `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
-| `powerpc` | libunwind (native builds link ppc64; ppc32 as an extra replay backend), libdw | `edge-ppc64le` only | add a `cross-ppc64le` target with the C workload variants; big-endian ppc64 (ELFv1) and ppc32 are not covered |
+| `powerpc` | libunwind (native builds link ppc64; ppc32 as an extra replay backend), libdw | ppc64le C workload variants, `edge-ppc64le`, `edge-ppc64le-savegpr` | big-endian ppc64 (ELFv1) and ppc32 are not covered |
 | `mips` | libunwind, libdw | none | candidate for C workload variants |
 | `csky` | libdw only | none | not covered: there is no libunwind backend to compare against |
 | `alpha` | kernel saves user registers and stack, perf maps no registers | none | intentionally left out: the port is "Odd Fixes" |
@@ -1059,19 +1059,27 @@ for an i386 process can fail even with `.eh_frame` present.
 
 ### Cross-compiled multi-architecture fixtures
 
-`make cross-<arch>` builds the C workload, its shared library (`-O2`, `-fp`,
-`-debugframe`, `-debugframe-split`, `-no-eh-frame-hdr`, plus `-nocfi` on
-`riscv64`, and `-exidx` and `-fp-arm` on `armhf`), and architecture-specific edge fixtures (`edge-aarch64`,
-`edge-armhf`, `edge-riscv64`, `edge-riscv64-zcmp`) for `aarch64`, `riscv64`, `armhf`, `s390x`, and
-`loongarch64`. Override compilers with `CROSS_<ARCH>_CC` and verify ELF
-headers, `.debug_frame` coverage, debuglink CRCs, `.ARM.exidx`, and custom CFI
-offline with `make check-cross-<arch>` (`tools/check_cross.py`):
+`make cross-<arch>` builds the C workload and its shared library for
+`aarch64`, `riscv64`, `armhf`, `s390x`, `loongarch64` and `ppc64le`
+(`-O2`, `-fp`, `-debugframe`, `-debugframe-split`, `-no-eh-frame-hdr`,
+plus `-nocfi` on `riscv64`, and `-exidx` and `-fp-arm` on `armhf`). For
+`aarch64`, `armhf` and `riscv64` it also builds architecture-specific
+edge fixtures (`edge-aarch64`, `edge-armhf`, `edge-riscv64`,
+`edge-riscv64-zcmp`). Override compilers with `CROSS_<ARCH>_CC` and
+verify ELF headers, `.debug_frame` coverage, debuglink CRCs,
+`.ARM.exidx`, and custom CFI offline with `make check-cross-<arch>`
+(`tools/check_cross.py`):
 
 ```sh
 make check-cross-aarch64
 make check-cross-riscv64
 make check-cross-armhf
+make check-cross-ppc64le
 ```
+
+On the target, `tools/run.sh` runs the `c_signal`, `c_pthread` and
+`c_shlib` scenarios for these workloads, for example
+`SCENARIO=c_shlib tools/run.sh c-armhf-O2 c-armhf-O2-exidx`.
 
 - `edge-aarch64` (`src/aarch64/edge.S`): SVE frame with `UNW_AARCH64_VG` (DWARF reg 46) in a CFA expression, frameless leaf with `x29 = 0` and live `x30`, and CFI-less `rt_sigreturn` trampoline (`svc #0`).
 - `c-armhf-O2-exidx` has unwind tables only in `.ARM.exidx` and
@@ -1139,22 +1147,25 @@ SCENARIO=c_jal tools/run.sh edge-riscv32-cjal
 
 ### s390x, LoongArch, and PowerPC64 ELFv2
 
-These three standalone binaries build with Clang when the GNU cross
-compiler is absent. `make check-arch-edges` checks them without a libc.
+These standalone binaries build with Clang when the GNU cross compiler
+is absent. `make check-arch-edges` checks them without a libc.
 
 ```sh
 make check-arch-edges
 qemu-s390x bin/edge-s390x
 qemu-loongarch64 bin/edge-loongarch64
 qemu-ppc64le bin/edge-ppc64le
+qemu-ppc64le bin/edge-ppc64le-savegpr
 SCENARIO=s390_backchain tools/run.sh edge-s390x
 SCENARIO=la_frame tools/run.sh edge-loongarch64
 SCENARIO=ppc_local tools/run.sh edge-ppc64le
+SCENARIO=ppc_savegpr tools/run.sh edge-ppc64le-savegpr
 ```
 
 - `s390_backchain` expects `spin → s390x_backchain → _start`. The wrapper stores the incoming `r15` at `0(r15)` and `r14`/`r15` in the caller's save area, then clears `r11`. The binary has `.eh_frame` and no `.eh_frame_hdr`. `s390x_sigreturn_tramp` is `lghi r1,173; svc 0`.
 - `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
 - `ppc_local` expects `spin → ppc_backchain → ppc_entry → _start`. `ppc_entry`'s local entry is 8 bytes after the global entry (outside every FDE) with full CFA+LR CFI, and `ppc_backchain` is a CFI-less ELFv2 backchain frame (`*r1` -> caller SP, `16(caller SP)` -> LR). An unwinder that reports the incoming LR before following the backchain shows `ppc_backchain` twice.
+- `ppc_savegpr` runs `ppc_save_frame`, which saves `r29`–`r31` and LR by calling the ELFv2 routine `_savegpr0_29` before it allocates its frame, and tail-branches to `_restgpr0_29` after freeing it, as GCC does at `-Os`. The routines are the ABI's sample implementation and have no CFI. Samples in `spin` expect `spin → ppc_save_frame → ppc_save_loop → _start`. In `_savegpr0_29`, LR returns to `ppc_save_frame`, whose own return address is still in `r0` (`DW_CFA_register lr, r0`), so the chain is `_savegpr0_29 → ppc_save_frame → ppc_save_loop → _start`. `_restgpr0_29` runs after the frame is gone and returns to `ppc_save_loop` with the LR it loads from `16(r1)`. Until its `mtlr`, LR still points into `ppc_save_frame`, so the expected chain is `_restgpr0_29 → ppc_save_loop → _start`.
 
 ### exidx hole, x32, and AArch64 stacks
 

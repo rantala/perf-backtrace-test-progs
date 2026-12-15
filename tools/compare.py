@@ -180,6 +180,11 @@ SCENARIOS = {
     "ehabi_bigpad": ("spin", "ehabi_bigpad", "main"),
     "ehabi_long": ("spin", "ehabi_long", "main"),
     "ehabi_generic": ("spin", "ehabi_generic", "main"),
+    "ppc_savegpr": (
+        ("spin", "ppc_save_frame", "ppc_save_loop", "_start"),
+        ("_savegpr0_29", "ppc_save_frame", "ppc_save_loop", "_start"),
+        ("_restgpr0_29", "ppc_save_loop", "_start"),
+    ),
     "sme_vg": ("spin", "sme_switch", "sme_sve_frame", "_start"),
     "pc_thunk": ("__x86.get_pc_thunk.si", "x86_thunk_loop", "scenario_pc_thunk", "main"),
     "pc_thunk_nocfi": ("x86_nocfi_pc_thunk", "x86_nocfi_thunk_loop", "scenario_pc_thunk_nocfi", "main"),

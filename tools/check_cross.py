@@ -19,6 +19,7 @@ ARCH_ELF = {
     "armhf": ("ELF32", "ARM", "2's complement, little endian"),
     "s390x": ("ELF64", "IBM S/390", "2's complement, big endian"),
     "loongarch64": ("ELF64", "LoongArch", "2's complement, little endian"),
+    "ppc64le": ("ELF64", "PowerPC64", "2's complement, little endian"),
     "m32": ("ELF32", "Intel 80386", "2's complement, little endian"),
 }
 
@@ -634,6 +635,50 @@ def check_ppc64le_edge(binary):
         sys.exit(f"{binary}: unexpected CFI on ppc_backchain")
 
 
+PPC_SAVEGPR = (
+    ("_savegpr0_29", ("std 29, -24(1)", "std 30, -16(1)", "std 31, -8(1)", "std 0, 16(1)", "blr")),
+    ("_restgpr0_29", ("ld 0, 16(1)", "ld 29, -24(1)", "mtlr 0", "ld 30, -16(1)", "ld 31, -8(1)", "blr")),
+)
+
+
+def check_ppc64le_savegpr(binary):
+    """Out-of-line save and restore routines without CFI around a CFI frame."""
+    check_elf_header(binary, "ppc64le")
+    ranges = frame_ranges(frame_dump(binary))
+    symbols = function_ranges(binary)
+    code = output("llvm-objdump", "-d", "--no-show-raw-insn", binary)
+
+    def insns(name):
+        block = re.search(rf"<{name}>:\n((?:[0-9a-f]+:.*\n)*)", code)
+        return [line.split(":", 1)[1].strip() for line in block[1].splitlines()] if block else []
+
+    for name, body in PPC_SAVEGPR:
+        if overlaps(ranges, *symbols[name]) or tuple(insns(name)) != body:
+            sys.exit(f"{binary}: {name} must be the ABI sample routine without CFI")
+    for name in ("_start", "ppc_save_loop", "ppc_save_frame", "spin"):
+        if not covered(ranges, *symbols[name]):
+            sys.exit(f"{binary}: missing CFI on {name}")
+    frame = insns("ppc_save_frame")
+    calls = re.findall(r"^([0-9a-f]+):\s+bl 0x[0-9a-f]+ <(\w+)>", code, re.M)
+    pcs = {callee: int(addr, 16) for addr, callee in calls}
+    if (frame[:3] != ["mflr 0", f"bl 0x{symbols['_savegpr0_29'][0]:x} <_savegpr0_29>", "stdu 1, -64(1)"]
+            or frame[-2:] != ["addi 1, 1, 64", f"b 0x{symbols['_restgpr0_29'][0]:x} <_restgpr0_29>"]):
+        sys.exit(f"{binary}: ppc_save_frame must call _savegpr0_29 and tail-branch to _restgpr0_29")
+    # In _savegpr0_29 the frame's return address is still in r0; at spin it
+    # is saved, and after the frame is freed the CFA is r1 again.
+    for pc, want in (
+        (pcs["_savegpr0_29"], {"CFA": "r1+0", "ra": "r0"}),
+        (pcs["spin"], {"CFA": "r1+64", "r29": "c-24", "r30": "c-16", "r31": "c-8", "ra": "c+16"}),
+        (symbols["ppc_save_frame"][1] - 4, {"CFA": "r1+0", "ra": "c+16"}),
+        # ppc_save_loop and _start, where their callees return.
+        (pcs["ppc_save_frame"], {"CFA": "r1+32", "ra": "c+16"}),
+        (pcs["ppc_save_loop"], {"CFA": "r1+0", "ra": "u"}),
+    ):
+        cols = frame_columns_at(binary, pc)
+        if any(cols.get(k) != v for k, v in want.items()):
+            sys.exit(f"{binary}: ppc_save_frame at {pc:#x} expected {want}, got {cols}")
+
+
 def check_arm_exidx_hole(binary):
     headers = output("readelf", "-h", binary)
     if "ELF32" not in headers or "ARM" not in headers:
@@ -953,7 +998,8 @@ def check_standalone_edges(directory):
     check_s390x_edge(directory / "edge-s390x")
     check_loongarch_edge(directory / "edge-loongarch64")
     check_ppc64le_edge(directory / "edge-ppc64le")
-    print("s390x, loongarch64, and ppc64le edge checks passed.")
+    check_ppc64le_savegpr(directory / "edge-ppc64le-savegpr")
+    print("s390x, loongarch64, ppc64le and ppc64le save/restore routine edge checks passed.")
 
 
 def main():
