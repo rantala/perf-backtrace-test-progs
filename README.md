@@ -14,6 +14,7 @@ the chains against the expected callers.
   C and C++ programs.
 - Rust 1.66 or newer and Go 1.14 or newer for the default Rust and Go
   programs.
+- Python 3.9 or newer for the tools, 3.10 or newer for their unit tests.
 - For recording, a perf built with both libdw and libunwind
   (`LIBUNWIND=1`).
 
@@ -41,13 +42,21 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `riscv` | libunwind, libdw | riscv64 C workload variants, RV64GC fallback cases, standalone Zcmp and Zcmt binaries, one RV32 case | RV32 has only `edge-riscv32-cjal` |
 | `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x` | 31-bit compat user space has been removed upstream |
 | `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
-| `powerpc` | libunwind (ppc32, ppc64), libdw | `edge-ppc64le` only | add ppc64le C workload variants (`cross-ppc64le`); big-endian ppc64 (ELFv1) and ppc32 are not covered |
+| `powerpc` | libunwind (native builds link ppc64; ppc32 as an extra replay backend), libdw | `edge-ppc64le` only | add a `cross-ppc64le` target with the C workload variants; big-endian ppc64 (ELFv1) and ppc32 are not covered |
 | `mips` | libunwind, libdw | none | candidate for C workload variants |
 | `csky` | libdw only | none | not covered: there is no libunwind backend to compare against |
 | `alpha` | kernel saves user registers and stack, perf maps no registers | none | intentionally left out: the port is "Odd Fixes" |
 | `parisc` | kernel saves user registers and stack, perf maps no registers | none | out of scope until perf can unwind it |
-| `arc`, `hexagon`, `sh`, `sparc`, `um`, `xtensa` | perf events, but no user register and stack dump | none | out of scope |
-| `m68k`, `microblaze`, `nios2`, `openrisc` | no perf events | none | out of scope |
+| `arc` | perf events, but no user register and stack dump | none | out of scope |
+| `hexagon` | perf events, but no user register and stack dump | none | out of scope |
+| `sh` | perf events, but no user register and stack dump | none | out of scope |
+| `sparc` | perf events, but no user register and stack dump | none | out of scope |
+| `um` | perf events, but no user register and stack dump | none | out of scope |
+| `xtensa` | perf events, but no user register and stack dump | none | out of scope |
+| `m68k` | no perf events | none | out of scope |
+| `microblaze` | no perf events | none | out of scope |
+| `nios2` | no perf events | none | out of scope |
+| `openrisc` | no perf events | none | out of scope |
 
 An x86-64 host builds every case, using the cross compilers named in
 [Other architectures](#other-architectures) for the other targets, which
@@ -90,17 +99,33 @@ followed by the most common difference patterns per program with an example.
 
 With `SCENARIO` set, `run.sh` records one named case of each listed
 program as `data/<program>.<scenario>.data`, and `compare.py --scenario`
-checks the chains of both unwinders against the expected callers. It
-selects samples by their recorded instruction pointer, so an empty chain
-counts as a miss, and a recording with no samples in the leaf fails.
-The section for each case says what its report checks.
+checks the chains of both unwinders. It selects samples by their recorded
+instruction pointer, so an empty chain counts as a miss, and a recording
+with no samples in the leaf fails. There are three kinds of check:
 
-By default, every check demands full recovery from both backends, so a
-fix in perf, libunwind or elfutils shows up as a passing check. Pass
+- Exact chains: every sample in the leaf must unwind through the
+  expected callers, in order, in both backends.
+- Landmarks: the report counts how many samples reach each expected
+  caller in order, allowing other frames in between. `cache_stress`,
+  `coroutine_migrate`, `cpp_inlines`, `ffi_sysv`, `ffi_win64`,
+  `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`,
+  `plugin_lifecycle`, `second_rx` and `sig_nested` fail when a backend
+  misses the last landmark in any sample. The other landmark scenarios
+  only report the counts.
+- Bounded stops, for invalid CFI and for the `swapcontext` context
+  root: each backend must keep every sample and stop within the allowed
+  callers after a minimum number of frames.
+
+By default, exact chains, required landmarks and bounded stops demand
+the expected result from both backends, so a fix in perf, libunwind or
+elfutils shows up as a passing check. Pass
 `--expect-current` to `compare.py` to check the known current behavior
 instead for `skip_end`, `steps_over`, `stack_mid`, `stack_over`,
 `div_zero`, `mod_zero`, `zpr_uleb`, `ebp_zero_outer`, `ppc_local`,
 `noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg` and `reg_chain`.
+For the bounded stops `stack_over`, `div_zero` and `mod_zero`, it also
+accepts an empty libunwind chain. A missing sample or a nonempty chain
+below the required minimum still fails.
 
 ### Offline checks
 
@@ -112,7 +137,7 @@ permissions, the ELF and CFI property each fixture exists for.
 | `check-cases` | x86-64 (`tools/check_cases.py`) |
 | `check-bolt` | BOLT-rewritten C workload |
 | `check-m32-cases` | i386 (`tools/check_m32.py`) |
-| `check-arch-edges`, `check-more-edges` | standalone s390x, LoongArch, ppc64le, armhf, x32 and AArch64 binaries, and Clang CFI |
+| `check-arch-edges`, `check-more-edges` | standalone s390x, LoongArch, ppc64le, armhf, x32 and AArch64 binaries, and the x86-64 `cfi-jump` |
 | `check-cross-<arch>` | cross-compiled C workloads (`tools/check_cross.py`) |
 | `check-host-edges`, `check-runtimes`, `check-upx`, `check-dwfl-sources`, `check-dwflst-*` | optional cases that need extra tools or run on the host |
 
@@ -137,8 +162,9 @@ Save a successful comparison and check later recordings with the same
 filenames and scenario. Use a separate JSON file for each scenario.
 
 ```sh
-tools/compare.py --scenario c_shlib --write-baseline shlib.json data/*.c_shlib.data
-tools/compare.py --scenario c_shlib --baseline shlib.json --tolerance 2 data/*.c_shlib.data
+tools/compare.py --perf "$PERF" --scenario c_shlib --write-baseline shlib.json data/*.c_shlib.data
+tools/compare.py --perf "$PERF" --scenario c_shlib --baseline shlib.json --tolerance 2 \
+    data/*.c_shlib.data
 ```
 
 The check fails if agreement or completion drops, or if divergence,
@@ -480,6 +506,19 @@ make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
     bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long
 SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
 SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
+```
+
+#### Clang CFI (`cfi-jump`)
+
+`cfi-jump` is built with Clang `-fsanitize=cfi` and LLD, which turns the
+indirect call in `go` into a checked jump. That producer has emitted
+nested FDEs and then omitted the outer record from `.eh_frame_hdr`. The
+`cfi_jump` scenario expects `go → main` for samples in `go`.
+`make check-more-edges` checks its FDEs and runs it.
+
+```sh
+make bin/cfi-jump
+SCENARIO=cfi_jump tools/run.sh cfi-jump
 ```
 
 #### DWARF expressions, exotic CFA opcodes, and `noreturn` function ends
@@ -1028,7 +1067,7 @@ SCENARIO=ppc_local tools/run.sh edge-ppc64le
 - `la_frame` expects `spin → la_frame → _start`. The CIE uses `r3` as the CFA and column 1 (`r1`) as the return address. The wrapper saves `ra` and `fp`, then clears `fp`, and has no CFI of its own.
 - `ppc_local` expects `spin → ppc_backchain → ppc_entry → _start`. `ppc_entry`'s local entry is 8 bytes after the global entry (outside every FDE) with full CFA+LR CFI, and `ppc_backchain` is a CFI-less ELFv2 backchain frame (`*r1` -> caller SP, `16(caller SP)` -> LR). An unwinder that reports the incoming LR before following the backchain shows `ppc_backchain` twice.
 
-### exidx hole, x32, AArch64 stacks, and Clang CFI
+### exidx hole, x32, and AArch64 stacks
 
 ```sh
 make check-more-edges
@@ -1059,10 +1098,11 @@ make check-more-edges
   (emitting a `"zRB"` CIE augmentation and `DW_CFA_AARCH64_negate_ra_state`)
   and pairs it with `pac_pc_fn`, which emits `DW_CFA_AARCH64_negate_ra_state_with_pc`
   (`0x2c`, FEAT_PAuth_LR).
-- `cfi-jump` is Clang `-fsanitize=cfi` with LLD. That producer has emitted nested FDEs and then omitted the outer record from `.eh_frame_hdr`.
 
 `check-more-edges` verifies these binaries statically (ELF headers,
 `.ARM.exidx`, `.eh_frame` and custom CFI opcodes) without running them.
+It also checks and runs the x86-64 [`cfi-jump`](#clang-cfi-cfi-jump)
+fixture.
 
 ### AArch64 pointer authentication
 
@@ -1409,8 +1449,8 @@ frame, including named callers. A separate `--hide-call-graph` pass counts
 samples by TID, nanosecond timestamp and occurrence. Missing or extra
 samples, different chains, failed reports and recordings where either
 run recovers no callers give a nonzero exit status. Matching chains can
-still skip a live frame. Use the scenario checks below to verify callers
-independently.
+still skip a live frame. Use the [scenario checks](#scenario-checks) to
+verify callers independently.
 
 ### Memory checking
 
