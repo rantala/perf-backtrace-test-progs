@@ -91,7 +91,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
 	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress \
-	libgcc-unwind ifunc-lazy uprobe-workload splitstack-gcc-control splitstack-gcc) \
+	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
 	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
@@ -109,7 +109,7 @@ check-m32-cases: m32-cases
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress cpp-gcc-O2 cpp-clang-O2 nofile \
-	libgcc-unwind ifunc-lazy uprobe-workload) $(NONZERO_BASE) \
+	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
@@ -508,6 +508,12 @@ $(BIN)/libifunc-impl.so: src/ifunc/impl.c | $(BIN)
 $(BIN)/libifunc-user.so: src/ifunc/user.c $(BIN)/libifunc-impl.so
 	gcc -O2 -g -fPIC -shared -Wl,-z,lazy -Wl,-soname,libifunc-user.so -o $@ $< \
 		-L$(BIN) -l:libifunc-impl.so
+
+$(BIN)/apx-edge: src/x86/apx_main.c src/x86/apx.S | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -o $@ $^
+
+$(BIN)/shstk-edge: src/x86/shstk_main.c src/x86/shstk.S | $(BIN)
+	gcc -O2 -g -fcf-protection=full -fomit-frame-pointer -Wl,-z,cet-report=error -o $@ $^
 
 $(BIN)/uprobe-workload: src/uprobe/workload.c src/uprobe/target.S | $(BIN)
 	gcc -O2 -g -fno-optimize-sibling-calls -o $@ $^

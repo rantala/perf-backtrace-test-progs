@@ -132,6 +132,10 @@ SCENARIOS = {
     "ra_column": ("spin", "cfi_ra_column", "main"),
     "data_align": ("spin", "cfi_data_align_inner", "cfi_data_align_outer", "main"),
     "uretprobe": ("spin", "uprobe_mid", "uprobe_outer", "main"),
+    "apx_ra": ("spin", "apx_ra", "main"),
+    "apx_cfa": ("spin", "apx_cfa", "main"),
+    "shstk_control": ("spin", "shstk_control", "main"),
+    "shstk_ra": ("spin", "shstk_ra", "main"),
     "uprobe_entry": ("uprobe_target", "uprobe_loop", "main"),
     "cie_v3": ("spin", "cfi_cie_v3", "main"),
     "extended": ("spin", "cfi_extended_inner", "cfi_extended_outer", "main"),
@@ -215,6 +219,7 @@ LANDMARK_SCENARIOS = {
     "ocaml_effect": ("ocaml_spin", "effect_body", "resume_effect", "scenario_effect"),
     "ocaml_callback": ("ocaml_spin", "callback_body", "ocaml_call_back", "scenario_callback"),
     "c_signal": ("spin", "sig_handler", "scenario_signal", "main"),
+    "shstk_signal": ("spin", "shstk_handler", "shstk_signal", "main"),
     "c_pthread": ("spin", "thread_fn"),
     "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
     "go_preempt": (
@@ -740,6 +745,7 @@ def main():
                             "newline_dso",
                             "ifunc_lazy",
                             "ifunc_eager",
+                            "shstk_signal",
                         ),
                     ):
                         checks_ok = False

@@ -34,7 +34,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 
 | Architecture | perf DWARF unwinding | Coverage here | TODO or decision (checked Dec 2026) |
 |---|---|---|---|
-| `x86`: x86-64 | libunwind, libdw | primary target: every default program and most edge cases | |
+| `x86`: x86-64 | libunwind, libdw | primary target: every default program and most edge cases | record `apx-edge` and `shstk-edge`, which need a CPU with APX or CET shadow stacks |
 | `x86`: i386 | libunwind, libdw | C workload, `corner`, `edge-m32`, `datarel-m32` | shrinking upstream: 32-bit x86 kernels lost 486, TSC-less 586 and `HIGHMEM64G` support. i386 programs on an x86-64 kernel (`IA32_EMULATION`), as used here, are not affected |
 | `x86`: x32 | x86-64 register set | `edge-x32` (offline check only) | x32 intentionally ignored in this project |
 | `arm64` | libunwind, libdw | C workload variants, PAC workload, edge cases for SVE, GCS, PAC, shadow call stack and large frames | big-endian arm64 has been removed upstream and is not covered |
@@ -109,9 +109,9 @@ with no samples in the leaf fails. There are three kinds of check:
   caller in order, allowing other frames in between. `cache_stress`,
   `coroutine_migrate`, `cpp_inlines`, `ffi_sysv`, `ffi_win64`,
   `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`,
-  `plugin_lifecycle`, `second_rx` and `sig_nested` fail when a backend
-  misses the last landmark in any sample. The other landmark scenarios
-  only report the counts.
+  `plugin_lifecycle`, `second_rx`, `shstk_signal` and `sig_nested` fail
+  when a backend misses the last landmark in any sample. The other
+  landmark scenarios only report the counts.
 - Bounded stops, for invalid CFI and for the `swapcontext` context
   root: each backend must keep every sample and stop within the allowed
   callers after a minimum number of frames.
@@ -931,6 +931,43 @@ PROBE_PERF="sudo $PERF" tools/run-uprobe.sh
 
 `make check-cases` checks the NOP, the entry CFI row and the calls, and
 runs both scenarios without probes.
+
+### APX registers and CET shadow stacks
+
+`apx-edge` uses the APX register `%r16` (DWARF 130) in its CFI. Upstream
+perf can sample `%r16`–`%r31` with the other user registers. `apx_ra`
+keeps the return address only in `%r16` (`DW_CFA_register rip, r130`)
+and clears its stack slot while `spin` runs. `apx_cfa` defines the CFA
+as `%r16` while `%rsp` is aligned down and `%rbp` is cleared. `%r16` is
+caller-saved, so `spin` states that it keeps it (`DW_CFA_same_value`).
+The program exits with status 77 unless the CPU and kernel enable APX.
+
+`shstk-edge` is built with `-fcf-protection=full`, so glibc enables the
+CET shadow stack when the program runs with
+`GLIBC_TUNABLES=glibc.cpu.x86_shstk=on`, as `tools/run.sh` does. It exits
+with status 77 when the shadow stack is not enabled.
+
+- `shstk_control` is an ordinary frame under the shadow stack.
+- `shstk_ra` clears its return address slot on the ordinary stack while
+  `spin` runs, and no register holds the address. The only other copy is
+  on the shadow stack, which has no DWARF register and is not in the
+  stack dump. Upstream perf can sample the shadow stack pointer (`SSP`)
+  only. The function restores the slot from the shadow stack (`RDSSP`)
+  before returning.
+- `shstk_signal` raises a signal whose handler calls `spin`. The kernel
+  pushes a restore token on the shadow stack, and the ordinary signal
+  frame is unchanged.
+
+```sh
+make bin/apx-edge bin/shstk-edge
+SCENARIO=apx_ra tools/run.sh apx-edge
+SCENARIO=apx_cfa tools/run.sh apx-edge
+for s in shstk_control shstk_ra shstk_signal; do SCENARIO=$s tools/run.sh shstk-edge; done
+```
+
+`make check-cases` checks the rules where `spin`'s caller is unwound, the
+clobbered locations and the SHSTK property, and runs the programs where
+the CPU allows.
 
 ### Same virtual address in two processes
 

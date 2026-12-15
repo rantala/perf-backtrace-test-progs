@@ -793,6 +793,52 @@ def main():
         res = subprocess.run([up, "1", sc], capture_output=True, text=True)
         check(res.returncode == 0, f"{up} {sc}: {res.stderr.strip()}")
 
+    # apx-edge: the rules where spin's caller is unwound use %r16 (DWARF 130)
+    # for the return address and as the CFA base. The program
+    # exits with 77 without APX.
+    apx = args.bin / "apx-edge"
+    for fn, want, clobber in (
+        ("apx_ra", {"CFA": "rsp+16", "ra": "r130"}, r"movq\s+\$0x0,0x8\(%rsp\)"),
+        ("apx_cfa", {"CFA": "r130+0", "rbp": "c-16", "ra": "c-8"}, r"and\s+\$0xffffffffffffffc0,%rsp\n.*\n.*xor\s+%ebp,%ebp"),
+    ):
+        pc = unwind_pc(apx, fn)
+        cols = frame_columns(apx, pc) if pc is not None else {}
+        check(cols == want, f"{apx}: {fn} at call spin expected {want}, got {cols}")
+        check(re.search(clobber + r"\n.*\bcall\s+[0-9a-f]+ <spin>", disassemble(apx, fn)),
+              f"{apx}: {fn} must clobber the ordinary location before calling spin")
+    # spin keeps %r16 and says so, since it is caller-saved.
+    spin_lo, spin_hi = function_ranges(apx)["spin"]
+    spin_cols = frame_columns(apx, spin_lo)
+    check(spin_cols.get("r130") == "s" and not re.search(r"%r16\b", disassemble(apx, "spin")),
+          f"{apx}: spin must leave %r16 alone with a same_value rule, got {spin_cols}")
+    for sc in ("apx_ra", "apx_cfa"):
+        res = subprocess.run([apx, "1", sc], capture_output=True, text=True)
+        check(res.returncode in (0, 77), f"{apx} {sc}: {res.stderr.strip()}")
+
+    # shstk-edge: marked for IBT and SHSTK, with the return address slot
+    # cleared across spin in shstk_ra only.
+    sh = args.bin / "shstk-edge"
+    check("x86 feature: IBT, SHSTK" in subprocess.check_output(["readelf", "-n", sh], text=True),
+          f"{sh}: missing the SHSTK property")
+    # shstk_ra clears %rbx and the slot right before the call, and restores
+    # the slot from the shadow stack entry RDSSP points to.
+    shstk_seq = (r"xor\s+%ebx,%ebx\n.*movq\s+\$0x0,0x8\(%rsp\)\n.*\bcall\s+[0-9a-f]+ <spin>\n"
+                 r".*xor\s+%ebx,%ebx\n.*rdsspq\s+%rbx\n(?:.*\n){2}.*mov\s+\(%rbx\),%rbx\n(?:.*\n){2}"
+                 r".*mov\s+%rbx,0x8\(%rsp\)\n")
+    for fn, cleared in (("shstk_control", False), ("shstk_ra", True)):
+        code = disassemble(sh, fn)
+        check(bool(re.search(shstk_seq, code)) == cleared
+              and bool(re.search(r"movq\s+\$0x0,0x8\(%rsp\)", code)) == cleared,
+              f"{sh}: {fn} return address slot cleared={not cleared}, expected {cleared}")
+        pc = unwind_pc(sh, fn)
+        cols = frame_columns(sh, pc) if pc is not None else {}
+        check(cols.get("CFA") == "rsp+16" and cols.get("ra") == "c-8", f"{sh}: {fn} at call spin got {cols}")
+    check(re.search(r"\bcall\s+[0-9a-f]+ <(?:raise|gsignal)", disassemble(sh, "shstk_signal")),
+          f"{sh}: shstk_signal must call raise")
+    for sc in ("shstk_control", "shstk_ra", "shstk_signal"):
+        res = subprocess.run([sh, "1", sc, "any"], capture_output=True, text=True)
+        check(res.returncode == 0, f"{sh} {sc}: {res.stderr.strip()}")
+
     cycle = args.bin / "cfi-cycle"
     code = disassemble(cycle, "cfi_self_cycle")
     saved_pc = re.search(r"\blea\s+.*\(%rip\),%rax\s+#\s+([0-9a-f]+)", code)
