@@ -81,28 +81,69 @@ def leb128(data, pos, signed=False):
 
 # Initial instructions of both CIEs: DW_CFA_def_cfa %esp+4, %eip at cfa-4.
 DATAREL_CIE_INSNS = bytes((0x0C, 4, 4, 0x88, 1))
-# FDE instructions: DW_CFA_def_cfa_offset 32 after the allocation and 4
-# after the release.
-DATAREL_FDE_OFFSETS = (32, 4)
+# CFA offset (from %esp) required in each function: 4 at the stack
+# allocation, 32 from the next instruction, at the return address of the
+# call to spin minus one and at the release, and 4 again at the ret.
+DATAREL_CFA_AT = (("sub", 4), ("after sub", 32), ("call", 32), ("add", 32), ("ret", 4))
 
 
-def cfa_offsets(insns):
-    """Return the DW_CFA_def_cfa_offset operands, skipping advances and nops.
+# DW_CFA_advance_loc1, DW_CFA_advance_loc2 and DW_CFA_advance_loc4 operand sizes.
+ADVANCE_LOC_SIZES = {0x02: 1, 0x03: 2, 0x04: 4}
 
-    Any other opcode ends the list with a marker so the comparison fails.
+
+def cfa_rows(insns, code_align):
+    """Return (location offset, CFA offset) rows from FDE instructions.
+
+    Only the DW_CFA_advance_loc forms, DW_CFA_def_cfa_offset and DW_CFA_nop
+    are expected. Any other opcode adds a marker row so the check fails.
     """
-    offsets, pos = [], 0
+    rows, loc, pos = [], 0, 0
     while pos < len(insns):
         op = insns[pos]
-        if op & 0xC0 == 0x40 or op == 0:  # DW_CFA_advance_loc, DW_CFA_nop
+        if op & 0xC0 == 0x40:  # DW_CFA_advance_loc
+            loc += (op & 0x3F) * code_align
+            pos += 1
+        elif op in ADVANCE_LOC_SIZES:  # DW_CFA_advance_loc1, 2, 4
+            size = ADVANCE_LOC_SIZES[op]
+            loc += int.from_bytes(insns[pos + 1 : pos + 1 + size], "little") * code_align
+            pos += 1 + size
+        elif op == 0:  # DW_CFA_nop
             pos += 1
         elif op == 0x0E:  # DW_CFA_def_cfa_offset
             value, pos = leb128(insns, pos + 1)
-            offsets.append(value)
+            rows.append((loc, value))
         else:
-            offsets.append(f"opcode {op:#x}")
+            rows.append((loc, f"opcode {op:#x}"))
             break
-    return tuple(offsets)
+    return rows
+
+
+def instruction_addresses(binary, name):
+    """Return the addresses DATAREL_CFA_AT names in an i386 frame function.
+
+    "call" is the return address of the call to spin minus one, the PC an
+    unwinder looks up for this frame while spin runs.
+    """
+    dis = output("objdump", "-d", "--no-show-raw-insn", f"--disassemble={name}", str(binary))
+    insns = [(int(a, 16), text) for a, text in re.findall(r"^\s*([0-9a-f]+):\s+(.+?)\s*$", dis, re.M)]
+    kinds = [
+        "sub" if re.fullmatch(r"sub\s+\$0x1c,%esp", text)
+        else "call" if re.fullmatch(r"call\s+[0-9a-f]+ <spin>", text)
+        else "add" if re.fullmatch(r"add\s+\$0x1c,%esp", text)
+        else "ret" if text == "ret"
+        else None
+        for _, text in insns
+    ]
+    if [k for k in kinds if k] != ["sub", "call", "add", "ret"] or kinds[-1] != "ret":
+        sys.exit(f"{binary}: expected sub, call spin, add and ret in {name}")
+    sub, call = kinds.index("sub"), kinds.index("call")
+    return {
+        "sub": insns[sub][0],
+        "after sub": insns[sub + 1][0],
+        "call": insns[call + 1][0] - 1,
+        "add": insns[kinds.index("add")][0],
+        "ret": insns[kinds.index("ret")][0],
+    }
 
 
 def check_datarel(binary):
@@ -120,7 +161,7 @@ def check_datarel(binary):
     eh_va, eh_off, eh_size = (int(v, 16) for v in eh.groups())
     data = binary.read_bytes()[eh_off : eh_off + eh_size]
     bases = {0x1B: None, 0x3B: int(got[1], 16)}  # pcrel, datarel (sdata4)
-    cies, fdes, pos = {}, set(), 0
+    cies, fdes, pos = {}, {}, 0
     while pos + 8 <= len(data):
         length = int.from_bytes(data[pos : pos + 4], "little")
         if length == 0:
@@ -147,16 +188,24 @@ def check_datarel(binary):
                 start = (bases[enc] if bases[enc] is not None else eh_va + loc) + value
                 size = int.from_bytes(data[loc + 4 : loc + 8], "little")
                 aug_len, at = leb128(data, loc + 8)
-                fdes.add((enc, start, start + size, fields, cfa_offsets(data[at + aug_len : end])))
+                fdes[(enc, start, start + size)] = (fields, cfa_rows(data[at + aug_len : end], fields[0]))
         pos = end
     symbols = function_ranges(binary)
     fields = (1, -4, 8, DATAREL_CIE_INSNS)
     for enc, name in ((0x3B, "datarel_frame"), (0x1B, "pcrel_frame")):
-        if (enc, *symbols[name], fields, DATAREL_FDE_OFFSETS) not in fdes:
-            sys.exit(
-                f"{binary}: no FDE with encoding {enc:#x}, CIE fields {fields} and "
-                f"CFA offsets {DATAREL_FDE_OFFSETS} covering {name}"
-            )
+        start, end = symbols[name]
+        fde = fdes.get((enc, start, end))
+        if not fde or fde[0] != fields:
+            sys.exit(f"{binary}: no FDE with encoding {enc:#x} and CIE fields {fields} covering {name}")
+        # The CIE's DW_CFA_def_cfa %esp, 4 applies until the first row.
+        rows = [(0, 4), *fde[1]]
+        addresses = instruction_addresses(binary, name)
+        if addresses["sub"] != start:
+            sys.exit(f"{binary}: {name} does not start with its stack allocation")
+        for where, want in DATAREL_CFA_AT:
+            got = next(off for loc, off in reversed(rows) if start + loc <= addresses[where])
+            if got != want:
+                sys.exit(f"{binary}: {name} CFA at {where} is esp+{got}, expected esp+{want}")
 
 def main():
     directory = Path(sys.argv[1])

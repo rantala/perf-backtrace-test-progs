@@ -484,9 +484,10 @@ $(BIN)/eh-omit-table: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c tools/pat
 
 # A non-PIE mixed_cfi program with its .eh_frame_hdr table left intact or
 # patched so that bridge (the last FDE) and leaf are swapped, bridge is not
-# counted, or fde_count claims entries past the end of the section.
+# counted, or fde_count claims entries past the end of the section. The
+# patcher gives each copy its own build ID, so the control must have one.
 $(BIN)/eh-hdr-control: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c | $(BIN)
-	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id -o $@ $^
 
 $(EH_HDR_PATCHED): $(BIN)/eh-hdr-%: $(BIN)/eh-hdr-control tools/patch_eh_hdr.py | $(BIN)
 	cp $< $@

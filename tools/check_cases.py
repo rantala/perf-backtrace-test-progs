@@ -19,23 +19,37 @@ def disassemble(binary, symbol):
     )
 
 
-@cache
-def frame_entries(binary):
-    frames = subprocess.check_output(
-        ["readelf", "--debug-dump=frames-interp", binary],
-        text=True,
-    )
-    entries = []
-    for block in frames.split("\n\n"):
+def parse_frames(text):
+    """Parse readelf --debug-dump=frames-interp output.
+
+    Return (start, end, columns, rows) for each FDE, where columns are the
+    names after LOC (CFA, ra, rbp, ...) and rows are (address, rules).
+    """
+    tables = []
+    for block in text.split("\n\n"):
         fde = re.search(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", block)
         if fde:
             start, end = (int(value, 16) for value in fde.groups())
+            header = re.search(r"^\s+LOC\s+(.+)$", block, re.M)
             rows = [
                 (int(match[1], 16), match[2].split())
                 for match in re.finditer(r"^([0-9a-f]+)\s+([^\n]+)$", block, re.M)
             ]
-            entries.append((start, end, rows))
-    return entries
+            tables.append((start, end, header[1].split() if header else [], rows))
+    return tables
+
+
+@cache
+def frame_tables(binary):
+    frames = subprocess.check_output(
+        ["readelf", "--debug-dump=frames-interp", binary],
+        text=True,
+    )
+    return parse_frames(frames)
+
+
+def frame_entries(binary):
+    return [(start, end, rows) for start, end, _, rows in frame_tables(binary)]
 
 
 def row_at(rows, pc):
@@ -47,6 +61,32 @@ def frame_row(binary, pc):
         if start <= pc < end:
             return row_at(rows, pc)
     return []
+
+
+def columns_at(tables, pc):
+    """Return the rule row at pc keyed by column name (CFA, ra, rbp)."""
+    for start, end, columns, rows in tables:
+        if start <= pc < end:
+            return dict(zip(columns, row_at(rows, pc)))
+    return {}
+
+
+def frame_columns(binary, pc):
+    return columns_at(frame_tables(binary), pc)
+
+
+def unwind_pc(binary, symbol, callee="spin"):
+    """Return the PC an unwinder looks up for symbol's frame while callee runs.
+
+    That is the return address of the call minus one, which lies inside the
+    call instruction. None if symbol has no direct call to callee.
+    """
+    match = re.search(
+        rf"^\s*[0-9a-f]+:\s+callq?\s+[0-9a-f]+ <{callee}>\n\s*([0-9a-f]+):",
+        disassemble(binary, symbol),
+        re.M,
+    )
+    return int(match[1], 16) - 1 if match else None
 
 
 def function_ranges(binary):
@@ -466,6 +506,11 @@ def main():
         blk = fde_block(enc_frames, *enc_syms[fn])
         for token in tokens:
             check(token in blk, f"{enc_bin}: {fn} FDE missing {token}")
+    # The expression must be the CFA rule where spin's caller is unwound.
+    for fn in ("cfi_expr_mod", "cfi_expr_div_zero", "cfi_expr_mod_zero"):
+        pc = unwind_pc(enc_bin, fn)
+        cols = frame_columns(enc_bin, pc) if pc is not None else {}
+        check(cols.get("CFA") == "exp", f"{enc_bin}: {fn} at call spin expected an expression CFA, got {cols}")
     # Each function must use its own CIE, with the field and return address
     # rule the scenario is about.
     for fn, tokens in (
@@ -488,14 +533,20 @@ def main():
     ra_frames = cie_block(enc_frames, *enc_syms["cfi_ra_column"]) + fde_block(enc_frames, *enc_syms["cfi_ra_column"])
     for token in ("r16", "DW_CFA_undefined", "DW_CFA_same_value", "DW_CFA_register"):
         check(token not in ra_frames, f"{enc_bin}: cfi_ra_column CIE or FDE must not contain {token}")
-    # The scaled and signed rules must give the real frame size at each call,
-    # and data_align must save %rbp below the CFA.
+    # Where the caller of spin is unwound (return address minus one), the
+    # scaled and signed rules must give the real frame size and the return
+    # address at CFA-8 in the CIE's return address column, and data_align
+    # must save %rbp below the CFA.
     for fn in ("cfi_code_align", "cfi_ra_column", "cfi_data_align_inner"):
-        call = re.search(r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <spin>$", disassemble(enc_bin, fn), re.M)
-        row = frame_row(enc_bin, int(call[1], 16)) if call else []
-        check(row and row[0] == "rsp+48", f"{enc_bin}: {fn} at call spin expected CFA rsp+48, got {row}")
+        pc = unwind_pc(enc_bin, fn)
+        cols = frame_columns(enc_bin, pc) if pc is not None else {}
+        want = {"CFA": "rsp+48", "ra": "c-8"}
         if fn == "cfi_data_align_inner":
-            check("c-16" in row, f"{enc_bin}: {fn} at call spin expected %rbp at cfa-16, got {row}")
+            want["rbp"] = "c-16"
+        check(
+            all(cols.get(name) == rule for name, rule in want.items()),
+            f"{enc_bin}: {fn} at call spin expected {want}, got {cols}",
+        )
     for sc in (
         "restore",
         "loop_ok",
