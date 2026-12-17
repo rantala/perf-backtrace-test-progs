@@ -145,7 +145,16 @@ if [ -n "$SCENARIO" ]; then
 	esac
 fi
 
+# Print the ELF machine number of a file, or nothing if it is not ELF.
+elf_machine() {
+	[ "$(head -c 4 -- "$1" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] || return 0
+	od -An -tu2 -j 18 -N 2 -- "$1" | tr -d ' \n'
+}
+
 if [ $# -eq 0 ]; then
+	# Programs for other architectures need a perf on their own hardware.
+	host_machine=$(elf_machine "$BASH")
+	foreign=0
 	for f in bin/*; do
 		[ -f "$f" ] || continue
 		case $f in
@@ -155,9 +164,21 @@ if [ $# -eq 0 ]; then
 			bin/edge-s390x | bin/edge-s390x-frames | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \
 			bin/apx-edge | bin/shstk-edge | bin/uprobe-workload | bin/edge-armhf-* | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | \
 			bin/dwfl-sources | bin/dwflst-sample) ;;
-			*) set -- "$@" "${f#bin/}" ;;
+			*)
+				machine=$(elf_machine "$f")
+				# EM_X86_64 (62) hosts also run EM_386 (3) programs.
+				if [ -z "$machine" ] || [ "$machine" = "$host_machine" ] ||
+					{ [ "$host_machine" = 62 ] && [ "$machine" = 3 ]; }; then
+					set -- "$@" "${f#bin/}"
+				else
+					foreign=$((foreign + 1))
+				fi
+				;;
 		esac
 	done
+	if [ "$foreign" -gt 0 ]; then
+		echo "Skipping $foreign program(s) built for another architecture" >&2
+	fi
 fi
 
 interp() {
