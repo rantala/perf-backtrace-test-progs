@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from compare import (
+    EXACT_SCENARIOS,
     LANDMARK_SCENARIOS,
     SCENARIOS,
     check_scenario,
@@ -297,7 +298,7 @@ def check_recording_scenario(data, scenario, raw, rust, ref, libdw, *, allow_rus
                     samples,
                     keys,
                     expected,
-                    exact=scenario == "stack_dump_short",
+                    exact=scenario in EXACT_SCENARIOS,
                 )
                 if not passed and not (allow_rust_libdw_matches and provider == "C"):
                     ok = False
