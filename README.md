@@ -1656,3 +1656,24 @@ Further fixtures and tools that could be added.
 - Run the branch check with the Intel LBR call stack
   (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS
   (`cycles:upp`).
+- Run `tools/check_branches.py` on hardware with branch stack sampling to
+  confirm that real records never leave a sample's `brstack` and
+  `brstacksym` entries unpaired.
+- Test `tools/run.sh` with a stub `RECORD_PERF` that logs its arguments:
+  the `LOADER=1` prefix, the `STACK` default of `stack_dump_short`, the
+  default program discovery and the rejection of unknown scenarios.
+- Add a unit test that keeps the scenario list in `tools/run.sh`, the
+  scenario tables in `tools/compare.py` and this file consistent.
+- Run shellcheck on `tools/*.sh` in the CI workflow.
+- Add a `dynamic-corner` scenario next to `newline_dso` that loads a
+  library from a directory with parentheses in its name, balanced and
+  unbalanced, to check the frame parser on real `perf script` output.
+- Report the number of `<unparsed>` frames in the `compare.py` summary
+  and fail the scenario checks when there are any. Landmark checks accept
+  such a frame between two landmarks.
+- Build an `.eh_frame` variant in `tools/run-stale-buildid.sh`, so a
+  libunwind without `.debug_frame` support is exercised by the stale
+  cache, and replay a cache filled by `perf buildid-cache --add`.
+- Record the process entry of a dynamic PIE (the loader's `_start`), of a
+  musl program, and the first instruction of a thread after `clone`, next
+  to the static glibc `_start` of `tools/run-entry-start.sh`.
