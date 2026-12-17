@@ -9,6 +9,21 @@
  *   remember:     main > cfi_remember_state (nested remember/restore) > spin
  *   val_expr:     main > cfi_val_expr (def_cfa_expression, expression, val_expression) > spin
  *   prologue:     main > cfi_prologue_loop > tiny_leaf (prologue/epilogue/ret transitions)
+ *   val_offset:   main > cfi_val_offset_outer > cfi_val_offset_mid
+ *                 > cfi_val_offset_inner (DW_CFA_val_offset{,_sf}) > spin
+ *   def_cfa_after_expr: main > cfi_def_cfa_after_expr
+ *                 (DW_CFA_def_cfa_register after an expression) > spin
+ *   deep_state:   main > cfi_deep_state (8-deep remember/restore,
+ *                 32 explicit register rules) > spin
+ *   deref_size:   main > cfi_deref_size (DW_OP_deref_size 3 and 5) > spin
+ *   fde_boundary: main > cfi_fde_boundary > fde_boundary_leaf (return PC is
+ *                 the first byte of the next FDE)
+ *   stack_dump:   main > cfi_stack_dump > stack_dump_leaf (return address at
+ *                 bytes 4088..4095 of the stack dump)
+ *   stack_dump_short: the stack_dump workload recorded with a 4088-byte dump,
+ *                 so the chain stops at stack_dump_leaf
+ *
+ * deref_size, fde_boundary and stack_dump{,_short} run only when named.
  */
 #include <stdio.h>
 #include <stdlib.h>
