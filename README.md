@@ -396,6 +396,18 @@ library has non-contiguous executable segments with `p_vaddr != p_offset`.
 tests whether an unwinder invalidates cached ELF/DWARF modules when a
 different shared library replaces an unloaded one at the same base address.
 
+`run-stale-buildid.sh` builds two versions of a stripped workload whose
+build IDs differ but whose workload functions keep the same addresses and
+CFI. It records version A and removes its files. A replay given version
+B's files, through `--symfs` or a build-ID cache under A's build IDs,
+must name no workload function. Each sample must match the chain from
+the corresponding empty symfs or cache, including frame addresses. If
+the control has an empty chain, the replay may show the recorded IP
+alone as `[unknown]`. The cache holding A's files must recover the
+`c_shlib` chain for every sample recorded in `spin` and add callers to
+at least one such sample. If that control fails, the script fails and
+reports the stale cache as untested for that unwinder.
+
 #### Return PC at an FDE boundary
 
 The call to `fde_boundary_leaf` ends exactly where the next frame

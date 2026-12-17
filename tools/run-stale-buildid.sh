@@ -3,16 +3,21 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 #
 # Container-style --symfs and stale .build-id replay harness:
-#   1. Builds two distinct versions (A and B) of a stripped C workload and
+#   1. Builds two versions (A and B) of a stripped C workload and
 #      split-debuginfo shared library at the exact same virtual path under
-#      two symfs roots.
-#   2. Records version A with --no-buildid-cache.
+#      two symfs roots. Only an unsampled pad function differs, so the
+#      build IDs differ while every workload function keeps its address
+#      and CFI: B's files would silently yield A's callers if perf used them.
+#   2. Records version A with --no-buildid-cache and removes the live files.
 #   3. Replays with:
-#        - matching --symfs (A) and empty PERF_BUILDID_DIR (must pass c_shlib),
-#        - stale .build-id cache containing version B's file under version A's
-#          build ID (must be rejected; exercises build-id-debug-file-match),
-#        - mismatched --symfs (B) and empty PERF_BUILDID_DIR (must not silently
-#          recover version A's callers from version B's wrong binary).
+#        - matching --symfs (A) and an empty build-ID cache (must pass c_shlib),
+#        - mismatched --symfs (B) and an empty build-ID cache,
+#        - no --symfs and a cache holding A's unstripped files under A's
+#          build IDs (positive control: must pass c_shlib),
+#        - no --symfs and a cache holding B's files under A's build IDs.
+#      Neither replay with B's files may name a workload function or
+#      change any sample's callers compared with the corresponding
+#      empty symfs or cache.
 #
 # Optional: set RUST_LIB and REF_LIB to also run tools/compare_libunwind.py.
 
@@ -35,18 +40,22 @@ abs_dir=$(realpath "$dir")
 work_prefix="$abs_dir/run"
 symfs_a="$abs_dir/symfs-a"
 symfs_b="$abs_dir/symfs-b"
+symfs_none="$abs_dir/symfs-none"
+good_cache="$abs_dir/good-buildid-cache"
 stale_cache="$abs_dir/stale-buildid-cache"
 empty_cache="$abs_dir/empty-buildid-cache"
-mkdir -p "$work_prefix" "$symfs_a$work_prefix" "$symfs_b$work_prefix" "$stale_cache" "$empty_cache"
+mkdir -p "$work_prefix" "$symfs_a$work_prefix" "$symfs_b$work_prefix" "$symfs_none" \
+	"$good_cache" "$stale_cache" "$empty_cache"
 
 build_version() {
 	local outdir=$1 tag=$2 pad_extra=$3
 	"$CC" -O2 -g -fno-asynchronous-unwind-tables -fno-unwind-tables \
 		-fPIC -shared -Wl,--build-id=sha1 -Wl,-soname,libwork-stale.so \
-		-D"STALE_TAG=$tag" -o "$outdir/libwork-stale.so" \
+		-o "$outdir/libwork-stale.so" \
 		src/c/libwork.c -x c - <<EOF
 unsigned long stale_pad_${tag}(unsigned long x) { return x + ${pad_extra}UL; }
 EOF
+	cp -a "$outdir/libwork-stale.so" "$outdir/libwork-stale.so.full"
 	"$OBJCOPY" --only-keep-debug "$outdir/libwork-stale.so" "$outdir/libwork-stale.so.debug"
 	"$OBJCOPY" --strip-debug --add-gnu-debuglink="$outdir/libwork-stale.so.debug" "$outdir/libwork-stale.so"
 
@@ -55,6 +64,7 @@ EOF
 		src/c/workload.c -x c - -L"$outdir" -l:libwork-stale.so -Wl,-rpath,'$ORIGIN' <<EOF
 unsigned long stale_exe_pad_${tag}(unsigned long x) { return x + ${pad_extra}UL; }
 EOF
+	cp -a "$outdir/workload" "$outdir/workload.full"
 	"$OBJCOPY" --only-keep-debug "$outdir/workload" "$outdir/workload.debug"
 	"$OBJCOPY" --strip-debug --add-gnu-debuglink="$outdir/workload.debug" "$outdir/workload"
 }
@@ -78,7 +88,7 @@ if [ "$bid_a_exe" = "$bid_b_exe" ] || [ "$bid_a_dso" = "$bid_b_dso" ]; then
 fi
 
 # Run version A from $work_prefix, record, then remove the live files so replay
-# must use --symfs or PERF_BUILDID_DIR.
+# must use --symfs or the build-ID cache.
 cp -a "$symfs_a$work_prefix"/. "$work_prefix/"
 recording="$abs_dir/version-a.c_shlib.data"
 "$RECORD_PERF" record --no-buildid-cache -q -e "$EVENT" -F "$FREQ" \
@@ -86,19 +96,33 @@ recording="$abs_dir/version-a.c_shlib.data"
 	"$work_prefix/workload" "$ROUNDS" c_shlib
 rm -rf "$work_prefix"
 
-# Populate a deliberately stale build-ID cache: map A's build ID to B's binary/DSO.
-install_stale() {
-	local bid=$1 target=$2
+# Store an unstripped file, with its symbols and .debug_frame, in a build-ID
+# cache under the given build ID.
+install_cached() {
+	local cache=$1 bid=$2 target=$3
 	local pfx=${bid:0:2} rest=${bid:2}
-	mkdir -p "$stale_cache/.build-id/$pfx"
-	cp -a "$target" "$stale_cache/.build-id/$pfx/$rest"
-	cp -a "$target.debug" "$stale_cache/.build-id/$pfx/$rest.debug"
+	mkdir -p "$cache/.build-id/$pfx"
+	cp -a "$target.full" "$cache/.build-id/$pfx/$rest"
 }
-install_stale "$bid_a_exe" "$symfs_b$work_prefix/workload"
-install_stale "$bid_a_dso" "$symfs_b$work_prefix/libwork-stale.so"
+install_cached "$good_cache" "$bid_a_exe" "$symfs_a$work_prefix/workload"
+install_cached "$good_cache" "$bid_a_dso" "$symfs_a$work_prefix/libwork-stale.so"
+# A deliberately stale cache: A's build IDs map to B's binary and DSO.
+install_cached "$stale_cache" "$bid_a_exe" "$symfs_b$work_prefix/workload"
+install_cached "$stale_cache" "$bid_a_dso" "$symfs_b$work_prefix/libwork-stale.so"
 
 echo "Recording and symfs roots saved in $abs_dir"
 echo "Build IDs: exe A=$bid_a_exe B=$bid_b_exe; dso A=$bid_a_dso B=$bid_b_dso"
+
+# replay OUT CACHE [ARG...]: save one replay for check_stale_buildid.py.
+replay() {
+	local out=$1 cache=$2
+	shift 2
+	if ! env DEBUGINFOD_URLS= PERF_CONFIG=/dev/null "$PERF" --buildid-dir "$cache" \
+		script --ns --no-inline -i "$recording" -F tid,time,ip,sym,dso "$@" >"$out"; then
+		echo "ERROR: perf script failed for $out" >&2
+		return 1
+	fi
+}
 
 status=0
 echo
@@ -106,36 +130,34 @@ echo "=== 1. Matching --symfs (A) with empty build-ID cache ==="
 ./tools/compare.py --perf "$PERF" --buildid-dir "$empty_cache" \
 	--symfs "$symfs_a" --no-inline --scenario c_shlib "$recording" || status=$?
 
-echo
-echo "=== 2. Mismatched --symfs (B) with empty build-ID cache (expected to fail) ==="
-if ./tools/compare.py --perf "$PERF" --buildid-dir "$empty_cache" \
-	--symfs "$symfs_b" --no-inline --scenario c_shlib "$recording"; then
-	echo "ERROR: mismatched --symfs (B) unexpectedly passed c_shlib" >&2
-	status=1
-fi
+# Identify spin samples independently of either unwinder and both caches.
+sampled="$abs_dir/sampled.out"
+replay "$sampled" "$empty_cache" --symfs "$symfs_a" --hide-call-graph
 
-echo
-echo "=== 3. Stale build-ID cache (A's ID -> B's files) with --symfs (A) ==="
-# The stale cache must be rejected: replaying the same recording with it must
-# not change the output compared with the control cache and the matching
-# symfs. The control cache is the one used above, so it holds either no
-# entries or the correct version A entries.
-if ! "$PERF" --buildid-dir "$stale_cache" script --ns --no-inline --symfs "$symfs_a" \
-	--unwind-style=libunwind -i "$recording" -F tid,time,ip,sym,dso \
-	>"$abs_dir/stale-cache.out"; then
-	echo "ERROR: perf script failed with the stale build-ID cache" >&2
-	status=1
-fi
-if ! "$PERF" --buildid-dir "$empty_cache" script --ns --no-inline --symfs "$symfs_a" \
-	--unwind-style=libunwind -i "$recording" -F tid,time,ip,sym,dso \
-	>"$abs_dir/control-cache.out"; then
-	echo "ERROR: perf script failed with the control build-ID cache" >&2
-	status=1
-fi
-if ! diff -u "$abs_dir/control-cache.out" "$abs_dir/stale-cache.out"; then
-	echo "ERROR: stale build-ID cache changed the replay output" >&2
-	status=1
-fi
+for style in libunwind libdw; do
+	echo
+	echo "=== 2. Mismatched --symfs (B) with empty build-ID cache ($style) ==="
+	out="$abs_dir/symfs-b.$style.out"
+	control="$abs_dir/symfs-none.$style.out"
+	if ! replay "$out" "$empty_cache" --unwind-style="$style" --symfs "$symfs_b" ||
+		! replay "$control" "$empty_cache" --unwind-style="$style" --symfs "$symfs_none" ||
+		! python3 tools/check_stale_buildid.py "$sampled" "$control" "$out"; then
+		status=1
+	fi
+
+	echo
+	echo "=== 3. Build-ID caches without --symfs ($style) ==="
+	# The recorded paths no longer exist, so the cache is the only source.
+	good="$abs_dir/good-cache.$style.out"
+	stale="$abs_dir/stale-cache.$style.out"
+	control="$abs_dir/empty-cache.$style.out"
+	if ! replay "$good" "$good_cache" --unwind-style="$style" ||
+		! replay "$stale" "$stale_cache" --unwind-style="$style" ||
+		! replay "$control" "$empty_cache" --unwind-style="$style" ||
+		! python3 tools/check_stale_buildid.py "$sampled" "$control" "$stale" --good "$good"; then
+		status=1
+	fi
+done
 
 if [ -n "${RUST_LIB:-}" ] && [ -n "${REF_LIB:-}" ]; then
 	echo
