@@ -227,9 +227,11 @@ for p in "$@"; do
 		edge-aarch64-sme) ;;
 		*) workload+=("$ROUNDS") ;;
 	esac
+	loader=()
 	if [ -n "$LOADER" ]; then
-		workload=("$(interp "$p")" "${workload[@]}")
+		loader=("$(interp "$p")")
 	fi
+	workload=("${loader[@]}" "${workload[@]}")
 	event_args=(-e "$EVENT" -F "$FREQ")
 	case $p in
 		namespace-hops) event_args+=(-k mono) ;;
@@ -277,7 +279,7 @@ for p in "$@"; do
 						fi
 						event_args+=(-e "mem:0x$addr:x")
 					done
-					workload=(bin/fallback-edge 8 proepi)
+					workload=("${loader[@]}" "bin/$p" 8 proepi)
 					;;
 				lazy_plt)
 					addr=$(nm "bin/$p" | awk '$3 == "nocfi_lazy_plt_stub" { print $1 }')
@@ -286,11 +288,11 @@ for p in "$@"; do
 						exit 1
 					fi
 					event_args=(-c 1 -e "mem:0x$addr:x")
-					workload=(bin/fallback-edge 8 lazy_plt)
+					workload=("${loader[@]}" "bin/$p" 8 lazy_plt)
 					;;
 				vsyscall)
 					event_args=(-c 10 -e page-faults)
-					workload=(bin/fallback-edge 5 vsyscall)
+					workload=("${loader[@]}" "bin/$p" 5 vsyscall)
 					;;
 				*)
 					[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
