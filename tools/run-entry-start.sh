@@ -50,7 +50,7 @@ for stack in 256 65528; do
 	if [ -n "${RUST_LIB:-}" ] && [ -n "${REF_LIB:-}" ]; then
 		./tools/compare_libunwind.py --perf "$PERF" \
 			--rust-lib "$RUST_LIB" --ref-lib "$REF_LIB" \
-			--with-libdw --no-buildid-cache "$out" || true
+			--with-libdw --no-buildid-cache "$out" || status=$?
 	fi
 done
 exit "$status"
