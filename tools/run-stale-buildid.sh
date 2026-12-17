@@ -10,7 +10,7 @@
 #   3. Replays with:
 #        - matching --symfs (A) and empty PERF_BUILDID_DIR (must pass c_shlib),
 #        - stale .build-id cache containing version B's file under version A's
-#          build ID (exercises build-id-debug-file-match),
+#          build ID (must be rejected; exercises build-id-debug-file-match),
 #        - mismatched --symfs (B) and empty PERF_BUILDID_DIR (must not silently
 #          recover version A's callers from version B's wrong binary).
 #
@@ -103,12 +103,12 @@ echo "Build IDs: exe A=$bid_a_exe B=$bid_b_exe; dso A=$bid_a_dso B=$bid_b_dso"
 status=0
 echo
 echo "=== 1. Matching --symfs (A) with empty build-ID cache ==="
-./tools/compare.py --perf "$PERF" \
+./tools/compare.py --perf "$PERF" --buildid-dir "$empty_cache" \
 	--symfs "$symfs_a" --no-inline --scenario c_shlib "$recording" || status=$?
 
 echo
 echo "=== 2. Mismatched --symfs (B) with empty build-ID cache (expected to fail) ==="
-if ./tools/compare.py --perf "$PERF" \
+if ./tools/compare.py --perf "$PERF" --buildid-dir "$empty_cache" \
 	--symfs "$symfs_b" --no-inline --scenario c_shlib "$recording"; then
 	echo "ERROR: mismatched --symfs (B) unexpectedly passed c_shlib" >&2
 	status=1
@@ -116,8 +116,26 @@ fi
 
 echo
 echo "=== 3. Stale build-ID cache (A's ID -> B's files) with --symfs (A) ==="
-"$PERF" --buildid-dir "$stale_cache" script --ns --no-inline --symfs "$symfs_a" \
-	--unwind-style=libunwind -i "$recording" -F tid,time,ip,sym,dso >/dev/null || true
+# The stale cache must be rejected: replaying the same recording with it must
+# not change the output compared with the control cache and the matching
+# symfs. The control cache is the one used above, so it holds either no
+# entries or the correct version A entries.
+if ! "$PERF" --buildid-dir "$stale_cache" script --ns --no-inline --symfs "$symfs_a" \
+	--unwind-style=libunwind -i "$recording" -F tid,time,ip,sym,dso \
+	>"$abs_dir/stale-cache.out"; then
+	echo "ERROR: perf script failed with the stale build-ID cache" >&2
+	status=1
+fi
+if ! "$PERF" --buildid-dir "$empty_cache" script --ns --no-inline --symfs "$symfs_a" \
+	--unwind-style=libunwind -i "$recording" -F tid,time,ip,sym,dso \
+	>"$abs_dir/control-cache.out"; then
+	echo "ERROR: perf script failed with the control build-ID cache" >&2
+	status=1
+fi
+if ! diff -u "$abs_dir/control-cache.out" "$abs_dir/stale-cache.out"; then
+	echo "ERROR: stale build-ID cache changed the replay output" >&2
+	status=1
+fi
 
 if [ -n "${RUST_LIB:-}" ] && [ -n "${REF_LIB:-}" ]; then
 	echo
