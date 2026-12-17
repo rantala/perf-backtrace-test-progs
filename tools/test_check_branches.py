@@ -15,6 +15,7 @@ from check_branches import (
     reference,
     report,
 )
+from compare import parse
 
 
 def call(site, caller, callee):
@@ -66,6 +67,15 @@ class CheckBranchesTest(unittest.TestCase):
             frame("mid", 0x1014),
         ]
         self.assertEqual(check(chain, [0x1010], False)[0], "agree")
+
+    def test_an_unparsed_caller_is_checked_by_its_address(self):
+        text = (
+            "1 2.0:\n    3000 leaf (workload)\n"
+            "    1014 mid (/tmp/x)y/lib.so)\n    1004 outer (workload)\n"
+        )
+        chain = parse(text, keep_ip=True)[("1", "2.0", 0)]
+        self.assertEqual(check(chain, [0x1010, 0x1000], False), ("agree", 2, None))
+        self.assertEqual(check(chain, [0x2010, 0x1000], False), ("mismatch", 0, 1))
 
     def test_an_indirect_reference_may_start_at_caller_two(self):
         chain = [frame("leaf", 0x3000), frame("mid", 0x2004), frame("outer", 0x1014)]

@@ -29,6 +29,10 @@ from pathlib import Path
 FRAME_DSO = r"[^()]*(?:\([^()]*\)[^()]*)*"
 FRAME_RE = re.compile(rf"^\s+([0-9a-f]+) (.+) \(({FRAME_DSO})\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
+# Symbol of a frame line that FRAME_RE does not match. Its DSO is the text
+# after the instruction pointer.
+UNPARSED = "<unparsed>"
+UNPARSED_RE = re.compile(r"^\s+([0-9a-f]+) (.*)$")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
 # Match only generated methods, excluding wrappers and Erlang prologues.
 JIT_CHAINS = {
@@ -377,13 +381,19 @@ def parse(text, *, keep_ip=False, strict=False):
             line = line[m.end():]
             if not line.strip():
                 continue
-        m = FRAME_RE.match(line)
-        if m and frames is not None:
-            pc, symbol, dso = m.groups()
+        fields = None
+        if m := FRAME_RE.match(line):
+            fields = m.groups()
+        elif not strict and (m := UNPARSED_RE.match(line)):
+            # Keep a frame whose symbol and DSO cannot be told apart, with
+            # its IP, instead of closing the chain up around it.
+            fields = (m[1], UNPARSED, m[2])
+        if fields and frames is not None:
+            pc, symbol, dso = fields
             ip = int(pc, 16)
             if ip < KERNEL_START or VSYSCALL_START <= ip < VSYSCALL_END:
-                address = ip if keep_ip or symbol == "[unknown]" else None
-                frames.append((symbol, dso, address))
+                unnamed = symbol in ("[unknown]", UNPARSED)
+                frames.append((symbol, dso, ip if keep_ip or unnamed else None))
             continue
         if not line.strip():
             frames = None

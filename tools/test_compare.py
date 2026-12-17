@@ -11,6 +11,7 @@ from pathlib import Path
 
 from compare import (
     IFUNC_RESOLVER,
+    UNPARSED,
     baseline_summary,
     check_baseline,
     classify,
@@ -415,6 +416,35 @@ if libunwind or "crash.data" in sys.argv or "both.data" in sys.argv:
         ]
         self.assertEqual(parse(text)[("123", "1.234", 0)], expected)
         self.assertEqual(parse(text, strict=True)[("123", "1.234", 0)], expected)
+
+    def test_unparsed_frames_stay_in_the_chain(self):
+        text = (
+            "123 1.234:\n"
+            "    401000 spin (/bin/w)\n"
+            "    401010 mid (/tmp/x)y/lib.so)\n"
+            "    401020 _start (/bin/w)\n"
+        )
+        frames = parse(text)[("123", "1.234", 0)]
+        self.assertEqual(
+            frames,
+            [
+                ("spin", "/bin/w", None),
+                (UNPARSED, "mid (/tmp/x)y/lib.so)", 0x401010),
+                ("_start", "/bin/w", None),
+            ],
+        )
+        self.assertEqual(parse(text, keep_ip=True)[("123", "1.234", 0)][1][2], 0x401010)
+        with self.assertRaises(ValueError):
+            parse(text, strict=True)
+
+    def test_unparsed_kernel_frames_and_other_lines_are_dropped(self):
+        text = (
+            "123 1.234:\n"
+            "    ffffffff96a00b90 foo (/lib/mod)x.ko)\n"
+            "    not a frame\n"
+            "    401000 spin (/bin/w)\n"
+        )
+        self.assertEqual(parse(text)[("123", "1.234", 0)], [("spin", "/bin/w", None)])
 
     def test_fmt_shows_dso_when_requested(self):
         frame = ("plugin_run", "/a/libplugin.so", None)

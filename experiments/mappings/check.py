@@ -5,12 +5,15 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from compare import FRAME_DSO
+
 
 def parse(text):
     samples = {}
     seen = Counter()
     header = re.compile(r"^\s*(\d+)\s+([0-9.]+):\s*(.*)")
-    frame = re.compile(r"^\s*([0-9a-f]+) (.+?) \(([^()]+)\)$")
+    frame = re.compile(rf"^\s*([0-9a-f]+) (.+) \(({FRAME_DSO})\)$")
     for line in text.splitlines():
         match = header.match(line)
         if match:
