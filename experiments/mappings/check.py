@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import sys
@@ -32,9 +33,11 @@ def parse(text):
 def check(name, perf=None):
     def report(suffix, option):
         if perf:
+            # Symbolize like tools/compare.py: no debuginfod, no user perfconfig.
+            env = dict(os.environ, DEBUGINFOD_URLS="", PERF_CONFIG=os.devnull)
             return parse(subprocess.check_output(
                 [perf, "script", "--ns", "-i", name + ".data", "-F",
-                 "tid,time,ip,sym,dso", option], text=True))
+                 "tid,time,ip,sym,dso", option], text=True, env=env))
         return parse(Path(name + suffix).read_text())
 
     phases = {}

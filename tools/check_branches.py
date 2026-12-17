@@ -26,6 +26,7 @@ as in the call stack mode of Intel LBR (-j stack,u).
 
 import argparse
 import collections
+import os
 import re
 import subprocess
 import sys
@@ -50,7 +51,9 @@ def function(symbol):
 
 def script_lines(perf, data, field):
     cmd = [perf, "script", "--ns", "-i", data, "-F", f"tid,time,{field}"]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    # Symbolize like compare.perf_script, so branch and leaf names agree.
+    env = dict(os.environ, DEBUGINFOD_URLS="", PERF_CONFIG=os.devnull)
+    out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
     if out.returncode:
         raise RuntimeError(f"perf script ({field}) failed:\n{out.stderr[-2000:]}")
     occurrences = collections.Counter()

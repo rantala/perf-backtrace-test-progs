@@ -345,7 +345,8 @@ def perf_script(
     if symfs:
         cmd.extend(["--symfs", symfs])
     cmd.extend(["-i", data, "-F", "tid,time,ip,sym,dso"])
-    env = dict(os.environ, DEBUGINFOD_URLS="")
+    # Ignore the user's perfconfig, as the styled runs below do.
+    env = dict(os.environ, DEBUGINFOD_URLS="", PERF_CONFIG=os.devnull)
     config = (
         tempfile.NamedTemporaryFile("w", suffix=".perfconfig")
         if style
