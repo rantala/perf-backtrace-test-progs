@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 """Runtime symbol formats and same-sample jitdump comparisons."""
 
 import io

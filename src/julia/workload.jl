@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 # juliaOuter > juliaInner > juliaSpin.
 @noinline function juliaSpin(v::UInt32)
     for i in UInt32(0):UInt32(199999)

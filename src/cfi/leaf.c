@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 unsigned long leaf(unsigned long n)
 {
 	unsigned long sum = 0;

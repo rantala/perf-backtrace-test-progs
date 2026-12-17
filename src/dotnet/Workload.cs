@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 // DotnetOuter > DotnetInner > DotnetSpin.
 using System;
 using System.Runtime.CompilerServices;

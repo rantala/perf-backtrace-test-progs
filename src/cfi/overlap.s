@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 # The long FDE covers the entire frame. The short FDE starts at bridge
 # or, with NESTED=1, covers just the middle loop. It ends at fde_tail.
 # NESTED=0 keeps the middle loop but omits the short FDE.

@@ -1,4 +1,5 @@
 %% SPDX-License-Identifier: MIT
+%% Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 %% outer/2 > inner/1 > spin/2. Both loops use tail recursion.
 -module(perf_workload).
 -export([main/0]).

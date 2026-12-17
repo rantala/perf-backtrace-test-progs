@@ -1,4 +1,5 @@
 ;; SPDX-License-Identifier: MIT
+;; Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 ;; wasmOuter > wasmInner > wasmSpin. Disable inlining when recording.
 (module
   (func $wasmSpin (param $v i32) (result i32) (local $i i32)

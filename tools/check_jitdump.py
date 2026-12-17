@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 """Require real JIT_CODE_LOAD records for the three runtime workload methods."""
 
 import argparse

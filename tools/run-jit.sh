@@ -1,5 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 # Compare one runtime's raw and jitdump-injected call chains.
 set -euo pipefail
 

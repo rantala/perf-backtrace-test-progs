@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 import Glibc
 
 // swiftOuter awaits swiftInner, which resumes after Task.yield() and calls swiftSpin.
