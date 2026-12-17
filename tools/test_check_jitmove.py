@@ -73,6 +73,23 @@ class CheckJitmoveTest(unittest.TestCase):
         perf.side_effect = [(tmp_leaves, 0), (tmp_good, 0), (tmp_good, 0)]
         self.assertTrue(check(args))
 
+    @patch("builtins.print")
+    @patch("check_jitmove.perf_script")
+    def test_require_tmp_applies_to_a_move(self, perf, _print):
+        ranges = Mock()
+        ranges.read_text.return_value = "before 100 120\nafter 200 220\n"
+        args = Namespace(
+            reuse=False, strict=False, require_tmp=True, ranges=ranges, data=Path("jit.data"), perf="perf"
+        )
+        for dso, expected in (("jitted-1-1.so", False), ("/tmp/jitted-1-1.so", True)):
+            with self.subTest(dso=dso):
+                sampled = {
+                    ("1", "0.1", 0): [("jitmove_spin", dso, 0x110)],
+                    ("1", "0.2", 0): [("jitmove_spin", dso, 0x210)],
+                }
+                perf.side_effect = [(sampled, 0), ({}, 0), ({}, 0)]
+                self.assertEqual(check(args), expected)
+
     @patch("check_jitmove.subprocess.check_output")
     def test_replacement_does_not_inherit_metadata(self, output):
         path = Path("jitted-1-2.so")

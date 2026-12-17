@@ -83,16 +83,17 @@ def check(args):
         print(f"{phase}: {len(resolved)}/{len(hits)} samples resolve to {name}")
         if len(files) != 1 or len(hits) != len(resolved):
             ok = False
-        elif args.reuse:
+            continue
+        elf_file = next(iter(files))
+        if args.require_tmp and not str(elf_file).startswith("/tmp/jitted-"):
+            print(
+                f"{phase}: expected /tmp/jitted-*.so path under --require-tmp, got {elf_file}",
+                file=sys.stderr,
+            )
+            ok = False
+            continue
+        if args.reuse:
             offsets = {frame[2] - start for frame in resolved}
-            elf_file = files.pop()
-            if args.require_tmp and not str(elf_file).startswith("/tmp/jitted-"):
-                print(
-                    f"{phase}: expected /tmp/jitted-*.so path under --require-tmp, got {elf_file}",
-                    file=sys.stderr,
-                )
-                ok = False
-                continue
             elf_path = (
                 elf_file
                 if elf_file.is_absolute() and elf_file.exists()
