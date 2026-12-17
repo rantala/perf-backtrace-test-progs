@@ -227,9 +227,35 @@ out=$(env DEBUGINFOD_URLS="" tools/compare.py --perf "$PERF" --buildid-dir "$dir
 	--scenario c_shlib "$dir/on.data" 2>&1) || rc=$?
 printf '%s\n' "$out"
 if [ "$rc" -ne 0 ]; then
-	# libunwind usually stops without .eh_frame unless built with -Ddebug_frame=enabled;
-	# require libdw to recover every c_shlib chain via debuginfod.
-	if ! grep -qE 'on libdw: ([1-9][0-9]*)/\1 chains matched' <<<"$out"; then
+	# libunwind usually stops without .eh_frame unless built with
+	# -Ddebug_frame=enabled. Accept that only if libdw recovers every
+	# c_shlib chain via debuginfod and libunwind replays without error,
+	# stopping early on the expected chain instead of naming a wrong caller.
+	if ! grep -qE 'on libdw: ([1-9][0-9]*)/\1 chains matched' <<<"$out" ||
+		! python3 - "$PERF" "$dir/bid-on" "$dir/on.data" <<'PY'
+import sys
+
+sys.path.insert(0, "tools")
+from compare import SCENARIOS, perf_script
+
+perf, buildid_dir, data = sys.argv[1:]
+expected = SCENARIOS["c_shlib"]
+try:
+    sampled, _ = perf_script(perf, data, buildid_dir=buildid_dir)
+    samples, _ = perf_script(perf, data, "libunwind", buildid_dir=buildid_dir)
+except RuntimeError as err:
+    sys.exit(str(err))
+keys = [key for key, chain in sampled.items() if chain and chain[0][0] == expected[0]]
+if not keys:
+    sys.exit(f"no samples in {expected[0]}")
+for key in keys:
+    names = tuple(frame[0] for frame in samples.get(key, ()))
+    n = min(len(names), len(expected))
+    if not names or names[:n] != expected[:n]:
+        sys.exit(f"libunwind: {' < '.join(names) or '<empty>'} leaves the c_shlib chain")
+print(f"libunwind stays on the c_shlib chain in all {len(keys)} sample(s)")
+PY
+	then
 		exit "$rc"
 	fi
 fi
