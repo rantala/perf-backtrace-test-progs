@@ -72,7 +72,7 @@ MUSL_START_RE = re.compile(r"start(?:\+0x[0-9a-f]+)?$")
 MUSL_DSO_RE = re.compile(r"(?:libc\.so|ld-musl-[\w-]+\.so\.1)$")
 STYLES = ("libunwind", "libdw")
 # Scenarios whose chain must match exactly, with no further caller allowed.
-EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost"})
+EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "entry_start_next"})
 SCENARIOS = {
     "signal_entry": (
         "spin",
@@ -96,6 +96,11 @@ SCENARIOS = {
     "la_frame": ("spin", "la_frame", "_start"),
     "ppc_local": ("spin", "ppc_backchain", "ppc_entry", "_start"),
     "outermost": ("spin", "context_fn", "start_context"),
+    # A process at its entry point has no caller. [rsp] holds argc. glibc's
+    # CFI marks the return address undefined only after the first instruction
+    # of _start: entry_start is sampled before it, entry_start_next after.
+    "entry_start": ("_start",),
+    "entry_start_next": ("_start",),
     "rseq_abort": ("spin", "rseq_abort", "main"),
     "tlsdesc": ("spin", "tls_touch", "main"),
     "cfi_jump": ("go", "main"),
@@ -317,6 +322,8 @@ KNOWN_DIVERGENCES = {
     "dso_reuse": {"libdw": (("reuse_spin_a", "reuse_entry_a", "run_phase", "main"), ("reuse_spin_b", "reuse_entry_b"))},
     "val_expr_reg_opreg": {"libunwind": ()},
     "reg_chain": {"libunwind": ()},
+    # libdw follows the startup CFI and reports argc as a return address.
+    "entry_start": {"libdw": ("_start", "[unknown]")},
 }
 
 

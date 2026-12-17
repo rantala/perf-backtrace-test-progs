@@ -122,7 +122,8 @@ elfutils shows up as a passing check. Pass
 `--expect-current` to `compare.py` to check the known current behavior
 instead for `skip_end`, `steps_over`, `stack_mid`, `stack_over`,
 `div_zero`, `mod_zero`, `zpr_uleb`, `ebp_zero_outer`, `ppc_local`,
-`noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg` and `reg_chain`.
+`noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg`, `reg_chain` and
+`entry_start`.
 For the bounded stops `stack_over`, `div_zero` and `mod_zero`, it also
 accepts an empty libunwind chain. A missing sample or a nonempty chain
 below the required minimum still fails.
@@ -407,6 +408,14 @@ alone as `[unknown]`. The cache holding A's files must recover the
 `c_shlib` chain for every sample recorded in `spin` and add callers to
 at least one such sample. If that control fails, the script fails and
 reports the stale cache as untested for that unwinder.
+
+`run-entry-start.sh` stops `c-gcc-O2-static` at `_start` and at
+`_start+4`, in separate recordings with 256-byte and 65,528-byte stack
+dumps. At `_start` the startup CFI still describes a return address at
+`[rsp]`, which holds `argc`. From `_start+4` it marks the return address
+undefined. The `entry_start` and `entry_start_next` scenarios require the
+sample at each address to unwind to exactly `_start`. Set
+`EXPECT_CURRENT=1` to check the known current behavior instead.
 
 #### Return PC at an FDE boundary
 
@@ -1614,9 +1623,10 @@ The comparison checks the full user-space IP, symbol and DSO for every
 frame, including named callers. A separate `--hide-call-graph` pass counts
 samples by TID, nanosecond timestamp and occurrence. Missing or extra
 samples, different chains, failed reports and recordings where either
-run recovers no callers give a nonzero exit status. Matching chains can
-still skip a live frame. Use the [scenario checks](#scenario-checks) to
-verify callers independently.
+run recovers no callers give a nonzero exit status. A scenario whose
+chains are only the leaf, such as `entry_start`, needs no callers.
+Matching chains can still skip a live frame. Use the
+[scenario checks](#scenario-checks) to verify callers independently.
 
 ### Memory checking
 

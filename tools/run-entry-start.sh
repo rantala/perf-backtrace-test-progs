@@ -4,7 +4,14 @@
 #
 # Reproduces process-entry unwinding at _start (endbr64, where startup CFI
 # still describes a return address at [rsp]) vs _start+4 (where RIP is marked
-# undefined), using short (256 B) and full (65,528 B) stack dumps.
+# undefined), using short (256 B) and full (65,528 B) stack dumps. Each
+# breakpoint gets its own recording. Every sample must unwind to exactly
+# _start: [rsp] holds argc, not a return address. The scenarios are
+# entry_start for _start and entry_start_next for _start+4.
+#
+# EXPECT_CURRENT=1 checks the known current behavior at _start instead
+# (compare.py --expect-current), and leaves libdw out of the optional
+# libunwind comparison below.
 #
 # Optional: set RUST_LIB and REF_LIB to compare Rust and C libunwind directly.
 
@@ -32,25 +39,35 @@ mkdir -p "$DATA"
 dir=$(mktemp -d "$DATA/entry-start.XXXXXX")
 echo "Recording _start (0x$start_hex) and _start+4 (0x$next_hex) of $BIN into $dir"
 
+compare_args=()
+libunwind_args=(--with-libdw)
+if [ -n "${EXPECT_CURRENT:-}" ]; then
+	compare_args=(--expect-current)
+	libunwind_args=()
+fi
+
 status=0
 for stack in 256 65528; do
-	out="$dir/entry-$stack.data"
-	"$RECORD_PERF" record --no-buildid-cache -q -c 1 \
-		-e "mem:0x$start_hex:x" -e "mem:0x$next_hex:x" \
-		--call-graph "dwarf,$stack" -o "$out" -- "$BIN" 1
-	count=$("$PERF" script --hide-call-graph -i "$out" -F ip | wc -l)
-	if [ "$count" -lt 2 ]; then
-		echo "Expected at least 2 breakpoint samples in $out, got $count" >&2
-		status=1
-		continue
-	fi
-	echo
-	echo "=== STACK=$stack ($out, $count samples) ==="
-	./tools/compare.py --perf "$PERF" --no-inline "$out" || status=$?
-	if [ -n "${RUST_LIB:-}" ] && [ -n "${REF_LIB:-}" ]; then
-		./tools/compare_libunwind.py --perf "$PERF" \
-			--rust-lib "$RUST_LIB" --ref-lib "$REF_LIB" \
-			--with-libdw --no-buildid-cache "$out" || status=$?
-	fi
+	for point in "entry_start:$start_hex" "entry_start_next:$next_hex"; do
+		scenario=${point%%:*}
+		out="$dir/entry-$stack.$scenario.data"
+		"$RECORD_PERF" record --no-buildid-cache -q -c 1 -e "mem:0x${point#*:}:x" \
+			--call-graph "dwarf,$stack" -o "$out" -- "$BIN" 1
+		count=$("$PERF" script --hide-call-graph -i "$out" -F ip | wc -l)
+		if [ "$count" -lt 1 ]; then
+			echo "Expected a breakpoint sample in $out" >&2
+			status=1
+			continue
+		fi
+		echo
+		echo "=== STACK=$stack $scenario ($out, $count samples) ==="
+		./tools/compare.py --perf "$PERF" --no-inline --scenario "$scenario" \
+			"${compare_args[@]}" "$out" || status=$?
+		if [ -n "${RUST_LIB:-}" ] && [ -n "${REF_LIB:-}" ]; then
+			./tools/compare_libunwind.py --perf "$PERF" \
+				--rust-lib "$RUST_LIB" --ref-lib "$REF_LIB" \
+				"${libunwind_args[@]}" --no-buildid-cache --scenario "$scenario" "$out" || status=$?
+		fi
+	done
 done
 exit "$status"

@@ -673,6 +673,34 @@ print('    401030 _start (/tmp/prog)')
         res_drift = subprocess.run([*base, "--expect-current", "prog.data"], capture_output=True, text=True)
         self.assertEqual(res_drift.returncode, 1, res_drift.stdout + res_drift.stderr)
 
+    def test_entry_start_divergence_applies_only_before_the_first_instruction(self):
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "print('123 1.0:')\n"
+            "print('    401000 _start (/tmp/prog)')\n"
+            "if '--hide-call-graph' in sys.argv:\n"
+            "    sys.exit(0)\n"
+            "if 'libdw' in Path(os.environ['PERF_CONFIG']).read_text():\n"
+            "    print('    1 [unknown] ([unknown])')\n"
+        )
+        self.perf.chmod(0o755)
+        base = [sys.executable, str(Path(__file__).with_name("compare.py")), "--perf", str(self.perf)]
+
+        def run(scenario, *extra):
+            return subprocess.run(
+                [*base, "--scenario", scenario, *extra, "prog.data"], capture_output=True, text=True
+            )
+
+        res = run("entry_start")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("prog libunwind: 1/1 chains matched", res.stdout)
+        self.assertIn("prog libdw: 0/1 chains matched", res.stdout)
+        res = run("entry_start", "--expect-current")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(run("entry_start_next", "--expect-current").returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

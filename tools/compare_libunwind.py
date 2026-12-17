@@ -188,6 +188,7 @@ def compare(
     libdw=None,
     allow_rust_libdw_matches=False,
     bench=None,
+    require_callers=True,
 ):
     if not raw:
         raise ValueError("no recorded samples")
@@ -263,14 +264,17 @@ def compare(
         ]
         if parts:
             print(f"  bench: {'; '.join(parts)}")
-    if not rust_callers or (
-        not ref_callers
-        and not (
-            allow_rust_libdw_matches
-            and libdw is not None
-            and sum(len(chain) > 1 for chain in libdw.values()) > 0
-            and raw.keys() <= rust.keys()
-            and disallowed == 0
+    if require_callers and (
+        not rust_callers
+        or (
+            not ref_callers
+            and not (
+                allow_rust_libdw_matches
+                and libdw is not None
+                and sum(len(chain) > 1 for chain in libdw.values()) > 0
+                and raw.keys() <= rust.keys()
+                and disallowed == 0
+            )
         )
     ):
         print(f"{data}: at least one replay recovered no callers", file=sys.stderr)
@@ -407,6 +411,11 @@ def main():
 
     if args.allow_rust_libdw_matches and not args.with_libdw:
         parser.error("--allow-rust-libdw-matches requires --with-libdw")
+    # A scenario that expects only the leaf must not demand recovered callers.
+    require_callers = not (
+        args.scenario in EXACT_SCENARIOS
+        and all(len(chain) == 1 for chain in expected_chains(SCENARIOS[args.scenario]))
+    )
 
     perf = shutil.which(args.perf)
     if not perf:
@@ -528,6 +537,7 @@ def main():
                     libdw=libdw,
                     allow_rust_libdw_matches=args.allow_rust_libdw_matches,
                     bench=bench,
+                    require_callers=require_callers,
                 )
                 if args.scenario:
                     ok &= check_recording_scenario(

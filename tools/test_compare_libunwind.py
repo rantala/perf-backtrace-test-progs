@@ -71,8 +71,19 @@ for i in range(2):
     print("123 1.234567890:")
     if i and rust and data == "empty":
         continue
+    if data.startswith("entry"):
+        print("    401000 _start (/exe)")
+        if libdw and data == "entry_bogus":
+            print("    1 [unknown] ([unknown])")
+        continue
     print("    401000 spin (/exe)")
     if raw or data == "leaf":
+        continue
+    if data.startswith("outermost"):
+        print("    401011 context_fn (/exe)")
+        print("    401021 start_context (/exe)")
+        if data == "outermost_extra":
+            print("    401031 main (/exe)")
         continue
     if i and rust and data == "bad":
         print("    malformed")
@@ -184,6 +195,27 @@ echo "libunwind-x86_64.so.11 => $(dirname "$0")/ref/libunwind-x86_64.so.11 (0x12
             ),
         )
         self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+
+    def test_single_frame_scenario_needs_no_callers(self):
+        args = ("--with-libdw", "--scenario", "entry_start")
+        ok = self.replay("entry", extra=args)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("entry libdw: 2/2 chains matched", ok.stdout)
+
+        bogus = self.replay("entry_bogus", extra=args)
+        self.assertEqual(bogus.returncode, 1)
+        self.assertIn("entry_bogus libdw: 0/2 chains matched", bogus.stdout)
+
+        unchecked = self.replay("entry")
+        self.assertEqual(unchecked.returncode, 1)
+        self.assertIn("recovered no callers", unchecked.stderr)
+
+    def test_outermost_rejects_a_further_caller(self):
+        ok = self.replay("outermost", extra=("--scenario", "outermost"))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        extra = self.replay("outermost_extra", extra=("--scenario", "outermost"))
+        self.assertEqual(extra.returncode, 1)
+        self.assertIn("outermost_extra Rust: 0/2 chains matched", extra.stdout)
 
     def test_three_way_detects_rust_regression(self):
         result = self.replay(
