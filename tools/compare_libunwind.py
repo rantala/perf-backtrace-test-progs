@@ -17,6 +17,7 @@ from pathlib import Path
 
 from compare import (
     EXACT_SCENARIOS,
+    INLINE_SCENARIOS,
     LANDMARK_SCENARIOS,
     SCENARIOS,
     check_scenario,
@@ -128,18 +129,12 @@ def replay(
     raw=False,
     measure=False,
     buildid_dir=None,
+    inline=False,
 ):
-    cmd = perf_cmd(
-        perf,
-        buildid_dir,
-        "script",
-        "--ns",
-        "--no-inline",
-        "-i",
-        data,
-        "-F",
-        "tid,time,ip,sym,dso",
-    )
+    cmd = perf_cmd(perf, buildid_dir, "script", "--ns")
+    if not inline:
+        cmd.append("--no-inline")
+    cmd.extend(["-i", data, "-F", "tid,time,ip,sym,dso"])
     if symfs:
         cmd.extend(["--symfs", symfs])
     cmd.append("--hide-call-graph" if raw else f"--unwind-style={style}")
@@ -416,6 +411,7 @@ def main():
         args.scenario in EXACT_SCENARIOS
         and all(len(chain) == 1 for chain in expected_chains(SCENARIOS[args.scenario]))
     )
+    inline = args.scenario in INLINE_SCENARIOS
 
     perf = shutil.which(args.perf)
     if not perf:
@@ -491,6 +487,7 @@ def main():
                     "sample IPs",
                     raw=True,
                     buildid_dir=buildid_dir,
+                    inline=inline,
                 )
                 rust, rust_bench = replay(
                     perf,
@@ -500,6 +497,7 @@ def main():
                     "Rust",
                     measure=args.bench,
                     buildid_dir=buildid_dir,
+                    inline=inline,
                 )
                 ref, ref_bench = replay(
                     ref_perf,
@@ -509,6 +507,7 @@ def main():
                     "C",
                     measure=args.bench,
                     buildid_dir=buildid_dir,
+                    inline=inline,
                 )
                 libdw = None
                 dw_bench = None
@@ -522,6 +521,7 @@ def main():
                         style="libdw",
                         measure=args.bench,
                         buildid_dir=buildid_dir,
+                        inline=inline,
                     )
                 bench = (
                     {"Rust": rust_bench, "C": ref_bench, "libdw": dw_bench}

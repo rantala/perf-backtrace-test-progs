@@ -77,6 +77,8 @@ MUSL_DSO_RE = re.compile(r"(?:libc\.so|ld-musl-[\w-]+\.so\.1)$")
 STYLES = ("libunwind", "libdw")
 # Scenarios whose chain must match exactly, with no further caller allowed.
 EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "entry_start_next"})
+# Scenarios whose expected frames are inlined, so replays need inline expansion.
+INLINE_SCENARIOS = frozenset({"cpp_inlines"})
 SCENARIOS = {
     "signal_entry": (
         "spin",
@@ -705,6 +707,8 @@ def main():
     if args.depth_tolerance is not None:
         if not args.baseline or not 0 <= args.depth_tolerance < math.inf:
             ap.error("--depth-tolerance requires --baseline and a finite nonnegative value")
+    if args.no_inline and args.scenario in INLINE_SCENARIOS:
+        ap.error(f"--scenario {args.scenario} checks inlined frames and needs inline expansion")
     paired_jit = args.jit_runtime or args.python
     if paired_jit and len(args.data) != 2:
         option = "--jit-runtime" if args.jit_runtime else "--python"

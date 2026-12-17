@@ -1608,7 +1608,8 @@ perf (or just `libunwind-<arch>.so*` when `--arch <arch>` is selected).
 Alternatively, pass `--reference-perf PATH` instead of `--ref-lib` to compare
 against a separate perf binary or target runner. The tool checks library paths
 with `ldd` and rejects comparisons that load the same library twice. Both runs
-select `--unwind-style=libunwind` and disable inline expansion and debuginfod.
+select `--unwind-style=libunwind` and disable debuginfod. They disable inline
+expansion too, except for `cpp_inlines`, whose landmarks are inlined frames.
 Use `--symfs DIR` to replay against a saved filesystem, `--buildid-dir DIR` or
 `--no-buildid-cache` to isolate `PERF_BUILDID_DIR`, `--report` to also diff
 `perf report --stdio`, `--bench` to print wall/CPU time and peak RSS, and

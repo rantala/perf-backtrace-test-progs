@@ -53,7 +53,8 @@ if sub == "report":
     else:
         print("            |--caller")
     sys.exit(0)
-assert sub == "script" and "--ns" in args and "--no-inline" in args
+assert sub == "script" and "--ns" in args
+assert ("--no-inline" in args) == (data != "inline")
 assert args[args.index("--symfs") + 1] == "/guest"
 rust = Path(os.environ["LD_LIBRARY_PATH"].split(":")[0]).name == "rust"
 raw = "--hide-call-graph" in args
@@ -70,6 +71,14 @@ for i in range(2):
         continue
     print("123 1.234567890:")
     if i and rust and data == "empty":
+        continue
+    if data == "inline":
+        print("    401000 inline_leaf(unsigned long) (/exe)")
+        if raw:
+            continue
+        for level in ("lv4", "lv3", "lv2", "lv1", "outer"):
+            print(f"    401010 inline_{level}(unsigned long) (inlined)")
+        print("    401020 main (/exe)")
         continue
     if data.startswith("entry"):
         print("    401000 _start (/exe)")
@@ -209,6 +218,11 @@ echo "libunwind-x86_64.so.11 => $(dirname "$0")/ref/libunwind-x86_64.so.11 (0x12
         unchecked = self.replay("entry")
         self.assertEqual(unchecked.returncode, 1)
         self.assertIn("recovered no callers", unchecked.stderr)
+
+    def test_inline_scenario_replays_with_inline_expansion(self):
+        result = self.replay("inline", extra=("--with-libdw", "--scenario", "cpp_inlines"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("2 samples, 0 mismatches", result.stdout)
 
     def test_outermost_rejects_a_further_caller(self):
         ok = self.replay("outermost", extra=("--scenario", "outermost"))
