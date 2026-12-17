@@ -14,6 +14,7 @@ from compare import (
     UNPARSED,
     baseline_summary,
     check_baseline,
+    check_scenario,
     classify,
     complete,
     fmt,
@@ -366,6 +367,13 @@ if libunwind or "crash.data" in sys.argv or "both.data" in sys.argv:
             self.assertEqual(out.returncode, 1, out.stderr)
             self.assertIn("libunwind: no samples in spin", out.stdout)
             self.assertIn("libdw: no samples in spin", out.stdout)
+
+    def test_empty_override_without_samples_names_the_leaf(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            passed = check_scenario("x", "libunwind", {}, [], (), exact=True, leaf="spin")
+        self.assertFalse(passed)
+        self.assertIn("libunwind: no samples in spin", out.getvalue())
 
     def test_unnamed_frames_distinguish_instruction_pointers(self):
         first = parse("123 1.234:\n    401000 [unknown] (/tmp/sectionless)\n")

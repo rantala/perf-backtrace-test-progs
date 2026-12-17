@@ -432,9 +432,10 @@ def classify(lu, dw):
     return ("libunwind shorter" if len(lu) < len(dw) else "libdw shorter"), n
 
 
-def check_scenario(name, style, samples, keys, expected, *, exact=False):
+def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=None):
+    # leaf names the sampled function when expected is an empty override.
     if not keys:
-        print(f"{name} {style}: no samples in {expected[0]}")
+        print(f"{name} {style}: no samples in {leaf or expected[0]}")
         return False
 
     matched = 0
@@ -762,7 +763,7 @@ def main():
                                 style_expected = override
                     if not check_scenario(
                         label, style, samples, scenario_keys, style_expected,
-                        exact=style_exact,
+                        exact=style_exact, leaf=expected[0],
                     ):
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
