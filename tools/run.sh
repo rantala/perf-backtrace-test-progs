@@ -26,10 +26,19 @@ RECORD_PERF=${RECORD_PERF:-$PERF}
 scale_rounds=${ROUNDS-1}
 ROUNDS=${ROUNDS:-200}
 FREQ=${FREQ:-997}
+SCENARIO=${SCENARIO:-}
+if [ "$SCENARIO" = stack_dump_short ]; then
+	# The leaf's return address is at bytes 4088-4095 of the stack, just
+	# past a 4088-byte dump.
+	STACK=${STACK:-4088}
+	if [ "$STACK" != 4088 ]; then
+		echo "SCENARIO=stack_dump_short requires STACK=4088" >&2
+		exit 2
+	fi
+fi
 STACK=${STACK:-65528}
 EVENT=${EVENT:-cycles:u}
 DATA=${DATA:-data}
-SCENARIO=${SCENARIO:-}
 LOADER=${LOADER:-}
 TAG=${TAG:-}
 BRANCHES=${BRANCHES:-}
