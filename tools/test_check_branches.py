@@ -2,8 +2,16 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
 import unittest
+from unittest.mock import patch
 
-from check_branches import Call, SYMBOL_RE, check, function, reference
+from check_branches import (
+    Call,
+    SYMBOL_RE,
+    branch_stacks,
+    check,
+    function,
+    reference,
+)
 
 
 def call(site, caller, callee):
@@ -60,6 +68,22 @@ class CheckBranchesTest(unittest.TestCase):
         chain = [frame("leaf", 0x3000), frame("mid", 0x2004), frame("outer", 0x1014)]
         self.assertEqual(check(chain, [0x1010], True), ("shifted", 1, None))
         self.assertEqual(check(chain, [0x1010], False), ("mismatch", 0, 1))
+
+    def test_unpaired_branch_stacks_are_reported(self):
+        def script_lines(perf, data, field):
+            if field == "brstack":
+                yield (("1", "2.0", 0), "0x1000/0x2000/P/-/-/0/CALL/NON_SPEC_CORRECT_PATH ")
+            else:
+                yield (
+                    ("1", "2.0", 0),
+                    "outer+0x0/leaf+0x0/P/-/-/0/CALL/NON_SPEC_CORRECT_PATH "
+                    "mid+0x0/helper+0x0/P/-/-/0/CALL/NON_SPEC_CORRECT_PATH ",
+                )
+
+        with patch("check_branches.script_lines", script_lines):
+            stacks, unpaired = branch_stacks("perf", "data")
+        self.assertEqual(stacks, {})
+        self.assertEqual(unpaired, [("1", "2.0", 0)])
 
     def test_symbols_with_slashes_and_spaces_parse(self):
         text = (

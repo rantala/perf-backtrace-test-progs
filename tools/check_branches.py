@@ -63,22 +63,25 @@ def script_lines(perf, data, field):
 
 
 def branch_stacks(perf, data):
-    """Return each sample's branch entries, newest first."""
+    """Return each sample's branch entries, newest first, and the keys of
+    samples whose address and symbol entries could not be paired."""
     addresses = {
         key: ADDRESS_RE.findall(rest)
         for key, rest in script_lines(perf, data, "brstack")
     }
     stacks = {}
+    unpaired = []
     for key, rest in script_lines(perf, data, "brstacksym"):
         entries = addresses.get(key, [])
         symbols = SYMBOL_RE.findall(rest.lstrip())
         if len(symbols) != len(entries):
+            unpaired.append(key)
             continue
         stacks[key] = [
             (kind, Call(int(site, 16), function(source), function(target)))
             for (site, _, kind), (source, target, _) in zip(entries, symbols)
         ]
-    return stacks
+    return stacks, unpaired
 
 
 def reference(leaf, entries):
@@ -125,8 +128,15 @@ def check(chain, sites, indirect):
 
 
 def report(name, perf, data, examples):
-    stacks = branch_stacks(perf, data)
+    stacks, unpaired = branch_stacks(perf, data)
     sampled, _ = perf_script(perf, data)
+    if unpaired:
+        print(
+            f"{name}: {len(unpaired)}/{len(sampled)} sample(s) with unpaired "
+            "branch stack addresses and symbols",
+            file=sys.stderr,
+        )
+        return False
     references = {}
     for key, entries in stacks.items():
         leaf = sampled.get(key)
