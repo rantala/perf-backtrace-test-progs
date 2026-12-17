@@ -22,7 +22,12 @@ import tempfile
 import time
 from pathlib import Path
 
-FRAME_RE = re.compile(r"^\s+([0-9a-f]+) (.+) \(([^()]+(?: \(deleted\))?)\)$")
+# The symbol and the DSO may both contain parentheses, so the DSO is the
+# last balanced parenthesized group: a space before "(" and a closing ")"
+# at the end of the line. A greedy symbol then prefers the longest symbol
+# that leaves a balanced DSO, keeping "... (deleted)" with the DSO.
+FRAME_DSO = r"[^()]*(?:\([^()]*\)[^()]*)*"
+FRAME_RE = re.compile(rf"^\s+([0-9a-f]+) (.+) \(({FRAME_DSO})\)$")
 HEAD_RE = re.compile(r"^\s*(\d+)\s+([0-9.]+):")
 V8_FRAME_RE = re.compile(r"^(?:\w+:)?[*~^]?(v8Spin|v8Inner|v8Outer)(?:\s|$)")
 # Match only generated methods, excluding wrappers and Erlang prologues.
@@ -66,6 +71,8 @@ ROOT_RE = re.compile(
 MUSL_START_RE = re.compile(r"start(?:\+0x[0-9a-f]+)?$")
 MUSL_DSO_RE = re.compile(r"(?:libc\.so|ld-musl-[\w-]+\.so\.1)$")
 STYLES = ("libunwind", "libdw")
+# Scenarios whose chain must match exactly, with no further caller allowed.
+EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost"})
 SCENARIOS = {
     "signal_entry": (
         "spin",
@@ -725,7 +732,7 @@ def main():
                 label = f"{name} {expected[0]}" if len(chains) > 1 else name
                 for style, (samples, _) in reports.items():
                     style_expected = expected
-                    style_exact = args.scenario in ("stack_dump_short", "outermost")
+                    style_exact = args.scenario in EXACT_SCENARIOS
                     if args.expect_current and args.scenario in KNOWN_DIVERGENCES:
                         override = KNOWN_DIVERGENCES[args.scenario].get(style)
                         if override is not None:

@@ -401,6 +401,21 @@ if libunwind or "crash.data" in sys.argv or "both.data" in sys.argv:
             ],
         )
 
+    def test_dso_paths_with_parentheses_parse(self):
+        text = (
+            "123 1.234:\n"
+            "    401000 spin (/tmp/dir (copy)/libfoo.so)\n"
+            "    401020 outer (/tmp/dir (copy)/libfoo.so (deleted))\n"
+            "    401040 foo (anonymous namespace)::bar() (/tmp/libwork.so)\n"
+        )
+        expected = [
+            ("spin", "/tmp/dir (copy)/libfoo.so", None),
+            ("outer", "/tmp/dir (copy)/libfoo.so (deleted)", None),
+            ("foo (anonymous namespace)::bar()", "/tmp/libwork.so", None),
+        ]
+        self.assertEqual(parse(text)[("123", "1.234", 0)], expected)
+        self.assertEqual(parse(text, strict=True)[("123", "1.234", 0)], expected)
+
     def test_fmt_shows_dso_when_requested(self):
         frame = ("plugin_run", "/a/libplugin.so", None)
         self.assertEqual(fmt(frame), "plugin_run")
