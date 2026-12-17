@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
+import io
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from check_branches import (
@@ -11,6 +13,7 @@ from check_branches import (
     check,
     function,
     reference,
+    report,
 )
 
 
@@ -83,7 +86,42 @@ class CheckBranchesTest(unittest.TestCase):
         with patch("check_branches.script_lines", script_lines):
             stacks, unpaired = branch_stacks("perf", "data")
         self.assertEqual(stacks, {})
-        self.assertEqual(unpaired, [("1", "2.0", 0)])
+        self.assertEqual([key for key, _, _ in unpaired], [("1", "2.0", 0)])
+
+    def test_samples_missing_from_one_output_are_unpaired(self):
+        entry = "0x1000/0x2000/P/-/-/0/CALL/NON_SPEC_CORRECT_PATH "
+        symbol = "outer+0x0/leaf+0x0/P/-/-/0/CALL/NON_SPEC_CORRECT_PATH "
+
+        def script_lines(perf, data, field):
+            if field == "brstack":
+                yield (("1", "2.0", 0), entry)
+                yield (("1", "3.0", 0), entry)
+            else:
+                yield (("1", "2.0", 0), symbol)
+                yield (("1", "4.0", 0), symbol)
+
+        with patch("check_branches.script_lines", script_lines):
+            stacks, unpaired = branch_stacks("perf", "data")
+        self.assertEqual(list(stacks), [("1", "2.0", 0)])
+        self.assertEqual(
+            unpaired, [(("1", "3.0", 0), entry, None), (("1", "4.0", 0), None, symbol)]
+        )
+
+    def test_unpaired_samples_fail_after_the_paired_ones_are_reported(self):
+        key = ("1", "2.0", 0)
+        stacks = {key: [call(0x1010, "mid", "leaf")]}
+        chain = [frame("leaf", 0x3000), frame("mid", 0x1014)]
+        for unpaired, expected in (([], True), ([(("1", "3.0", 0), "0x1/0x2/P/-/-/0/CALL/- ", None)], False)):
+            with (
+                self.subTest(unpaired=unpaired),
+                patch("check_branches.branch_stacks", return_value=(stacks, unpaired)),
+                patch("check_branches.perf_script", return_value=({key: chain}, 0)),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(report("prog", "perf", "prog.data", 1), expected)
+            self.assertIn("libdw: agree 1,", out.getvalue())
+            self.assertEqual("brstacksym: <no line>" in err.getvalue(), not expected)
 
     def test_symbols_with_slashes_and_spaces_parse(self):
         text = (

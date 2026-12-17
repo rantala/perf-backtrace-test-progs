@@ -63,19 +63,18 @@ def script_lines(perf, data, field):
 
 
 def branch_stacks(perf, data):
-    """Return each sample's branch entries, newest first, and the keys of
-    samples whose address and symbol entries could not be paired."""
-    addresses = {
-        key: ADDRESS_RE.findall(rest)
-        for key, rest in script_lines(perf, data, "brstack")
-    }
+    """Return each sample's branch entries, newest first, and the samples
+    whose address and symbol entries could not be paired, as (key, brstack
+    text, brstacksym text) with None for a sample missing from one output."""
+    addresses = dict(script_lines(perf, data, "brstack"))
+    names = dict(script_lines(perf, data, "brstacksym"))
     stacks = {}
     unpaired = []
-    for key, rest in script_lines(perf, data, "brstacksym"):
-        entries = addresses.get(key, [])
-        symbols = SYMBOL_RE.findall(rest.lstrip())
-        if len(symbols) != len(entries):
-            unpaired.append(key)
+    for key in sorted(addresses.keys() | names.keys()):
+        entries = ADDRESS_RE.findall(addresses.get(key, ""))
+        symbols = SYMBOL_RE.findall(names.get(key, "").lstrip())
+        if key not in addresses or key not in names or len(symbols) != len(entries):
+            unpaired.append((key, addresses.get(key), names.get(key)))
             continue
         stacks[key] = [
             (kind, Call(int(site, 16), function(source), function(target)))
@@ -131,12 +130,18 @@ def report(name, perf, data, examples):
     stacks, unpaired = branch_stacks(perf, data)
     sampled, _ = perf_script(perf, data)
     if unpaired:
+        # These samples have no reference, so the check fails. The paired
+        # samples are still reported below.
         print(
             f"{name}: {len(unpaired)}/{len(sampled)} sample(s) with unpaired "
             "branch stack addresses and symbols",
             file=sys.stderr,
         )
-        return False
+        for (tid, timestamp, _), entries, symbols in unpaired[:examples]:
+            print(f"  TID {tid} at {timestamp}:", file=sys.stderr)
+            for field, text in (("brstack", entries), ("brstacksym", symbols)):
+                shown = "<no line>" if text is None else text.strip()[:300] or "<empty>"
+                print(f"    {field}: {shown}", file=sys.stderr)
     references = {}
     for key, entries in stacks.items():
         leaf = sampled.get(key)
@@ -171,7 +176,7 @@ def report(name, perf, data, examples):
         for problem, site, chain in mismatches[:examples]:
             print(f"    frame {problem} is not the call at {site:#x}:")
             print(f"      {' < '.join(map(fmt, chain))}")
-    return True
+    return not unpaired
 
 
 def main():
