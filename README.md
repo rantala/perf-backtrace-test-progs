@@ -147,9 +147,10 @@ permissions, the ELF and CFI property each fixture exists for.
 | `check-cross-<arch>` | cross-compiled C workloads (`tools/check_cross.py`) |
 | `check-host-edges`, `check-runtimes`, `check-upx`, `check-dwfl-sources`, `check-dwflst-*` | optional cases that need extra tools or run on the host |
 
-GitHub Actions runs `check-cases`, `check-bolt`, `check-arch-edges`,
-`check-more-edges`, `check-m32-cases` and the Python unit tests
-(`python3 -m unittest discover -s tools`) on pushes and pull requests.
+On pushes and pull requests, GitHub Actions runs `check-cases`,
+`check-bolt`, `check-arch-edges`, `check-more-edges` and
+`check-m32-cases`. It also runs `python3 -m unittest discover -s tools`
+and `shellcheck tools/*.sh`.
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
 (requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`,
@@ -194,9 +195,9 @@ reports without user frames fail the check. Scenario checks still apply.
 
 ## Programs
 
-Without a scenario argument, each workload cycles through all of its
-scenarios. The comment at the top of each source file gives the expected
-chains.
+Without a scenario argument, most workloads cycle through a default set
+of scenarios. Some cases, such as `stack_dump` in `cfi-edge`, run only
+when named. The source comments give the expected chains.
 
 | Source | Scenarios |
 |---|---|
@@ -1674,8 +1675,8 @@ frame, including named callers. A separate `--hide-call-graph` pass counts
 samples by TID, nanosecond timestamp and occurrence. Missing or extra
 samples and failed reports give a nonzero exit status. By default,
 different chains and recordings where either run recovers no callers
-also fail. A scenario whose
-chains are only the leaf, such as `entry_start`, needs no callers.
+also fail. A scenario that expects only the leaf, such as `entry_start`,
+needs no callers.
 Matching chains can still skip a live frame. Use the
 [scenario checks](#scenario-checks) to verify callers independently.
 
@@ -1722,9 +1723,11 @@ Further fixtures and tools that could be added.
   the return address at `rsp-8` and at `rsp`, sampled from the leaf and
   from a same-stack signal handler. The `rsp-8` leaf sample is a bounded
   stop, because the dump cannot contain that slot. The handler sample and
-  the `rsp` sample are exact chains. The syscall-restart program has two
-  live user PCs for one blocked `read`. Each sample's leaf IP must be the
-  one the handler's `ucontext` reports.
+  the `rsp` sample are exact chains. For a blocked `read`, check the
+  saved user PC at schedule-out just past the syscall. At the handler
+  breakpoint the leaf is `sr_handler`. Compare the interrupted PC after
+  `__restore_rt` with the handler's `ucontext`. It should be at the
+  syscall with `SA_RESTART` and just past it with `EINTR`.
 - Add hand-written CFI for four expression opcodes, each next to a plain
   `DW_OP_breg` control: `DW_OP_call_frame_cfa` inside a return-address
   rule, `DW_OP_entry_value` of `%rsp` plus a constant, `DW_OP_stack_value`
@@ -1745,24 +1748,25 @@ Further fixtures and tools that could be added.
 - For `c-gcc-O2-fp` and `corner-gcc-O2-fp`, walk `%rbp` through the stack
   dump and require each DWARF chain to contain that walk as a
   subsequence.
-- Promote the SafeStack pair in `experiments/runtime/`. The ordinary
-  Clang build has a 96 KiB frame, so the caller's return address lies past
-  the 65,528-byte stack dump and the chain stops at the leaf. The
-  `-fsanitize=safe-stack` build puts the array on the unsafe stack and
-  the full chain fits in the dump.
+- Promote the SafeStack pair in `experiments/runtime/`. Require
+  `split_spin -> split_large` in the ordinary Clang build. The 96 KiB
+  frame puts the return address to `split_outer` beyond the 65,528-byte
+  dump. With `-fsanitize=safe-stack` the array moves to the unsafe stack.
+  Require the chain to continue through `split_outer` to `main`.
 - Add a stack-dump staircase next to `stack_dump` and `stack_dump_short`:
   three hand-written frames of known size, sampled with an execute
   breakpoint at the leaf. Sweep `STACK` across each return-address offset
   and require the chain to grow by exactly one frame at each threshold.
-- Add a recursion mode a few thousand frames deep with a fixed frame
-  size, so the outer callers lie past the stack dump. Check with a
-  dedicated tool that both backends return the same number of repeated
-  frames, that the count fits the dump, and that neither invents `main`.
-  The existing recursion scenarios stop at 20 frames.
-- Name `c-gcc-O2-bolt` in the `c_shlib` and `c_signal` scenarios in
-  `tools/run.sh`. The BOLT binary is built and checked offline, but a
-  recording only gets the agreement comparison, so no chain is checked
-  against ground truth through BOLT's rewritten `.eh_frame`.
+- Make `corner`'s existing `scenario_deep` (`deep(3000, iters)`)
+  selectable on its own. Verify the frame size and choose a stack dump
+  that cuts off the recursion. Derive the expected number of repeated
+  frames from the saved stack, frame size and replay depth limit. Check
+  each backend against that count and reject a spurious `main`. Add a
+  shallower control that must reach `main`.
+- Enable `c_shlib` and `c_signal` for `c-gcc-O2-bolt` in `tools/run.sh`.
+  Recognize cold fragments such as `spin.cold.1` and `main.cold.1` when
+  selecting recorded IPs and checking callers only for the BOLT binary.
+  Require the signal landmarks there as well as the shared-library chain.
 - Move `.debug_frame` into a supplementary file referenced by
   `.gnu_debugaltlink`, next to the `.gnu_debuglink` split cases. The
   control has the altlink target missing and must fall back to the
@@ -1783,3 +1787,22 @@ Further fixtures and tools that could be added.
   kernel addresses and duplicate timestamps. Parsing must not raise, must
   not drop a recorded sample, and must split symbol from DSO as
   generated.
+- Check `cfi-cycle`'s `self_cycle`, `bad_ra` and `missing_cfa` as bounded
+  stops. Reject repeated frames in a cycle and time out a hung replay.
+  Add a control with valid CFI that must reach `main`.
+- Check `perf version --build-options` for both `libunwind` and
+  `libdw-dwarf-unwind` before recording or comparing. Check the replay
+  binary even when `RECORD_PERF` differs or `--expect-current` allows an
+  empty chain.
+- Check that CPython injection preserves sample keys and recorded IPs,
+  as the V8 check does. Fail `--python` on dropped, extra or changed
+  samples before comparing the trampoline frames.
+- Add `--json` to `tools/compare.py`. Include qualifying, matched,
+  missing, empty and unparsed sample counts per scenario and backend.
+  Include recording losses when perf reports them.
+- Add an option to compare the IPs of named callers as well as symbols
+  and DSOs when replaying the same recording with both backends. Test
+  two return sites in one function.
+- Build and check the standalone architecture fixtures in CI with both
+  GNU and LLVM toolchains where available. Use separate output directories
+  so the second build cannot reuse the first toolchain's binaries.
