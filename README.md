@@ -1662,8 +1662,6 @@ Further fixtures and tools that could be added.
 - Test `tools/run.sh` with a stub `RECORD_PERF` that logs its arguments:
   the `LOADER=1` prefix, the `STACK` default of `stack_dump_short`, the
   default program discovery and the rejection of unknown scenarios.
-- Add a unit test that keeps the scenario list in `tools/run.sh`, the
-  scenario tables in `tools/compare.py` and this file consistent.
 - Add a `dynamic-corner` scenario next to `newline_dso` that loads a
   library from a directory with parentheses in its name, balanced and
   unbalanced, to check the frame parser on real `perf script` output.
