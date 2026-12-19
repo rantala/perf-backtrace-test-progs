@@ -7,6 +7,19 @@
  *                [SIGUSR2 on SA_ONSTACK] -> sig_handler_b -> sig_nested_spin
  *   swapcontext: main -> ctx_outer -> swapcontext -> __start_context ->
  *                ctx_entry -> ctx_spin
+ *   siglongjmp:  main -> run_siglongjmp -> jmp_trigger -> [SIGUSR1 on
+ *                SA_ONSTACK] -> jmp_handler -> siglongjmp, after which
+ *                run_siglongjmp (which holds the sigsetjmp) calls jmp_spin
+ *                on the main stack: main -> run_siglongjmp -> jmp_spin
+ *   siglongjmp_same: same functions, but jmp_trigger calls jmp_throw,
+ *                which siglongjmps on the same stack instead of raising
+ *                the signal. The leaf chain is again
+ *                main -> run_siglongjmp -> jmp_spin.
+ *
+ * Samples in jmp_spin must not show jmp_handler, jmp_throw or jmp_trigger:
+ * those frames were abandoned by the jump, on the altstack or above
+ * run_siglongjmp. An unwinder that keeps walking the abandoned signal frame, or
+ * stops at the sigsetjmp landing pad, fails the expected chain.
  *
  * sig_handler_a installs a 16 KiB sigaltstack on its own stack frame and
  * raises SIGUSR2 via an inline kill() syscall (no callee frame below alt_buf),
@@ -14,6 +27,7 @@
  * both rt_sigreturn frames, sig_handler_a, sig_nested_outer, and main.
  */
 #define _GNU_SOURCE
+#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -33,6 +47,12 @@ static volatile sig_atomic_t alt_restore_err;
 static volatile uintptr_t alt_lo;
 static volatile uintptr_t alt_hi;
 static ucontext_t main_ctx, worker_ctx;
+static sigjmp_buf jmp_env;
+static unsigned char jmp_alt_buf[16384] __attribute__((aligned(16)));
+static volatile sig_atomic_t jmp_handled;
+static volatile sig_atomic_t jmp_on_altstack;
+static volatile sig_atomic_t jmp_thrown;
+static volatile sig_atomic_t jmp_fell_through;
 
 __attribute__((noinline, noipa)) unsigned long sig_nested_spin(unsigned long n)
 {
@@ -125,6 +145,112 @@ __attribute__((noinline, noipa)) void ctx_outer(int rounds, void *stack, size_t 
 	}
 }
 
+__attribute__((noinline, noipa)) unsigned long jmp_spin(unsigned long n)
+{
+	unsigned long s = 0;
+
+	for (unsigned long i = 0; i < n; i++)
+		s += (i * 7) ^ (s >> 4);
+	sink = s;
+	return s;
+}
+
+__attribute__((noinline, noipa)) static void jmp_handler(int sig)
+{
+	volatile int local_marker = sig;
+	uintptr_t sp = (uintptr_t)&local_marker;
+
+	jmp_handled++;
+	if (sp >= (uintptr_t)jmp_alt_buf &&
+	    sp < (uintptr_t)jmp_alt_buf + sizeof(jmp_alt_buf))
+		jmp_on_altstack++;
+	siglongjmp(jmp_env, 1);
+	_exit(3);
+}
+
+__attribute__((noinline, noipa)) static void jmp_throw(void)
+{
+	jmp_thrown++;
+	siglongjmp(jmp_env, 1);
+	_exit(3);
+}
+
+__attribute__((noinline, noipa)) static void jmp_trigger(int use_signal)
+{
+	if (use_signal)
+		raise(SIGUSR1);
+	else
+		jmp_throw();
+	/* Reached only when the jump did not happen. */
+	jmp_fell_through = 1;
+}
+
+__attribute__((noinline, noipa)) int run_siglongjmp(int rounds, int use_signal)
+{
+	volatile int done = 0;
+	volatile int rc = 0;
+	stack_t ss = {
+		.ss_sp = jmp_alt_buf,
+		.ss_size = sizeof(jmp_alt_buf),
+		.ss_flags = 0,
+	};
+	stack_t old_ss;
+	struct sigaction sa, old_sa;
+	sigset_t old_mask;
+
+	if (use_signal) {
+		sigset_t unblock;
+
+		/* Each siglongjmp restores the mask saved by sigsetjmp. */
+		sigemptyset(&unblock);
+		sigaddset(&unblock, SIGUSR1);
+		if (sigprocmask(SIG_UNBLOCK, &unblock, &old_mask) != 0) {
+			perror("sigprocmask");
+			return 1;
+		}
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = jmp_handler;
+		sigemptyset(&sa.sa_mask);
+		sa.sa_flags = SA_ONSTACK;
+		if (sigaction(SIGUSR1, &sa, &old_sa) != 0 ||
+		    sigaltstack(&ss, &old_ss) != 0) {
+			perror("siglongjmp setup");
+			return 1;
+		}
+	}
+	jmp_handled = 0;
+	jmp_on_altstack = 0;
+	jmp_thrown = 0;
+	jmp_fell_through = 0;
+	while (done < rounds) {
+		if (sigsetjmp(jmp_env, 1) == 0) {
+			jmp_trigger(use_signal);
+			break;
+		}
+		sink ^= jmp_spin(spin_iters);
+		done++;
+	}
+	if (done != rounds || jmp_fell_through ||
+	    (use_signal &&
+	     (jmp_handled != rounds || jmp_on_altstack != rounds || jmp_thrown != 0)) ||
+	    (!use_signal && (jmp_thrown != rounds || jmp_handled != 0))) {
+		fprintf(stderr,
+			"siglongjmp%s: expected %d jumps, got done=%d handled=%d alt=%d thrown=%d fell_through=%d\n",
+			use_signal ? "" : "_same", rounds, (int)done,
+			(int)jmp_handled, (int)jmp_on_altstack, (int)jmp_thrown,
+			(int)jmp_fell_through);
+		rc = 1;
+	}
+	if (use_signal &&
+	    (sigaltstack(&old_ss, NULL) != 0 ||
+	     sigaction(SIGUSR1, &old_sa, NULL) != 0 ||
+	     sigprocmask(SIG_SETMASK, &old_mask, NULL) != 0)) {
+		perror("siglongjmp teardown");
+		rc = 1;
+	}
+	return rc;
+}
+
 __attribute__((noinline, noipa)) int run_sig_nested(int rounds)
 {
 	sigset_t unblock;
@@ -185,11 +311,20 @@ int main(int argc, char **argv)
 
 	self_pid = getpid();
 	if (argc > 3) {
-		fprintf(stderr, "Usage: %s [rounds [sig_nested|swapcontext]]\n", argv[0]);
+		fprintf(stderr,
+			"Usage: %s [rounds [sig_nested|swapcontext|siglongjmp|siglongjmp_same]]\n",
+			argv[0]);
 		return 2;
 	}
 	if (strcmp(mode, "all") == 0) {
-		if (run_sig_nested(rounds) != 0 || run_swapcontext(rounds) != 0)
+		if (run_sig_nested(rounds) != 0 || run_swapcontext(rounds) != 0 ||
+		    run_siglongjmp(rounds, 1) != 0 || run_siglongjmp(rounds, 0) != 0)
+			return 1;
+	} else if (strcmp(mode, "siglongjmp") == 0) {
+		if (run_siglongjmp(rounds, 1) != 0)
+			return 1;
+	} else if (strcmp(mode, "siglongjmp_same") == 0) {
+		if (run_siglongjmp(rounds, 0) != 0)
 			return 1;
 	} else if (strcmp(mode, "sig_nested") == 0) {
 		if (run_sig_nested(rounds) != 0)

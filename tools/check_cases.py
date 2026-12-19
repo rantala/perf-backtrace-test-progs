@@ -5,6 +5,7 @@
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1310,11 +1311,19 @@ def main():
 
     sn_bin = args.bin / "sig-nested"
     sn_syms = function_ranges(sn_bin)
-    for fn in ("sig_nested_spin", "sig_handler_b", "sig_handler_a", "sig_nested_outer", "ctx_spin", "ctx_entry"):
+    for fn in ("sig_nested_spin", "sig_handler_b", "sig_handler_a", "sig_nested_outer", "ctx_spin", "ctx_entry",
+               "jmp_spin", "run_siglongjmp", "jmp_trigger", "jmp_handler", "jmp_throw"):
         check(fn in sn_syms, f"{sn_bin}: missing {fn} symbol")
-    for sc in ("sig_nested", "swapcontext"):
+    for sc in ("sig_nested", "swapcontext", "siglongjmp", "siglongjmp_same"):
         sn_res = subprocess.run([sn_bin, "2", sc], capture_output=True, text=True)
         check(sn_res.returncode == 0, f"{sn_bin} {sc}: {sn_res.stderr.strip()}")
+    # The standalone scenario cannot rely on sig_nested unblocking SIGUSR1.
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+    try:
+        sn_res = subprocess.run([sn_bin, "2", "siglongjmp"], capture_output=True, text=True)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+    check(sn_res.returncode == 0, f"{sn_bin} with SIGUSR1 blocked: {sn_res.stderr.strip()}")
 
     for align8 in (args.bin / "c-gcc-O2-align8-buildid", args.bin / "libwork-gcc-O2-align8-buildid.so"):
         align8_secs = subprocess.check_output(["readelf", "-WS", align8], text=True)

@@ -667,7 +667,7 @@ make bin/fp-altstack bin/fp-altstack-control
 SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
 ```
 
-#### Nested `sigaltstack` signals and `swapcontext` (`sig-nested`)
+#### Nested `sigaltstack` signals, `swapcontext` and `siglongjmp` (`sig-nested`)
 
 - `sig_nested`: `sig_nested_outer` raises `SIGUSR1` into `sig_handler_a`,
   which installs a 16 KiB `sigaltstack` on its own stack frame and triggers
@@ -677,11 +677,20 @@ SCENARIO=fp_altstack tools/run.sh fp-altstack-control fp-altstack
   stack dump.
 - `swapcontext`: `ctx_outer` switches via `makecontext`/`swapcontext` onto a
   16 KiB user stack running `ctx_entry -> ctx_spin`.
+- `siglongjmp`: `run_siglongjmp` holds a `sigsetjmp` on the main stack and
+  raises `SIGUSR1` into an `SA_ONSTACK` handler on a 16 KiB `sigaltstack`
+  that `siglongjmp`s back, after which `run_siglongjmp` calls `jmp_spin`.
+  Samples in the leaf must show `jmp_spin`, `run_siglongjmp` and `main`,
+  without the abandoned handler or trigger frames. `siglongjmp_same` is
+  the same shape with the jump taken from a helper on the same stack
+  instead of the handler.
 
 ```sh
 make bin/sig-nested
 SCENARIO=sig_nested tools/run.sh sig-nested
 SCENARIO=swapcontext tools/run.sh sig-nested
+SCENARIO=siglongjmp tools/run.sh sig-nested
+SCENARIO=siglongjmp_same tools/run.sh sig-nested
 ```
 
 #### Deep C++ inline expansion (`inlines-cpp`) and `libdwfl` unwind sources
@@ -1683,10 +1692,6 @@ Further fixtures and tools that could be added.
   the `rsp` sample are exact chains. The syscall-restart program has two
   live user PCs for one blocked `read`. Each sample's leaf IP must be the
   one the handler's `ucontext` reports.
-- Add `siglongjmp` off `sigaltstack`. The leaf runs after `sigsetjmp`
-  returns on the main stack. The chain is the `sigsetjmp` caller and
-  `main`, without the handler or its caller. The control is `longjmp` on
-  the same stack through the same functions.
 - Add hand-written CFI for four expression opcodes, each next to a plain
   `DW_OP_breg` control: `DW_OP_call_frame_cfa` inside a return-address
   rule, `DW_OP_entry_value` of `%rsp` plus a constant, `DW_OP_stack_value`

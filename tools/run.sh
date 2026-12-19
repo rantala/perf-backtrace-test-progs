@@ -117,6 +117,7 @@ if [ -n "$SCENARIO" ]; then
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
 			noncontig-dso:noncontig_dso | dso-reuse:dso_reuse | \
 			sig-nested:sig_nested | sig-nested:swapcontext | \
+			sig-nested:siglongjmp | sig-nested:siglongjmp_same | \
 			libgcc-unwind:unwind_backtrace | libgcc-unwind:unwind_search | \
 			dynamic-corner:newline_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \

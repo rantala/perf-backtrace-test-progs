@@ -113,6 +113,12 @@ SCENARIOS = {
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "c_shlib": ("spin", "shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main"),
+    # The leaf runs in run_siglongjmp after a siglongjmp out of an
+    # SA_ONSTACK handler (siglongjmp) or a same-stack helper
+    # (siglongjmp_same). The abandoned jmp_trigger/jmp_handler/jmp_throw
+    # frames must not appear between jmp_spin and main.
+    "siglongjmp": ("jmp_spin", "run_siglongjmp", "main"),
+    "siglongjmp_same": ("jmp_spin", "run_siglongjmp", "main"),
     "fde_overlap": (("fde_prefix", "outer", "main"), ("fde_tail", "outer", "main")),
     "fde_nested": (
         ("fde_prefix", "outer", "main"),
