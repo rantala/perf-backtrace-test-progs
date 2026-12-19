@@ -645,6 +645,102 @@ print('    401030 _start (/tmp/prog)')
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("missing 1 sample(s)", res.stdout)
 
+    def replay_scenario(self, scenario, sampled, libunwind, libdw, *options):
+        self.perf.write_text(f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if '--hide-call-graph' in sys.argv:
+    print({sampled!r})
+elif 'libunwind' in Path(os.environ['PERF_CONFIG']).read_text():
+    print({libunwind!r})
+else:
+    print({libdw!r})
+""")
+        return subprocess.run(
+            [sys.executable, Path(__file__).with_name("compare.py"), "--perf", self.perf,
+             "--scenario", scenario, *options, "prog.data"],
+            capture_output=True, text=True,
+        )
+
+    def test_unparsed_sample_ip_cannot_hide_an_empty_chain(self):
+        sampled = "123 1.0:    401000 spin (prog)\n123 2.0:    401000 spin"
+        for scenario, callers in (
+            ("reg_ra", ("cfi_reg_ra", "main")),
+            ("newline_dso", ("scenario_newline_dso", "main")),
+            ("stack_over", ()),
+        ):
+            with self.subTest(scenario=scenario):
+                chain = "123 1.0:\n    401000 spin (prog)\n"
+                chain += "".join(f"    401010 {fn} (prog)\n" for fn in callers)
+                chain += "123 2.0:\n"
+                result = self.replay_scenario(scenario, sampled, chain, chain)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("prog sample IPs: 1 <unparsed> frame(s)", result.stdout)
+
+    def test_debuginfod_allows_only_the_leaf_libunwind_stop(self):
+        sampled = "123 1.0:    401000 spin (prog)"
+        leaf = "123 1.0:\n    401000 spin (prog)\n"
+        callers = ("shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main", "_start")
+        full = leaf + "".join(f"    401010 {fn} (prog)\n" for fn in callers)
+        malformed = full + "    401020 mystery\n"
+        option = "--allow-libunwind-prefix"
+        strict = self.replay_scenario("c_shlib", sampled, leaf, full)
+        self.assertEqual(strict.returncode, 1)
+        partial = leaf + "    401010 shlib_cb (prog)"
+        for lu, dw, code in (
+            (leaf, full, 0), (full, full, 0), (full, leaf, 1),
+            (partial, full, 1),
+            ("123 1.0:", full, 1), (leaf + "    401010 wrong (prog)", full, 1),
+            (malformed, full, 1), (leaf, malformed, 1),
+        ):
+            with self.subTest(libunwind=lu, libdw=dw):
+                result = self.replay_scenario("c_shlib", sampled, lu, dw, option)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        result = self.replay_scenario("reg_ra", sampled, leaf, full, option)
+        self.assertEqual(result.returncode, 2)
+
+    def test_unparsed_frame_fails_scenario_checks(self):
+        # The line without a parenthesized DSO stays in the chain as
+        # <unparsed>. The landmarks around it are all present, so only the
+        # unparsed count can fail the scenario run.
+        self.perf.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if '--hide-call-graph' in sys.argv:\n"
+            "    print('123 1.0:    401000 nocfi_epi_add (/tmp/prog)')\n"
+            "    print('123 2.0:    402000 nocfi_epi_pop (/tmp/prog)')\n"
+            "    sys.exit(0)\n"
+            "print('123 1.0:')\n"
+            "print('    401000 nocfi_epi_add (/tmp/prog)')\n"
+            "print('    401080 mystery')\n"
+            "print('    401100 call_with_zero_rbp (/tmp/prog)')\n"
+            "print('    401200 scenario_proepi (/tmp/prog)')\n"
+            "print('    401300 main (/tmp/prog)')\n"
+            "print('123 2.0:')\n"
+            "print('    402000 nocfi_epi_pop (/tmp/prog)')\n"
+            "print('    402100 call_with_zero_rbp (/tmp/prog)')\n"
+            "print('    402200 scenario_proepi (/tmp/prog)')\n"
+            "print('    402300 main (/tmp/prog)')\n"
+        )
+        cmd = [
+            sys.executable,
+            str(Path(__file__).with_name("compare.py")),
+            "--perf",
+            str(self.perf),
+            "prog.data",
+        ]
+        res = subprocess.run(
+            [*cmd[:-1], "--scenario", "proepi", cmd[-1]], capture_output=True, text=True
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("prog libunwind: 1 <unparsed> frame(s)", res.stdout)
+        self.assertIn("prog libdw: 1 <unparsed> frame(s)", res.stdout)
+        # Without a scenario the count is only reported in the summary.
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("unparsed lu/dw", res.stdout)
+        self.assertRegex(res.stdout, r"(?m)^prog\s+2 .* 1/1\s")
+
     def test_bounded_stop_requires_the_faulting_frame(self):
         # div_zero's invalid rule belongs to its second frame, so a backend
         # that stops at the leaf has not reached it.

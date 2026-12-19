@@ -405,6 +405,10 @@ def parse(text, *, keep_ip=False, strict=False):
     return samples
 
 
+def count_unparsed(samples):
+    return sum(frame[0] == UNPARSED for chain in samples.values() for frame in chain)
+
+
 def fmt(frame, show_dso=False):
     sym, dso, ip = frame
     if not show_dso:
@@ -435,26 +439,33 @@ def classify(lu, dw):
     return ("libunwind shorter" if len(lu) < len(dw) else "libdw shorter"), n
 
 
-def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=None):
+def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=None, allow_prefix=False):
     # leaf names the sampled function when expected is an empty override.
     if not keys:
         print(f"{name} {style}: no samples in {leaf or expected[0]}")
         return False
 
     matched = 0
+    stopped = 0
     example = None
     for key in keys:
         chain = samples.get(key, [])
         prefix = tuple(frame[0] for frame in (chain if exact else chain[: len(expected)]))
         if prefix == expected:
             matched += 1
+        elif allow_prefix and prefix == expected[:1]:
+            # Only the pinned leaf-only stop counts: a .debug_frame-only
+            # build without libunwind support stops at spin, it does not
+            # recover a partial caller chain.
+            stopped += 1
         elif example is None:
             example = chain
-    print(f"{name} {style}: {matched}/{len(keys)} chains matched")
+    extra = f", {stopped} stopped early" if stopped else ""
+    print(f"{name} {style}: {matched}/{len(keys)} chains matched{extra}")
     if example is not None:
         print(f"  expected: {' < '.join(expected)}")
         print(f"  observed: {' < '.join(map(fmt, example)) or '<empty>'}")
-    return matched == len(keys)
+    return matched + stopped == len(keys)
 
 
 def landmark_function(frame):
@@ -677,6 +688,10 @@ def main():
         "--python", action="store_true", help="compare a raw and injected CPython profile"
     )
     ap.add_argument(
+        "--allow-libunwind-prefix", action="store_true",
+        help="allow libunwind to stop at the leaf (spin) for the .debug_frame-only c_shlib replay",
+    )
+    ap.add_argument(
         "--expect-current",
         action="store_true",
         help="check documented current-backend divergences for scenarios in KNOWN_DIVERGENCES "
@@ -703,6 +718,8 @@ def main():
     )
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
+    if args.allow_libunwind_prefix and args.scenario != "c_shlib":
+        ap.error("--allow-libunwind-prefix requires --scenario c_shlib")
     if not 0 <= args.tolerance <= 100:
         ap.error("--tolerance must be between 0 and 100")
     if args.depth_tolerance is not None:
@@ -738,7 +755,7 @@ def main():
                 checks_ok = False
         if paired_jit:
             jit_reports.append(reports)
-        if args.scenario in SCENARIOS:
+        if args.scenario:
             try:
                 sampled, _ = perf_script(
                     args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
@@ -747,6 +764,12 @@ def main():
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
                 sampled = {}
+            # An unparsed recorded IP can silently drop a qualifying sample
+            # before any of the scenario checks see its chain.
+            if count := count_unparsed(sampled):
+                print(f"{name} sample IPs: {count} <unparsed> frame(s)")
+                checks_ok = False
+        if args.scenario in SCENARIOS:
             chains = expected_chains(SCENARIOS[args.scenario])
             for idx_c, expected in enumerate(chains):
                 scenario_keys = sorted(
@@ -769,93 +792,88 @@ def main():
                     if not check_scenario(
                         label, style, samples, scenario_keys, style_expected,
                         exact=style_exact, leaf=expected[0],
+                        allow_prefix=args.allow_libunwind_prefix and style == "libunwind",
                     ):
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
-            try:
-                sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
-                )
-            except RuntimeError as err:
-                print(f"{name}: {err}", file=sys.stderr)
-                checks_ok = False
-            else:
-                for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
-                    if not report_landmarks(
-                        name, reports, sampled, expected,
-                        required=args.scenario in (
-                            "plugin_lifecycle",
-                            "coroutine_migrate",
-                            "ffi_win64",
-                            "ffi_sysv",
-                            "second_rx",
-                            "sig_nested",
-                            "fp_altstack",
-                            "cpp_inlines",
-                            "cache_stress",
-                            "newline_dso",
-                            "ifunc_lazy",
-                            "ifunc_eager",
-                            "shstk_signal",
-                            "vdso_syscall",
-                        ),
-                    ):
-                        checks_ok = False
+            for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
+                if not report_landmarks(
+                    name, reports, sampled, expected,
+                    required=args.scenario in (
+                        "plugin_lifecycle",
+                        "coroutine_migrate",
+                        "ffi_win64",
+                        "ffi_sysv",
+                        "second_rx",
+                        "sig_nested",
+                        "fp_altstack",
+                        "cpp_inlines",
+                        "cache_stress",
+                        "newline_dso",
+                        "ifunc_lazy",
+                        "ifunc_eager",
+                        "shstk_signal",
+                        "vdso_syscall",
+                    ),
+                ):
+                    checks_ok = False
         if args.scenario in BOUNDED_STOP_SCENARIOS:
             allowed_spec = BOUNDED_STOP_SCENARIOS[args.scenario]
             leaf_sym = allowed_spec[0]
-            try:
-                sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
+            scenario_keys = sorted(
+                key for key, chain in sampled.items() if chain and chain[0][0] == leaf_sym
+            )
+            for style, (samples, _) in reports.items():
+                if not scenario_keys:
+                    print(f"{name} {style}: no samples in {leaf_sym}")
+                    checks_ok = False
+                    continue
+                allow_empty = (
+                    args.scenario in EMPTY_CHAIN_DIVERGENCES and args.expect_current and style == "libunwind"
                 )
-            except RuntimeError as err:
-                print(f"{name}: {err}", file=sys.stderr)
-                checks_ok = False
-            else:
-                scenario_keys = sorted(
-                    key for key, chain in sampled.items() if chain and chain[0][0] == leaf_sym
-                )
-                for style, (samples, _) in reports.items():
-                    if not scenario_keys:
-                        print(f"{name} {style}: no samples in {leaf_sym}")
-                        checks_ok = False
+                require_min = BOUNDED_STOP_MIN_FRAMES.get(args.scenario, 1)
+                bounded = 0
+                empty_cnt = 0
+                missing = 0
+                bad = None
+                for key in scenario_keys:
+                    if key not in samples:
+                        missing += 1
                         continue
-                    allow_empty = (
-                        args.scenario in EMPTY_CHAIN_DIVERGENCES and args.expect_current and style == "libunwind"
-                    )
-                    require_min = BOUNDED_STOP_MIN_FRAMES.get(args.scenario, 1)
-                    bounded = 0
-                    empty_cnt = 0
-                    missing = 0
-                    bad = None
-                    for key in scenario_keys:
-                        if key not in samples:
-                            missing += 1
-                            continue
-                        syms = tuple(frame[0] for frame in samples[key])
-                        if not syms:
-                            empty_cnt += 1
-                        matches = (not syms and allow_empty) or (
-                            require_min <= len(syms) <= len(allowed_spec)
-                            and all(
-                                (sym in exp if isinstance(exp, tuple) else sym == exp)
-                                for sym, exp in zip(syms, allowed_spec)
-                            )
+                    syms = tuple(frame[0] for frame in samples[key])
+                    if not syms:
+                        empty_cnt += 1
+                    matches = (not syms and allow_empty) or (
+                        require_min <= len(syms) <= len(allowed_spec)
+                        and all(
+                            (sym in exp if isinstance(exp, tuple) else sym == exp)
+                            for sym, exp in zip(syms, allowed_spec)
                         )
-                        if matches:
-                            bounded += 1
-                        elif bad is None:
-                            bad = syms
-                    extra = f" ({empty_cnt} empty)" if empty_cnt else ""
-                    print(f"{name} {style}: {bounded}/{len(scenario_keys)} samples stopped cleanly{extra}")
-                    if missing:
-                        print(f"  missing {missing} sample(s) from {style} output")
-                        checks_ok = False
-                    if bad is not None:
-                        fmt_spec = " < ".join("/".join(e) if isinstance(e, tuple) else e for e in allowed_spec)
-                        print(f"  allowed prefix: {fmt_spec}")
-                        print(f"  observed: {' < '.join(bad) or '<empty>'}")
-                        checks_ok = False
+                    )
+                    if matches:
+                        bounded += 1
+                    elif bad is None:
+                        bad = syms
+                extra = f" ({empty_cnt} empty)" if empty_cnt else ""
+                print(f"{name} {style}: {bounded}/{len(scenario_keys)} samples stopped cleanly{extra}")
+                if missing:
+                    print(f"  missing {missing} sample(s) from {style} output")
+                    checks_ok = False
+                if bad is not None:
+                    fmt_spec = " < ".join("/".join(e) if isinstance(e, tuple) else e for e in allowed_spec)
+                    print(f"  allowed prefix: {fmt_spec}")
+                    print(f"  observed: {' < '.join(bad) or '<empty>'}")
+                    checks_ok = False
+        unparsed = {
+            style: count_unparsed(samples) for style, (samples, _) in reports.items()
+        }
+        if args.scenario:
+            # A frame line the parser could not split into symbol and DSO
+            # must not slip between two landmarks unnoticed.
+            for style, count in unparsed.items():
+                if count:
+                    print(f"{name} {style}: {count} <unparsed> frame(s)")
+                    checks_ok = False
         if len(reports) < len(STYLES):
             continue
         (lu_s, lu_t), (dw_s, dw_t) = reports.values()
@@ -902,6 +920,7 @@ def main():
                 kinds=kinds,
                 unknown=unknown,
                 unknown_samples=unknown_samples,
+                unparsed=unparsed,
                 done=done,
                 depth=depth,
                 patterns=patterns,
@@ -943,7 +962,7 @@ def main():
 
     hdr = (
         f"{'program':26} {'samples':>7} {'same':>6} {'lu<dw':>6} {'dw<lu':>6} {'diverge':>7}"
-        f" {'complete lu/dw':>15} {'[unknown] lu/dw':>16} {'avg depth lu/dw':>16}"
+        f" {'complete lu/dw':>15} {'[unknown] lu/dw':>16} {'unparsed lu/dw':>15} {'avg depth lu/dw':>16}"
         f" {'script s lu/dw':>15}"
     )
     print(hdr)
@@ -959,6 +978,7 @@ def main():
             f" {pct(k['libdw shorter']):>6} {pct(k['diverge']):>7}"
             f" {pct(r['done']['libunwind']):>7}/{pct(r['done']['libdw']):>6}"
             f" {r['unknown']['libunwind']:>8}/{r['unknown']['libdw']:<7}"
+            f" {r['unparsed']['libunwind']:>7}/{r['unparsed']['libdw']:<7}"
             f" {r['depth']['libunwind'] / n:>8.1f}/{r['depth']['libdw'] / n:<7.1f}"
             f" {r['t'][0]:>7.2f}/{r['t'][1]:<7.2f}"
         )

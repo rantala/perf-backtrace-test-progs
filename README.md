@@ -101,7 +101,10 @@ With `SCENARIO` set, `run.sh` records one named case of each listed
 program as `data/<program>.<scenario>.data`, and `compare.py --scenario`
 checks the chains of both unwinders. It selects samples by their recorded
 instruction pointer, so an empty chain counts as a miss, and a recording
-with no samples in the leaf fails. There are three kinds of check:
+with no samples in the leaf fails. An `<unparsed>` frame in the recorded
+IPs or either unwinder's output fails the scenario. The `unparsed lu/dw`
+columns count such frames in each unwinder's output. There are three
+kinds of check:
 
 - Exact chains: every sample in the leaf must unwind through the
   expected callers, in order, in both backends.
@@ -1028,10 +1031,15 @@ their split `.debug` files using `debuginfod -F` when installed (or
 `tools/debuginfod_server.py` on `127.0.0.1` otherwise), waits until both build
 IDs are indexed, and records twice into isolated `--buildid-dir` directories
 with explicit `PERF_CONFIG=/dev/null` and cleared `DEBUGINFOD_URLS` for the
-control. It verifies that the control fails to recover stripped callers while
-the `--debuginfod` replay recovers `c_shlib`, and runs `bin/dwfl-sources`
-directly against `DEBUGINFOD_URLS` if built. `RECORD_PERF` must be a `perf`
-binary built with `libdebuginfod` support (`HAVE_DEBUGINFOD_SUPPORT`).
+control. The control must fail to recover stripped callers. With
+`--debuginfod`, libdw must recover every `c_shlib` chain. The script passes
+`--allow-libunwind-prefix` to `compare.py` because some libunwind builds
+cannot read `.debug_frame`. They may stop at the leaf (`spin`) only; a
+partial caller chain, wrong callers and unparsed frames still fail the
+check. The script
+also runs `bin/dwfl-sources` directly against `DEBUGINFOD_URLS` if built.
+Use a `RECORD_PERF` built with `libdebuginfod` support
+(`HAVE_DEBUGINFOD_SUPPORT`).
 
 ```sh
 RECORD_PERF=/usr/bin/perf EVENT=cpu-clock:u tools/run-debuginfod.sh
@@ -1662,9 +1670,6 @@ Further fixtures and tools that could be added.
 - Add a `dynamic-corner` scenario next to `newline_dso` that loads a
   library from a directory with parentheses in its name, balanced and
   unbalanced, to check the frame parser on real `perf script` output.
-- Report the number of `<unparsed>` frames in the `compare.py` summary
-  and fail the scenario checks when there are any. Landmark checks accept
-  such a frame between two landmarks.
 - Build an `.eh_frame` variant in `tools/run-stale-buildid.sh`, so a
   libunwind without `.debug_frame` support is exercised by the stale
   cache, and replay a cache filled by `perf buildid-cache --add`.
