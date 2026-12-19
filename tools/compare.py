@@ -75,6 +75,9 @@ ROOT_RE = re.compile(
 MUSL_START_RE = re.compile(r"start(?:\+0x[0-9a-f]+)?$")
 MUSL_DSO_RE = re.compile(r"(?:libc\.so|ld-musl-[\w-]+\.so\.1)$")
 STYLES = ("libunwind", "libdw")
+# Hits per breakpoint in run.sh and run-entry-start.sh. Other breakpoints
+# (e.g. Go preemption) have no fixed hit count.
+BREAKPOINT_HITS = {"proepi": 8, "lazy_plt": 8, "entry_start": 1, "entry_start_next": 1}
 # Scenarios whose chain must match exactly, with no further caller allowed.
 EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "entry_start_next"})
 # Scenarios whose expected frames are inlined, so replays need inline expansion.
@@ -251,6 +254,7 @@ LANDMARK_SCENARIOS = {
     ),
     "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
     "proepi": (
+        ("nocfi_pro_mid", "call_with_zero_rbp", "scenario_proepi", "main"),
         ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main"),
         ("nocfi_epi_pop", "call_with_zero_rbp", "scenario_proepi", "main"),
     ),
@@ -342,8 +346,21 @@ KNOWN_DIVERGENCES = {
 }
 
 
+def warn_lost(data, stderr, seen=None):
+    """Report perf's loss notices once across repeated replays of a file."""
+    for line in stderr.splitlines():
+        if not re.search(r"\blost\b", line, re.I):
+            continue
+        if seen is not None:
+            if (data, line) in seen:
+                continue
+            seen.add((data, line))
+        print(f"{data}: {line.strip()}", file=sys.stderr)
+
+
 def perf_script(
-    perf, data, style=None, *, keep_ip=False, symfs=None, buildid_dir=None, no_inline=False
+    perf, data, style=None, *, keep_ip=False, symfs=None, buildid_dir=None, no_inline=False,
+    seen_losses=None,
 ):
     cmd = [perf]
     if buildid_dir:
@@ -376,6 +393,7 @@ def perf_script(
             if out.returncode:
                 report = style or "sample IPs"
                 raise RuntimeError(f"perf script ({report}) failed:\n{out.stderr[-2000:]}")
+            warn_lost(data, out.stderr, seen_losses)
     return parse(out.stdout, keep_ip=keep_ip), elapsed
 
 
@@ -518,6 +536,21 @@ def landmark_function(frame):
 
 def expected_chains(chains):
     return chains if isinstance(chains[0], tuple) else (chains,)
+
+
+def check_breakpoints(name, scenario, sampled):
+    if scenario not in BREAKPOINT_HITS:
+        return True
+    expected = SCENARIOS.get(scenario) or LANDMARK_SCENARIOS[scenario]
+    wanted = {chain[0]: BREAKPOINT_HITS[scenario] for chain in expected_chains(expected)}
+    hits = collections.Counter(chain[0][0] if chain else "<empty>" for chain in sampled.values())
+    ok = True
+    for leaf in sorted(wanted.keys() | hits.keys()):
+        count = wanted.get(leaf, 0)
+        if hits[leaf] != count:
+            print(f"{name}: {leaf} breakpoint hits: expected {count}, got {hits[leaf]}")
+            ok = False
+    return ok
 
 
 def report_landmarks(name, reports, sampled, expected, *, required=False):
@@ -767,8 +800,10 @@ def main():
 
     rows = []
     jit_reports = []
+    seen_losses = set()
     checks_ok = True
     for data in args.data:
+        losses_before = len(seen_losses)
         name = os.path.basename(data).removesuffix(".data")
         reports = {}
         for style in STYLES:
@@ -780,6 +815,7 @@ def main():
                     symfs=args.symfs,
                     buildid_dir=args.buildid_dir,
                     no_inline=args.no_inline,
+                    seen_losses=seen_losses,
                 )
             except RuntimeError as err:
                 if not (args.scenario or paired_jit):
@@ -791,7 +827,8 @@ def main():
         if args.scenario:
             try:
                 sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
+                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir,
+                    no_inline=args.no_inline, seen_losses=seen_losses,
                 )
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
@@ -802,6 +839,14 @@ def main():
             if count := count_unparsed(sampled):
                 print(f"{name} sample IPs: {count} <unparsed> frame(s)")
                 checks_ok = False
+            if args.scenario in BREAKPOINT_HITS:
+                checks_ok &= check_breakpoints(name, args.scenario, sampled)
+                for style, (samples, _) in reports.items():
+                    if sampled.keys() != samples.keys():
+                        missing = len(sampled.keys() - samples.keys())
+                        extra = len(samples.keys() - sampled.keys())
+                        print(f"{name} {style}: {missing} missing, {extra} extra breakpoint samples")
+                        checks_ok = False
         if args.scenario in SCENARIOS:
             chains = expected_chains(SCENARIOS[args.scenario])
             for idx_c, expected in enumerate(chains):
@@ -831,6 +876,12 @@ def main():
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
             for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
+                # proepi is deliberately report-only for caller recovery:
+                # neither backend currently recovers call_with_zero_rbp at
+                # the prologue/epilogue sites, and its gate is the exact
+                # breakpoint hit count in check_breakpoints(). The other
+                # scenarios listed here fail when the last landmark is not
+                # reached by every qualifying sample.
                 if not report_landmarks(
                     name, reports, sampled, expected,
                     required=args.scenario in (
@@ -899,6 +950,9 @@ def main():
                     print(f"  allowed prefix: {fmt_spec}")
                     print(f"  observed: {' < '.join(bad) or '<empty>'}")
                     checks_ok = False
+        if args.scenario and len(seen_losses) > losses_before:
+            print(f"{name}: perf reported lost samples or chunks during replay")
+            checks_ok = False
         unparsed = {
             style: count_unparsed(samples) for style, (samples, _) in reports.items()
         }
@@ -969,7 +1023,7 @@ def main():
             ips = [
                 perf_script(
                     args.perf, data, keep_ip=True, symfs=args.symfs,
-                    buildid_dir=args.buildid_dir, no_inline=True,
+                    buildid_dir=args.buildid_dir, no_inline=True, seen_losses=seen_losses,
                 )[0]
                 for data in args.data
             ]
@@ -982,7 +1036,8 @@ def main():
     if args.python:
         try:
             sampled, _ = perf_script(
-                args.perf, args.data[1], symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline
+                args.perf, args.data[1], symfs=args.symfs, buildid_dir=args.buildid_dir,
+                no_inline=args.no_inline, seen_losses=seen_losses,
             )
         except RuntimeError as err:
             print(err, file=sys.stderr)

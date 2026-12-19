@@ -25,6 +25,8 @@ if argv and argv[0] == "record":
         log.write(json.dumps(argv) + "\\n")
     out = argv[argv.index("-o") + 1]
     Path(out).touch()
+    if "STUB_WARNING" in os.environ:
+        print(os.environ["STUB_WARNING"], file=sys.stderr)
     sys.exit(0)
 
 data = argv[argv.index("-i") + 1] if "-i" in argv else ""
@@ -34,8 +36,8 @@ elif "dynamic-corner." in data:
     samples = [(1, ("spin", "dl_cb", "plugin_run", "scenario_newline_dso", "main"))]
 elif "proepi" in data:
     samples = [
-        (1, ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main")),
-        (2, ("nocfi_epi_pop", "call_with_zero_rbp", "scenario_proepi", "main")),
+        (i, (leaf, "call_with_zero_rbp", "scenario_proepi", "main"))
+        for i, leaf in enumerate(("nocfi_pro_mid", "nocfi_epi_add", "nocfi_epi_pop") * 8)
     ]
 else:
     samples = [(1, ("spin", "main"))]
@@ -127,6 +129,11 @@ class RunShTest(unittest.TestCase):
         (record,) = self.records()
         self.assertEqual(self.workload(record), [self.interp, "bin/prog", "7"])
 
+    def test_record_warning_reaches_stderr(self):
+        out = self.run_sh("prog", STUB_WARNING="Lost 3 samples")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Lost 3 samples", out.stderr)
+
     def test_dso_runs_keep_a_separate_directory_per_recording(self):
         for scenario in ("plain_dso", "newline_dso", "newline_dso"):
             out = self.run_sh("dynamic-corner", SCENARIO=scenario, ROUNDS="3")
@@ -145,6 +152,10 @@ class RunShTest(unittest.TestCase):
             self.workload(record), [self.interp, "bin/fallback-edge", "8", "proepi"]
         )
         self.assertEqual(record.count("-e"), 3)
+        self.assertIn("dwarf,4096", record)
+        out = self.run_sh("fallback-edge", SCENARIO="proepi", STACK="65528")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("dwarf,65528", self.records()[-1])
 
     def test_stack_dump_short_defaults_to_a_4088_byte_dump(self):
         out = self.run_sh("cfi-edge", SCENARIO="stack_dump_short")

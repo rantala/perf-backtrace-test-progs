@@ -86,7 +86,9 @@ record with another perf).
 `--symfs DIR` to replay against a saved rootfs and `--no-inline` to disable
 inline frame expansion. It pairs samples by TID,
 timestamp, and occurrence of that pair, then compares user space chains frame
-by frame. Unnamed frames are compared by instruction pointer.
+by frame. Unnamed frames are compared by instruction pointer. The replay
+prints perf's loss warnings once per recording. The counts below cover
+only the samples that reached the file.
 
 - `same`: identical chains
 - `lu<dw` / `dw<lu`: one chain is a strict prefix of the other (that unwinder stopped early)
@@ -371,6 +373,18 @@ SCENARIO=lazy_plt tools/run.sh fallback-edge
 SCENARIO=vsyscall tools/run.sh fallback-edge
 ```
 
+The runner uses execute breakpoints for `proepi` and `lazy_plt`. It runs
+eight rounds and defaults to `STACK=4096` so the burst of hits fits in
+the recording buffer. Both checks require eight samples per breakpoint
+in the recording and both replays. For `proepi` the report shows caller
+recovery separately at `nocfi_pro_mid`, `nocfi_epi_add` and
+`nocfi_epi_pop`, but that recovery is report-only and does not fail the
+run: neither backend currently recovers the caller at those sites, so
+the failing gate for `proepi` is the exact breakpoint hit count. For
+`lazy_plt` every sample must unwind from
+`nocfi_lazy_plt_stub` through `call_with_zero_rbp` and
+`scenario_lazy_plt` to `main`.
+
 #### DSO filenames
 
 ```sh
@@ -431,8 +445,8 @@ reports the stale cache as untested for that unwinder.
 `_start+4`, in separate recordings with 256-byte and 65,528-byte stack
 dumps. At `_start` the startup CFI still describes a return address at
 `[rsp]`, which holds `argc`. From `_start+4` it marks the return address
-undefined. The `entry_start` and `entry_start_next` scenarios require the
-sample at each address to unwind to exactly `_start`. Set
+undefined. The `entry_start` and `entry_start_next` scenarios require
+exactly one sample per recording, with only `_start` in the chain. Set
 `EXPECT_CURRENT=1` to check the known current behavior instead.
 
 #### Return PC at an FDE boundary

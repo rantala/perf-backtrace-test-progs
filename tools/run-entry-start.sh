@@ -53,14 +53,8 @@ for stack in 256 65528; do
 		out="$dir/entry-$stack.$scenario.data"
 		"$RECORD_PERF" record --no-buildid-cache -q -c 1 -e "mem:0x${point#*:}:x" \
 			--call-graph "dwarf,$stack" -o "$out" -- "$BIN" 1
-		count=$("$PERF" script --hide-call-graph -i "$out" -F ip | wc -l)
-		if [ "$count" -lt 1 ]; then
-			echo "Expected a breakpoint sample in $out" >&2
-			status=1
-			continue
-		fi
 		echo
-		echo "=== STACK=$stack $scenario ($out, $count samples) ==="
+		echo "=== STACK=$stack $scenario ($out) ==="
 		./tools/compare.py --perf "$PERF" --no-inline --scenario "$scenario" \
 			"${compare_args[@]}" "$out" || status=$?
 		if [ -n "${RUST_LIB:-}" ] && [ -n "${REF_LIB:-}" ]; then

@@ -20,23 +20,27 @@ from compare import (
     INLINE_SCENARIOS,
     LANDMARK_SCENARIOS,
     SCENARIOS,
+    check_breakpoints,
     check_scenario,
     expected_chains,
     fmt,
     parse,
     report_landmarks,
+    warn_lost,
 )
 
 ARCHES = ("x86_64", "x86", "arm", "aarch64", "riscv", "s390x", "loongarch64")
 
 
-def run(cmd, env, *, measure=False):
+def run(cmd, env, *, measure=False, loss_data=None):
     if not measure:
         result = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if result.returncode:
             raise RuntimeError(
                 f"{cmd[0]} exited with {result.returncode}: {result.stderr[-2000:]}"
             )
+        if loss_data is not None:
+            warn_lost(loss_data, result.stderr)
         return result.stdout, None
 
     start = time.monotonic()
@@ -139,7 +143,8 @@ def replay(
         cmd.extend(["--symfs", symfs])
     cmd.append("--hide-call-graph" if raw else f"--unwind-style={style}")
     try:
-        out, metrics = run(cmd, env, measure=measure)
+        # The raw replay runs once per recording, before the timed runs.
+        out, metrics = run(cmd, env, measure=measure, loss_data=data if raw else None)
         return parse(out, keep_ip=True, strict=True), metrics
     except (ValueError, RuntimeError) as err:
         raise RuntimeError(f"{label}: {err}") from err
@@ -265,7 +270,7 @@ def check_recording_scenario(data, scenario, raw, rust, ref, libdw, *, allow_rus
     providers = [("Rust", rust), ("C", ref)]
     if libdw is not None:
         providers.append(("libdw", libdw))
-    ok = True
+    ok = check_breakpoints(name, scenario, raw)
     if scenario in SCENARIOS:
         chains = expected_chains(SCENARIOS[scenario])
         for expected in chains:

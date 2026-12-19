@@ -35,6 +35,9 @@ if [ "$SCENARIO" = stack_dump_short ]; then
 		echo "SCENARIO=stack_dump_short requires STACK=4088" >&2
 		exit 2
 	fi
+elif [ "$SCENARIO" = proepi ] || [ "$SCENARIO" = lazy_plt ]; then
+	# All hits can arrive in one burst. These shallow chains fit in 4 KiB.
+	STACK=${STACK:-4096}
 fi
 STACK=${STACK:-65528}
 EVENT=${EVENT:-cycles:u}
@@ -352,15 +355,9 @@ for p in "$@"; do
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
 			;;
 	esac
-	err=$(mktemp)
 	name=$p$suffix
-	if ! record_workload "$RECORD_PERF" record -q "${event_args[@]}" --call-graph "dwarf,$STACK" \
-		"${record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}" 2>"$err"; then
-		cat "$err" >&2
-		rm -f "$err"
-		exit 1
-	fi
-	rm -f "$err"
+	record_workload "$RECORD_PERF" record -q "${event_args[@]}" --call-graph "dwarf,$STACK" \
+		"${record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}"
 done
 
 data=()

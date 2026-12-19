@@ -744,6 +744,37 @@ else:
         result = self.replay_scenario("reg_ra", sampled, leaf, full, option)
         self.assertEqual(result.returncode, 2)
 
+    def test_loss_warnings_are_shown_once_per_file(self):
+        self.perf.write_text(self.perf.read_text() + """
+print('Processed 113 events and lost 1 chunks!', file=sys.stderr)
+print('Processed 24 samples and lost 70.83%!', file=sys.stderr)
+""")
+        # A loss notice fails a scenario run, but is only shown once.
+        stderr = self.compare(
+            "--scenario", "reg_ra", "prog.data", "other.data", write=True, code=1
+        )
+        for data in ("prog.data", "other.data"):
+            self.assertEqual(stderr.count(f"{data}: Processed 113 events and lost 1 chunks!"), 1)
+            self.assertEqual(stderr.count(f"{data}: Processed 24 samples and lost 70.83%!"), 1)
+
+    def test_proepi_requires_all_hits_but_only_reports_callers(self):
+        lines = [
+            f"123 {i}.0:    401000 {leaf} (prog)"
+            for i, leaf in enumerate(("nocfi_pro_mid", "nocfi_epi_add", "nocfi_epi_pop") * 8)
+        ]
+        all_hits = "\n".join(lines)
+        partial = "\n".join(lines[1:])
+        full = self.replay_scenario("proepi", all_hits, all_hits, all_hits)
+        self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
+        self.assertIn("8 sample(s) in nocfi_pro_mid", full.stdout)
+        self.assertIn("call_with_zero_rbp 0/8", full.stdout)
+        lost = self.replay_scenario("proepi", partial, partial, partial)
+        self.assertEqual(lost.returncode, 1)
+        self.assertIn("nocfi_pro_mid breakpoint hits: expected 8, got 7", lost.stdout)
+        skipped = self.replay_scenario("proepi", all_hits, partial, all_hits)
+        self.assertEqual(skipped.returncode, 1)
+        self.assertIn("libunwind: 1 missing, 0 extra breakpoint samples", skipped.stdout)
+
     def test_unparsed_frame_fails_scenario_checks(self):
         # The line without a parenthesized DSO stays in the chain as
         # <unparsed>. The landmarks around it are all present, so only the
@@ -752,19 +783,19 @@ else:
             "#!/usr/bin/env python3\n"
             "import sys\n"
             "if '--hide-call-graph' in sys.argv:\n"
-            "    print('123 1.0:    401000 nocfi_epi_add (/tmp/prog)')\n"
-            "    print('123 2.0:    402000 nocfi_epi_pop (/tmp/prog)')\n"
+            "    print('123 1.0:    401000 spin (/tmp/prog)')\n"
+            "    print('123 2.0:    402000 spin (/tmp/prog)')\n"
             "    sys.exit(0)\n"
             "print('123 1.0:')\n"
-            "print('    401000 nocfi_epi_add (/tmp/prog)')\n"
+            "print('    401000 spin (/tmp/prog)')\n"
             "print('    401080 mystery')\n"
-            "print('    401100 call_with_zero_rbp (/tmp/prog)')\n"
-            "print('    401200 scenario_proepi (/tmp/prog)')\n"
+            "print('    401100 sig_handler (/tmp/prog)')\n"
+            "print('    401200 scenario_signal (/tmp/prog)')\n"
             "print('    401300 main (/tmp/prog)')\n"
             "print('123 2.0:')\n"
-            "print('    402000 nocfi_epi_pop (/tmp/prog)')\n"
-            "print('    402100 call_with_zero_rbp (/tmp/prog)')\n"
-            "print('    402200 scenario_proepi (/tmp/prog)')\n"
+            "print('    402000 spin (/tmp/prog)')\n"
+            "print('    402100 sig_handler (/tmp/prog)')\n"
+            "print('    402200 scenario_signal (/tmp/prog)')\n"
             "print('    402300 main (/tmp/prog)')\n"
         )
         cmd = [
@@ -775,7 +806,7 @@ else:
             "prog.data",
         ]
         res = subprocess.run(
-            [*cmd[:-1], "--scenario", "proepi", cmd[-1]], capture_output=True, text=True
+            [*cmd[:-1], "--scenario", "c_signal", cmd[-1]], capture_output=True, text=True
         )
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("prog libunwind: 1 <unparsed> frame(s)", res.stdout)

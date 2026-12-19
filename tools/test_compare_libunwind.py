@@ -68,7 +68,12 @@ if data == "none":
     sys.exit(0)
 if (data == "missing_ref" and not rust) or (data == "missing_dw" and libdw):
     sys.exit(0)
-for i in range(3 if data == "extra_dw" and libdw else 2):
+count = 3 if data == "extra_dw" and libdw else 2
+if data in ("entry", "entry_bogus"):
+    count = 1
+if data == "loss":
+    print("Processed 3 samples and lost 33.33%!", file=sys.stderr)
+for i in range(count):
     if i and data == "missing" and not raw:
         continue
     print("123 1.234567890:")
@@ -213,15 +218,24 @@ echo "libunwind-x86_64.so.11 => $(dirname "$0")/ref/libunwind-x86_64.so.11 (0x12
         args = ("--with-libdw", "--scenario", "entry_start")
         ok = self.replay("entry", extra=args)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        self.assertIn("entry libdw: 2/2 chains matched", ok.stdout)
+        self.assertIn("entry libdw: 1/1 chains matched", ok.stdout)
 
         bogus = self.replay("entry_bogus", extra=args)
         self.assertEqual(bogus.returncode, 1)
-        self.assertIn("entry_bogus libdw: 0/2 chains matched", bogus.stdout)
+        self.assertIn("entry_bogus libdw: 0/1 chains matched", bogus.stdout)
+
+        extra = self.replay("entry_extra", extra=args)
+        self.assertEqual(extra.returncode, 1)
+        self.assertIn("_start breakpoint hits: expected 1, got 2", extra.stdout)
 
         unchecked = self.replay("entry")
         self.assertEqual(unchecked.returncode, 1)
         self.assertIn("recovered no callers", unchecked.stderr)
+
+    def test_loss_warning_for_each_recording_only_once(self):
+        result = self.replay("loss", extra=("--with-libdw", "--bench"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr.count("loss: Processed 3 samples and lost 33.33%!"), 1)
 
     def test_inline_scenario_replays_with_inline_expansion(self):
         result = self.replay("inline", extra=("--with-libdw", "--scenario", "cpp_inlines"))
