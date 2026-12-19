@@ -1712,3 +1712,41 @@ Further fixtures and tools that could be added.
 - For `c-gcc-O2-fp` and `corner-gcc-O2-fp`, walk `%rbp` through the stack
   dump and require each DWARF chain to contain that walk as a
   subsequence.
+- Promote the SafeStack pair in `experiments/runtime/`. The ordinary
+  Clang build has a 96 KiB frame, so the caller's return address lies past
+  the 65,528-byte stack dump and the chain stops at the leaf. The
+  `-fsanitize=safe-stack` build puts the array on the unsafe stack and
+  the full chain fits in the dump.
+- Add a stack-dump staircase next to `stack_dump` and `stack_dump_short`:
+  three hand-written frames of known size, sampled with an execute
+  breakpoint at the leaf. Sweep `STACK` across each return-address offset
+  and require the chain to grow by exactly one frame at each threshold.
+- Add a recursion mode a few thousand frames deep with a fixed frame
+  size, so the outer callers lie past the stack dump. Check with a
+  dedicated tool that both backends return the same number of repeated
+  frames, that the count fits the dump, and that neither invents `main`.
+  The existing recursion scenarios stop at 20 frames.
+- Name `c-gcc-O2-bolt` in the `c_shlib` and `c_signal` scenarios in
+  `tools/run.sh`. The BOLT binary is built and checked offline, but a
+  recording only gets the agreement comparison, so no chain is checked
+  against ground truth through BOLT's rewritten `.eh_frame`.
+- Move `.debug_frame` into a supplementary file referenced by
+  `.gnu_debugaltlink`, next to the `.gnu_debuglink` split cases. The
+  control has the altlink target missing and must fall back to the
+  remaining CFI instead of failing the replay.
+- Serve a wrong debug file from `tools/debuginfod_server.py`: version B's
+  file for version A's build ID, as in `tools/run-stale-buildid.sh` but
+  through the debuginfod client. Compare the replays per sample with
+  `tools/check_stale_buildid.py`, then replay without the server to check
+  whether the wrong file persists in the build-ID cache.
+- Add a divergence drift audit that records every scenario in
+  `KNOWN_DIVERGENCES` and `EMPTY_CHAIN_DIVERGENCES` and reports which
+  still diverge as documented, which now match ground truth, and which
+  fail both the default and `--expect-current` checks because the shape
+  changed.
+- Add property tests for the `perf script` parser in `tools/compare.py`:
+  generate sample text with a seeded random generator, using symbols and
+  DSO names with nested parentheses, version suffixes, `(deleted)`,
+  kernel addresses and duplicate timestamps. Parsing must not raise, must
+  not drop a recorded sample, and must split symbol from DSO as
+  generated.
