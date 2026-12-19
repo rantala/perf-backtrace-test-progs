@@ -43,7 +43,7 @@ upstream kernel support that is shrinking: an "Odd Fixes" port in
 | `s390` | libunwind, libdw | s390x C workload variants, `edge-s390x`, `edge-s390x-frames` | 31-bit compat user space has been removed upstream |
 | `loongarch` | libunwind, libdw | loongarch64 C workload variants, `edge-loongarch64` | |
 | `powerpc` | libunwind (native builds link ppc64; ppc32 as an extra replay backend), libdw | ppc64le C workload variants, `edge-ppc64le`, `edge-ppc64le-savegpr` | big-endian ppc64 (ELFv1) and ppc32 are not covered |
-| `mips` | libunwind, libdw | none | candidate for C workload variants |
+| `mips` | libunwind, libdw | none | intentionally ignored in this project |
 | `csky` | libdw only | none | not covered: there is no libunwind backend to compare against |
 | `alpha` | kernel saves user registers and stack, perf maps no registers | none | intentionally left out: the port is "Odd Fixes" |
 | `parisc` | kernel saves user registers and stack, perf maps no registers | none | out of scope until perf can unwind it |
@@ -1677,3 +1677,34 @@ Further fixtures and tools that could be added.
 - Record the process entry of a dynamic PIE (the loader's `_start`), of a
   musl program, and the first instruction of a thread after `clone`, next
   to the static glibc `_start` of `tools/run-entry-start.sh`.
+- Promote `experiments/sampling/` to fixtures. The red-zone program saves
+  the return address at `rsp-8` and at `rsp`, sampled from the leaf and
+  from a same-stack signal handler. The `rsp-8` leaf sample is a bounded
+  stop, because the dump cannot contain that slot. The handler sample and
+  the `rsp` sample are exact chains. The syscall-restart program has two
+  live user PCs for one blocked `read`. Each sample's leaf IP must be the
+  one the handler's `ucontext` reports.
+- Add `siglongjmp` off `sigaltstack`. The leaf runs after `sigsetjmp`
+  returns on the main stack. The chain is the `sigsetjmp` caller and
+  `main`, without the handler or its caller. The control is `longjmp` on
+  the same stack through the same functions.
+- Add hand-written CFI for four expression opcodes, each next to a plain
+  `DW_OP_breg` control: `DW_OP_call_frame_cfa` inside a return-address
+  rule, `DW_OP_entry_value` of `%rsp` plus a constant, `DW_OP_stack_value`
+  or `DW_OP_implicit_value` producing the return address as a value, and
+  `DW_OP_convert` as an identity conversion on an otherwise trivial CFA.
+- Add one FDE whose leaf sits in the last of about 4000
+  `DW_CFA_advance_loc` rows, with a one-row control of the same function.
+  `cache-stress` overflows a cache of many FDEs and does not search a
+  long row list.
+- Promote the HotSpot experiment beside `tools/run-v8.sh`. With
+  `PreserveFramePointer`, demand `Chain.spin`, `middle` and `outer` from
+  both backends.
+- Add a CFI-less `rt_sigreturn` trampoline to `edge-loongarch64`, matching
+  `edge-aarch64` and `edge-s390x-frames`.
+- Replay `frame-sframe-mixed` and `frame-sframe-only` with perf's SFrame
+  unwinder when the build has one, expecting `spin`, `middle` and
+  `_start`. Skip the run when it does not.
+- For `c-gcc-O2-fp` and `corner-gcc-O2-fp`, walk `%rbp` through the stack
+  dump and require each DWARF chain to contain that walk as a
+  subsequence.
