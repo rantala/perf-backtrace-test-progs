@@ -1635,13 +1635,17 @@ Use `--symfs DIR` to replay against a saved filesystem, `--buildid-dir DIR` or
 Pass `--with-libdw` to classify every Rust/C difference against `libdw`
 (`Rust==libdw`, `C==libdw`, or `all-differ`), and `--allow-rust-libdw-matches`
 when testing fixtures where the Rust build intentionally fixes a pinned C
-libunwind bug. Pass `--scenario NAME` to check expected chains on every replay.
+libunwind bug. This exception allows a short or empty C chain when Rust
+matches libdw. Every replay must still contain the same sample keys as
+the recorded IPs. Pass `--scenario NAME` to check expected chains on every
+replay.
 
 The comparison checks the full user-space IP, symbol and DSO for every
 frame, including named callers. A separate `--hide-call-graph` pass counts
 samples by TID, nanosecond timestamp and occurrence. Missing or extra
-samples, different chains, failed reports and recordings where either
-run recovers no callers give a nonzero exit status. A scenario whose
+samples and failed reports give a nonzero exit status. By default,
+different chains and recordings where either run recovers no callers
+also fail. A scenario whose
 chains are only the leaf, such as `entry_start`, needs no callers.
 Matching chains can still skip a live frame. Use the
 [scenario checks](#scenario-checks) to verify callers independently.

@@ -66,10 +66,14 @@ if data == "broken" and rust:
     sys.exit("unwind failed")
 if data == "none":
     sys.exit(0)
-for i in range(2):
+if (data == "missing_ref" and not rust) or (data == "missing_dw" and libdw):
+    sys.exit(0)
+for i in range(3 if data == "extra_dw" and libdw else 2):
     if i and data == "missing" and not raw:
         continue
     print("123 1.234567890:")
+    if data == "empty_ref" and not rust:
+        continue
     if i and rust and data == "empty":
         continue
     if data == "inline":
@@ -238,6 +242,18 @@ echo "libunwind-x86_64.so.11 => $(dirname "$0")/ref/libunwind-x86_64.so.11 (0x12
         self.assertEqual(result.returncode, 1)
         self.assertIn("[C==libdw]", result.stdout)
         self.assertIn("C==libdw 1", result.stdout)
+
+    def test_allowed_differences_still_require_all_sample_keys(self):
+        extra = ("--with-libdw", "--allow-rust-libdw-matches")
+        for data in ("missing_ref", "missing_dw", "extra_dw"):
+            with self.subTest(data=data):
+                result = self.replay(data, extra=extra)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("[unpaired]", result.stdout)
+                self.assertIn("<missing sample>", result.stdout)
+        result = self.replay("empty_ref", extra=extra)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("C:     <empty>", result.stdout)
 
     def test_report_comparison_and_bench_and_buildid_dir(self):
         ok = self.replay(

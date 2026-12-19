@@ -193,43 +193,35 @@ def compare(
     all_differ = 0
     disallowed = 0
 
-    for key in sorted(raw.keys() | rust.keys() | ref.keys()):
-        if key in raw and key in rust and key in ref and rust[key] == ref[key]:
+    keys = raw.keys() | rust.keys() | ref.keys()
+    if libdw is not None:
+        keys.update(libdw)
+    for key in sorted(keys):
+        paired = key in raw and key in rust and key in ref and (libdw is None or key in libdw)
+        if paired and rust[key] == ref[key]:
             continue
         mismatches += 1
-        rust_eq_dw = (
-            libdw is not None
-            and key in raw
-            and key in rust
-            and key in libdw
-            and rust[key] == libdw[key]
-        )
-        ref_eq_dw = (
-            libdw is not None
-            and key in raw
-            and key in ref
-            and key in libdw
-            and ref[key] == libdw[key]
-        )
-        if libdw is not None:
-            if rust_eq_dw:
+        # A known C unwinder bug can explain a different chain, never a
+        # missing sample. Only classify differences between paired chains.
+        allowed = False
+        tag = ""
+        if not paired:
+            tag = " [unpaired]"
+        elif libdw is not None:
+            if rust[key] == libdw[key]:
                 rust_matches_dw += 1
-            elif ref_eq_dw:
+                tag = " [Rust==libdw]"
+                allowed = allow_rust_libdw_matches
+            elif ref[key] == libdw[key]:
                 ref_matches_dw += 1
+                tag = " [C==libdw]"
             else:
                 all_differ += 1
-        if not (allow_rust_libdw_matches and rust_eq_dw):
+                tag = " [all differ]"
+        if not allowed:
             disallowed += 1
         if mismatches <= examples:
             tid, timestamp, occurrence = key
-            tag = ""
-            if libdw is not None:
-                if rust_eq_dw:
-                    tag = " [Rust==libdw]"
-                elif ref_eq_dw:
-                    tag = " [C==libdw]"
-                else:
-                    tag = " [all differ]"
             print(f"{data}: TID {tid} at {timestamp}, occurrence {occurrence + 1}{tag}")
             if key not in raw:
                 print("  no corresponding raw sample")
@@ -259,19 +251,10 @@ def compare(
         ]
         if parts:
             print(f"  bench: {'; '.join(parts)}")
-    if require_callers and (
-        not rust_callers
-        or (
-            not ref_callers
-            and not (
-                allow_rust_libdw_matches
-                and libdw is not None
-                and sum(len(chain) > 1 for chain in libdw.values()) > 0
-                and raw.keys() <= rust.keys()
-                and disallowed == 0
-            )
-        )
-    ):
+    # If C has no callers, every recovered Rust caller must have matched
+    # libdw in an explicitly allowed difference above.
+    allow_early_stop = allow_rust_libdw_matches and rust_matches_dw > 0 and not disallowed
+    if require_callers and (not rust_callers or (not ref_callers and not allow_early_stop)):
         print(f"{data}: at least one replay recovered no callers", file=sys.stderr)
         return False
     return disallowed == 0
