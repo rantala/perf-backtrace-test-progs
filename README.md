@@ -111,7 +111,7 @@ kinds of check:
 - Landmarks: the report counts how many samples reach each expected
   caller in order, allowing other frames in between. `cache_stress`,
   `coroutine_migrate`, `cpp_inlines`, `ffi_sysv`, `ffi_win64`,
-  `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`,
+  `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`, `plain_dso`,
   `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested` and
   `vdso_syscall` fail when a backend misses the last landmark in any
   sample. The other landmark scenarios only report the counts.
@@ -270,7 +270,7 @@ individual case.
 | `second-rx-{segment,control}` | non-PIE workload with its hot leaf in a second distant RX `PT_LOAD` segment vs contiguous text control |
 | `cache-stress` | generated workload calling 300 distinct functions in round-robin order (`tools/gen_cache_stress.py`) to exceed 128-slot CFI caches |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle, unmapped return address, and FDE with no CFA rule (`missing_cfa`) |
-| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, two simultaneously mapped copies of `libplugin.so`, and an explicit `newline_dso` scenario with a space and newline in the DSO filename |
+| `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, two simultaneously mapped copies of `libplugin.so`, and the `newline_dso` and `plain_dso` filename cases |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
 | `eh-hdr-{control,unsorted,short,long}` | non-PIE `mixed_cfi` program with an intact `.eh_frame_hdr` table, or with the table patched to be unsorted, to leave out the last FDE, or to count entries past its end |
@@ -370,6 +370,21 @@ SCENARIO=proepi tools/run.sh fallback-edge
 SCENARIO=lazy_plt tools/run.sh fallback-edge
 SCENARIO=vsyscall tools/run.sh fallback-edge
 ```
+
+#### DSO filenames
+
+```sh
+make bin/dynamic-corner
+SCENARIO=plain_dso tools/run.sh dynamic-corner
+SCENARIO=newline_dso tools/run.sh dynamic-corner
+```
+
+Both cases require `spin -> dl_cb -> plugin_run -> scenario_newline_dso
+-> main` in order. The same plugin has a plain filename in `plain_dso`
+and a space and newline in its name in `newline_dso`. The latter splits
+the frame across two lines of `perf script` output. Each recording keeps
+its own copy in a directory under `DATA`. Leave it at the recorded path
+for replay with `NORECORD=1`.
 
 #### Post-`exec`, second RX segment, stale build-IDs, and `_start` entry
 

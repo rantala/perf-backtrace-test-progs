@@ -230,6 +230,7 @@ SCENARIOS = {
     ),
 }
 IFUNC_RESOLVER = ("ifunc_target", "ifunc_resolver", "ifunc_resolver (inlined)")
+PLUGIN_CHAIN = ("spin", "dl_cb", "plugin_run", "scenario_newline_dso", "main")
 LANDMARK_SCENARIOS = {
     "second_rx": ("phase_b_leaf", "after_main_caller", "main"),
     # The IFUNC symbol's value is its resolver's address, so perf names the
@@ -254,7 +255,8 @@ LANDMARK_SCENARIOS = {
         ("nocfi_epi_pop", "call_with_zero_rbp", "scenario_proepi", "main"),
     ),
     "vsyscall": ("[unknown]", "call_vsyscall_zero_rbp", "scenario_vsyscall", "main"),
-    "newline_dso": ("spin", "scenario_newline_dso", "main"),
+    "newline_dso": PLUGIN_CHAIN,
+    "plain_dso": PLUGIN_CHAIN,
     "cache_stress": ("stress_leaf", "stress_dispatch", "main"),
     "ffi_win64": ("ffi_spin", "ffi_handler", "ms_host", "matrix_outer", "main"),
     "ffi_sysv": ("ffi_spin", "ffi_handler", "sysv_host", "matrix_outer", "main"),
@@ -381,7 +383,11 @@ def parse(text, *, keep_ip=False, strict=False):
     samples = {}
     occurrences = collections.Counter()
     frames = None
-    for line in text.splitlines() + [""]:
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
         m = HEAD_RE.match(line)
         if m:
             key = m.groups()
@@ -392,7 +398,21 @@ def parse(text, *, keep_ip=False, strict=False):
             if not line.strip():
                 continue
         fields = None
-        if m := FRAME_RE.match(line):
+        m = FRAME_RE.match(line)
+        if not m and UNPARSED_RE.match(line) and " (" in line:
+            # perf prints embedded newlines in filenames literally. Only
+            # consume a continuation if it completes the DSO before the
+            # next frame, blank separator or sample header.
+            for end in range(index, len(lines)):
+                tail = lines[end]
+                if not tail.strip() or HEAD_RE.match(tail) or UNPARSED_RE.match(tail):
+                    break
+                if tail.endswith(")"):
+                    m = FRAME_RE.match(line + "\n" + "\n".join(lines[index:end + 1]))
+                    if m:
+                        index = end + 1
+                        break
+        if m:
             fields = m.groups()
         elif not strict and (m := UNPARSED_RE.match(line)):
             # Keep a frame whose symbol and DSO cannot be told apart, with
@@ -824,6 +844,7 @@ def main():
                         "cpp_inlines",
                         "cache_stress",
                         "newline_dso",
+                        "plain_dso",
                         "ifunc_lazy",
                         "ifunc_eager",
                         "shstk_signal",

@@ -25,6 +25,21 @@ from compare import (
 
 
 class CompareTest(unittest.TestCase):
+    def test_newline_in_dso_preserves_the_frame_and_next_caller(self):
+        for header in ("123 1.0:", "123 1.0:\n"):
+            text = header + "    401000 plugin_run (/tmp/lib plugin\nname.so)\n    401010 main (prog)"
+            self.assertEqual(parse(text, strict=True, keep_ip=True)[("123", "1.0", 0)], [
+                ("plugin_run", "/tmp/lib plugin\nname.so", 0x401000),
+                ("main", "prog", 0x401010),
+            ])
+
+    def test_incomplete_dso_stops_at_frame_or_sample_boundary(self):
+        for tail in ("    401010 main (prog)", "123 2.0:    401010 main (prog)", "", "    401010 broken"):
+            text = "123 1.0:\n    401000 plugin_run (/tmp/lib\n" + tail + "\nname.so)"
+            self.assertEqual(parse(text)[("123", "1.0", 0)][0][0], UNPARSED)
+            with self.assertRaises(ValueError):
+                parse(text, strict=True)
+
     def test_go_preemption_landmarks_accept_both_assembly_symbol_spellings(self):
         for symbol in ("runtime.asyncPreempt", "runtime.sigtramp"):
             for suffix in ("", ".abi0"):
@@ -666,7 +681,7 @@ else:
         sampled = "123 1.0:    401000 spin (prog)\n123 2.0:    401000 spin"
         for scenario, callers in (
             ("reg_ra", ("cfi_reg_ra", "main")),
-            ("newline_dso", ("scenario_newline_dso", "main")),
+            ("newline_dso", ("dl_cb", "plugin_run", "scenario_newline_dso", "main")),
             ("stack_over", ()),
         ):
             with self.subTest(scenario=scenario):
@@ -676,6 +691,14 @@ else:
                 result = self.replay_scenario(scenario, sampled, chain, chain)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("prog sample IPs: 1 <unparsed> frame(s)", result.stdout)
+
+    def test_dso_name_scenarios_require_the_plugin_frame(self):
+        sampled = "123 1.0:    401000 spin (prog)"
+        chain = sampled + "\n    401010 dl_cb (prog)\n    401020 scenario_newline_dso (prog)\n    401030 main (prog)"
+        for scenario in ("plain_dso", "newline_dso"):
+            result = self.replay_scenario(scenario, sampled, chain, chain)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("plugin_run 0/1", result.stdout)
 
     def test_empty_override_requires_a_present_sample(self):
         sampled = "123 1.0:    401000 spin (prog)"

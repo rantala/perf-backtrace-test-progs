@@ -30,6 +30,8 @@ if argv and argv[0] == "record":
 data = argv[argv.index("-i") + 1] if "-i" in argv else ""
 if "stack_dump_short" in data:
     samples = [(1, ("stack_dump_leaf",))]
+elif "dynamic-corner." in data:
+    samples = [(1, ("spin", "dl_cb", "plugin_run", "scenario_newline_dso", "main"))]
 elif "proepi" in data:
     samples = [
         (1, ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main")),
@@ -68,7 +70,7 @@ class RunShTest(unittest.TestCase):
         src.write_text("int main(void) { return 0; }\n")
         prog = self.root / "bin" / "prog"
         subprocess.run(["cc", "-O2", "-o", str(prog), str(src)], check=True)
-        for name in ("cfi-edge", "fallback-edge"):
+        for name in ("cfi-edge", "fallback-edge", "dynamic-corner"):
             shutil.copy(prog, self.root / "bin" / name)
         foreign = bytearray(prog.read_bytes())
         # Pick an e_machine different from the native compiler's output.
@@ -124,6 +126,16 @@ class RunShTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         (record,) = self.records()
         self.assertEqual(self.workload(record), [self.interp, "bin/prog", "7"])
+
+    def test_dso_runs_keep_a_separate_directory_per_recording(self):
+        for scenario in ("plain_dso", "newline_dso", "newline_dso"):
+            out = self.run_sh("dynamic-corner", SCENARIO=scenario, ROUNDS="3")
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            args = self.workload(self.records()[-1])
+            self.assertEqual(args[:-1], ["bin/dynamic-corner", "3", scenario])
+            self.assertEqual(Path(args[-1]).parent, self.root / "data")
+            self.assertTrue(Path(args[-1]).is_dir())
+        self.assertEqual(len({record[-1] for record in self.records()}), 3)
 
     def test_loader_is_kept_for_fallback_edge_proepi(self):
         out = self.run_sh("fallback-edge", LOADER="1", SCENARIO="proepi")

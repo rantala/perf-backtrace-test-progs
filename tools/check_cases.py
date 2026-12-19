@@ -1338,8 +1338,15 @@ def main():
             f"{align8}: malformed 8-byte build-ID note: {notes.stderr.strip()}",
         )
 
-    res = subprocess.run([args.bin / "dynamic-corner", "1", "newline_dso"], capture_output=True, text=True)
-    check(res.returncode == 0, f"dynamic-corner newline_dso: {res.stderr.strip()}")
+    dynamic = args.bin / "dynamic-corner"
+    check(unwind_pc(dynamic, "dl_cb") is not None, f"{dynamic}: dl_cb must call spin")
+    for mode, name in (("plain_dso", "libplugin.so"), ("newline_dso", "lib plugin\nname.so")):
+        with tempfile.TemporaryDirectory() as directory:
+            res = subprocess.run([dynamic, "2", mode, directory], capture_output=True, text=True)
+            check(res.returncode == 0, f"{dynamic} {mode}: {res.stderr.strip()}")
+            plugin = Path(directory) / name
+            check(plugin.is_file() and plugin.read_bytes() == (args.bin / "libplugin-a.so").read_bytes(),
+                  f"{dynamic} {mode}: missing or incorrect replay file {name!r}")
 
     stress = args.bin / "cache-stress"
     stress_syms = subprocess.check_output(["readelf", "-Ws", stress], text=True)

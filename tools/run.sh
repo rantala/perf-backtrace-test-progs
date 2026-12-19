@@ -119,7 +119,7 @@ if [ -n "$SCENARIO" ]; then
 			sig-nested:sig_nested | sig-nested:swapcontext | \
 			sig-nested:siglongjmp | sig-nested:siglongjmp_same | \
 			libgcc-unwind:unwind_backtrace | libgcc-unwind:unwind_search | \
-			dynamic-corner:newline_dso | cache-stress:cache_stress | \
+			dynamic-corner:newline_dso | dynamic-corner:plain_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			haskell:ghc_stack | swift-async:swift_async | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
@@ -267,6 +267,13 @@ for p in "$@"; do
 	case $p in
 		namespace-hops) event_args+=(-k mono) ;;
 		ffi-callback) ;;
+		dynamic-corner)
+			if [ -n "$SCENARIO" ]; then
+				# Keep the plugin at the path recorded in the mmap events.
+				plugin_dir=$(mktemp -d -- "$(realpath -- "$DATA")/$p$suffix.XXXXXX")
+				workload+=("$SCENARIO" "$plugin_dir")
+			fi
+			;;
 		go-preempt)
 			# Stop at every preemption with execute breakpoints instead of sampling.
 			event_args=(-c 1)
