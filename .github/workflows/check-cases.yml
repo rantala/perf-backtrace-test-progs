@@ -14,9 +14,12 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential gcc-multilib libffi-dev \
-            clang lld llvm bolt-21 libclang-rt-21-dev python3 git ca-certificates
+            clang lld llvm bolt-21 libclang-rt-21-dev python3 git ca-certificates shellcheck
       - uses: actions/checkout@v4
       - run: |
           make -j2 LLVM_BOLT=llvm-bolt-21 check-cases check-bolt check-arch-edges \
             check-more-edges check-m32-cases
       - run: python3 -m unittest discover -s tools
+      # ShellCheck 0.11 on Ubuntu 26.04; the SC2329 disables in tools/*.sh
+      # require ShellCheck 0.10 or newer.
+      - run: shellcheck tools/*.sh

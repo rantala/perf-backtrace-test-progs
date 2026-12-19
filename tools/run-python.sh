@@ -46,7 +46,7 @@ echo "CPython recording directory: $run_dir"
 cp -- "$source_dir/workload.py" "$run_dir/workload.py"
 (
 	cd "$run_dir"
-	# shellcheck disable=SC2317  # Called by the EXIT trap.
+	# shellcheck disable=SC2317,SC2329  # Called by the EXIT trap.
 	cleanup_marker() {
 		local dump marker
 		for dump in "$PWD"/jit-*.dump; do

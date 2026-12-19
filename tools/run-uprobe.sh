@@ -28,6 +28,7 @@ read -ra probe_cmd <<<"$PROBE_PERF"
 # Remove only the events this run added. The default group name includes
 # the shell's PID, so concurrent runs and existing probes are left alone.
 added=()
+# shellcheck disable=SC2329  # Called by the EXIT trap.
 cleanup() {
 	local event
 	for event in "${added[@]}"; do

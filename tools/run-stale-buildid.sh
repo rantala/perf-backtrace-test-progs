@@ -59,6 +59,7 @@ EOF
 	"$OBJCOPY" --only-keep-debug "$outdir/libwork-stale.so" "$outdir/libwork-stale.so.debug"
 	"$OBJCOPY" --strip-debug --add-gnu-debuglink="$outdir/libwork-stale.so.debug" "$outdir/libwork-stale.so"
 
+	# shellcheck disable=SC2016  # $ORIGIN is for the linker, not the shell.
 	"$CC" -O2 -g -fno-asynchronous-unwind-tables -fno-unwind-tables \
 		-pthread -Wl,--build-id=sha1 -o "$outdir/workload" \
 		src/c/workload.c -x c - -L"$outdir" -l:libwork-stale.so -Wl,-rpath,'$ORIGIN' <<EOF

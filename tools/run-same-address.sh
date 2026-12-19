@@ -9,6 +9,7 @@ DATA=${DATA:-data}
 mkdir -p -- "$DATA"
 out=$(mktemp -d -- "$DATA/same-address.XXXXXX")
 echo "Recording in $out"
+# shellcheck disable=SC2016  # The recorded shell expands $1, $2 and $!.
 "${RECORD_PERF:-$PERF}" record -q -e "${EVENT:-cycles:u}" -F "${FREQ:-997}" \
 	--call-graph "dwarf,${STACK:-65528}" -o "$out/perf.data" -- bash -c '
 	bin/same-address-a "$2" > "$1/a.range" &
