@@ -205,20 +205,9 @@ echo
 echo "=== Replay without debuginfod (explicit libdw) ==="
 libdw_cfg="$dir/libdw.perfconfig"
 printf '[unwind]\n\tstyle = libdw\n' > "$libdw_cfg"
-off_raw=$(env DEBUGINFOD_URLS="" PERF_CONFIG="$libdw_cfg" \
-	"$PERF" --buildid-dir "$dir/bid-off" script -i "$dir/off.data" --no-inline -F ip,sym,dso)
-off_workload_hits=$(awk '/\((.*\/)?(c-debuginfod|libwork-debuginfod\.so)\)$/{n++} END{print n+0}' <<<"$off_raw")
-if [ "$off_workload_hits" -eq 0 ]; then
-	echo "control recording had no samples mapped in c-debuginfod or libwork-debuginfod.so" >&2
-	exit 1
-fi
-off_chains=$(awk '/^$/{if(s)print s;s="";next} /^\t/{s=(s?s" < ":"")$2}' <<<"$off_raw")
-printf '%s\n' "$off_chains" | sort | uniq -c | sort -rn | awk 'NR <= 5'
-echo "control workload-mapped frames: $off_workload_hits"
-if grep -qE '\b(shlib_cb|lib_inner|lib_outer|scenario_shlib)\b' <<<"$off_chains"; then
-	echo "control replay unexpectedly recovered stripped workload callers without debuginfod" >&2
-	exit 1
-fi
+env DEBUGINFOD_URLS="" PERF_CONFIG="$libdw_cfg" \
+	"$PERF" --buildid-dir "$dir/bid-off" script -i "$dir/off.data" --ns --no-inline \
+	-F tid,time,ip,sym,dso | python3 tools/check_debuginfod.py
 
 echo
 echo "=== Replay with debuginfod (--buildid-dir $dir/bid-on) ==="
