@@ -2,12 +2,16 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 # LoongArch LP64. $r1 is ra and $r3 is the default CFA register. The
 # wrapper saves both ra and fp, then clears fp, and has no CFI.
+# la_frame: _start -> la_frame -> spin
+# Spell out the entire initial CFA rule with both GNU as and Clang.
 
 .text
 .globl _start
 .type _start, @function
 _start:
-.cfi_startproc
+.cfi_startproc simple
+	.cfi_return_column $r1
+	.cfi_def_cfa $r3, 0
 	.cfi_undefined $r1
 	li.d $a0, 200000000
 	bl la_frame
@@ -33,7 +37,9 @@ la_frame:
 .globl spin
 .type spin, @function
 spin:
-.cfi_startproc
+.cfi_startproc simple
+	.cfi_return_column $r1
+	.cfi_def_cfa $r3, 0
 	addi.d $a0, $a0, -1
 	bnez $a0, spin
 	ret
