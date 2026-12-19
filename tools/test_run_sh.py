@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+STUB_PERF = """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+if argv and argv[0] == "record":
+    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps(argv) + "\\n")
+    out = argv[argv.index("-o") + 1]
+    Path(out).touch()
+    sys.exit(0)
+
+data = argv[argv.index("-i") + 1] if "-i" in argv else ""
+if "stack_dump_short" in data:
+    samples = [(1, ("stack_dump_leaf",))]
+elif "proepi" in data:
+    samples = [
+        (1, ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main")),
+        (2, ("nocfi_epi_pop", "call_with_zero_rbp", "scenario_proepi", "main")),
+    ]
+else:
+    samples = [(1, ("spin", "main"))]
+for tick, chain in samples:
+    stamp = f"1.{tick:09d}"
+    if "--hide-call-graph" in argv:
+        print(f"123 {stamp}:    401000 {chain[0]} (/tmp/prog)")
+    else:
+        print(f"123 {stamp}:")
+        for i, symbol in enumerate(chain):
+            print(f"    {0x401000 + 0x100 * i:x} {symbol} (/tmp/prog)")
+"""
+
+STUB_NM = """#!/bin/sh
+for sym in nocfi_pro_mid nocfi_epi_add nocfi_epi_pop; do
+\techo "0000000000401000 T $sym"
+done
+"""
+
+
+@unittest.skipUnless(shutil.which("cc") and shutil.which("readelf"), "needs cc and readelf")
+class RunShTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "tools").mkdir()
+        (self.root / "bin").mkdir()
+        for name in ("run.sh", "compare.py"):
+            (self.root / "tools" / name).symlink_to(ROOT / "tools" / name)
+        src = self.root / "prog.c"
+        src.write_text("int main(void) { return 0; }\n")
+        prog = self.root / "bin" / "prog"
+        subprocess.run(["cc", "-O2", "-o", str(prog), str(src)], check=True)
+        for name in ("cfi-edge", "fallback-edge"):
+            shutil.copy(prog, self.root / "bin" / name)
+        foreign = bytearray(prog.read_bytes())
+        # Pick an e_machine different from the native compiler's output.
+        machine = int.from_bytes(foreign[18:20], sys.byteorder)
+        other = 62 if machine == 183 else 183  # EM_X86_64 or EM_AARCH64
+        foreign[18:20] = other.to_bytes(2, sys.byteorder)
+        (self.root / "bin" / "foreign-prog").write_bytes(bytes(foreign))
+        stubbin = self.root / "stubbin"
+        stubbin.mkdir()
+        self.perf = stubbin / "perf"
+        self.perf.write_text(STUB_PERF)
+        nm = stubbin / "nm"
+        nm.write_text(STUB_NM)
+        for path in (self.perf, nm):
+            path.chmod(0o755)
+        self.log = self.root / "record.log"
+        out = subprocess.run(
+            ["readelf", "-l", str(prog)], capture_output=True, text=True, check=True,
+            env=dict(os.environ, LC_ALL="C"),
+        ).stdout
+        self.interp = re.search(r"Requesting program interpreter: (.*)\]", out).group(1)
+
+    def run_sh(self, *args, **env):
+        # Keep the caller's recording options out of default-value tests.
+        full_env = dict(
+            LC_ALL="C",
+            PERF=str(self.perf),
+            RECORD_PERF=str(self.perf),
+            DATA="data",
+            STUB_LOG=str(self.log),
+            PATH=f"{self.perf.parent}{os.pathsep}{os.environ['PATH']}",
+            **env,
+        )
+        return subprocess.run(
+            ["bash", "tools/run.sh", *args],
+            cwd=self.root,
+            env=full_env,
+            capture_output=True,
+            text=True,
+        )
+
+    def records(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    @staticmethod
+    def workload(record):
+        return record[record.index("--") + 1:]
+
+    def test_loader_prefixes_the_workload(self):
+        out = self.run_sh("prog", LOADER="1", ROUNDS="7")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        (record,) = self.records()
+        self.assertEqual(self.workload(record), [self.interp, "bin/prog", "7"])
+
+    def test_loader_is_kept_for_fallback_edge_proepi(self):
+        out = self.run_sh("fallback-edge", LOADER="1", SCENARIO="proepi")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        (record,) = self.records()
+        self.assertEqual(
+            self.workload(record), [self.interp, "bin/fallback-edge", "8", "proepi"]
+        )
+        self.assertEqual(record.count("-e"), 3)
+
+    def test_stack_dump_short_defaults_to_a_4088_byte_dump(self):
+        out = self.run_sh("cfi-edge", SCENARIO="stack_dump_short")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        (record,) = self.records()
+        self.assertIn("dwarf,4088", record)
+        out = self.run_sh("cfi-edge", SCENARIO="stack_dump_short", STACK="8192")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("requires STACK=4088", out.stderr)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_unknown_scenario_is_rejected_before_recording(self):
+        out = self.run_sh("prog", SCENARIO="no_such_scenario")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("Unknown chain check for prog: no_such_scenario", out.stderr)
+        self.assertEqual(self.records(), [])
+
+    def test_default_discovery_skips_foreign_architecture_programs(self):
+        out = self.run_sh()
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        recorded = {self.workload(record)[0] for record in self.records()}
+        self.assertIn("bin/prog", recorded)
+        self.assertNotIn("bin/foreign-prog", recorded)
+        self.assertIn("Skipping 1 program(s) built for another architecture", out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1659,9 +1659,6 @@ Further fixtures and tools that could be added.
 - Run `tools/check_branches.py` on hardware with branch stack sampling to
   confirm that real records never leave a sample's `brstack` and
   `brstacksym` entries unpaired.
-- Test `tools/run.sh` with a stub `RECORD_PERF` that logs its arguments:
-  the `LOADER=1` prefix, the `STACK` default of `stack_dump_short`, the
-  default program discovery and the rejection of unknown scenarios.
 - Add a `dynamic-corner` scenario next to `newline_dso` that loads a
   library from a directory with parentheses in its name, balanced and
   unbalanced, to check the frame parser on real `perf script` output.
