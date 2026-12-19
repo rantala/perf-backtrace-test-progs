@@ -677,6 +677,28 @@ else:
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("prog sample IPs: 1 <unparsed> frame(s)", result.stdout)
 
+    def test_empty_override_requires_a_present_sample(self):
+        sampled = "123 1.0:    401000 spin (prog)"
+        dw = "123 1.0:\n    401000 spin (prog)\n    401010 cfi_expr_stack_mid (prog)\n    401020 main (prog)"
+        for lu, code in (("123 1.0:", 0), ("", 1)):
+            with self.subTest(libunwind=lu):
+                result = self.replay_scenario("stack_mid", sampled, lu, dw, "--expect-current")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                if code:
+                    self.assertIn("missing 1 sample(s) from libunwind", result.stdout)
+
+    def test_dso_reuse_only_pins_the_second_stop(self):
+        sampled = "123 1.0:    401000 reuse_spin_a (a)\n123 2.0:    401000 reuse_spin_b (b)"
+        a = "123 1.0:\n    401000 reuse_spin_a (a)\n    401010 reuse_entry_a (a)\n"
+        b = "123 2.0:\n    401000 reuse_spin_b (b)\n    401010 reuse_entry_b (b)\n"
+        callers = "    402000 run_phase (prog)\n    402010 main (prog)\n    402020 _start (prog)\n"
+        full = a + callers + b + callers
+        for dw, code in ((a + callers + b, 0), (a + b, 1), (full, 1)):
+            with self.subTest(libdw=dw):
+                result = self.replay_scenario("dso_reuse", sampled, full, dw, "--expect-current")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertEqual(self.replay_scenario("dso_reuse", sampled, full, full).returncode, 0)
+
     def test_debuginfod_allows_only_the_leaf_libunwind_stop(self):
         sampled = "123 1.0:    401000 spin (prog)"
         leaf = "123 1.0:\n    401000 spin (prog)\n"

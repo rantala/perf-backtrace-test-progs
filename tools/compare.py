@@ -331,7 +331,8 @@ KNOWN_DIVERGENCES = {
     "ebp_zero_outer": {"libdw": ("spin", "x86_ebp_zero_outer")},
     "ppc_local": {"libdw": ("spin", "ppc_backchain", "ppc_backchain", "ppc_entry", "_start")},
     "noncontig_dso": {"libdw": ("noncontig_far_leaf",)},
-    "dso_reuse": {"libdw": (("reuse_spin_a", "reuse_entry_a", "run_phase", "main"), ("reuse_spin_b", "reuse_entry_b"))},
+    # Only phase B stops early. Phase A can have startup frames after main.
+    "dso_reuse": {"libdw": {"reuse_spin_b": ("reuse_spin_b", "reuse_entry_b")}},
     "val_expr_reg_opreg": {"libunwind": ()},
     "reg_chain": {"libunwind": ()},
     # libdw follows the startup CFI and reports argc as a return address.
@@ -453,9 +454,13 @@ def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=No
 
     matched = 0
     stopped = 0
+    missing = 0
     example = None
     for key in keys:
-        chain = samples.get(key, [])
+        if key not in samples:
+            missing += 1
+            continue
+        chain = samples[key]
         prefix = tuple(frame[0] for frame in (chain if exact else chain[: len(expected)]))
         if prefix == expected:
             matched += 1
@@ -468,6 +473,8 @@ def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=No
             example = chain
     extra = f", {stopped} stopped early" if stopped else ""
     print(f"{name} {style}: {matched}/{len(keys)} chains matched{extra}")
+    if missing:
+        print(f"  missing {missing} sample(s) from {style} output")
     if example is not None:
         print(f"  expected: {' < '.join(expected)}")
         print(f"  observed: {' < '.join(map(fmt, example)) or '<empty>'}")
@@ -785,16 +792,17 @@ def main():
                 for style, (samples, _) in reports.items():
                     style_expected = expected
                     style_exact = args.scenario in EXACT_SCENARIOS
-                    if args.expect_current and args.scenario in KNOWN_DIVERGENCES:
-                        override = KNOWN_DIVERGENCES[args.scenario].get(style)
+                    if args.expect_current:
+                        override = KNOWN_DIVERGENCES.get(args.scenario, {}).get(style)
+                        if isinstance(override, dict):
+                            override = override.get(expected[0])
+                        elif override is not None and override and isinstance(override[0], tuple):
+                            # Tuple-of-tuples: one expected chain per
+                            # scenario chain, in SCENARIOS order.
+                            override = override[idx_c] if idx_c < len(override) else None
                         if override is not None:
                             style_exact = True
-                            if override == ():
-                                style_expected = ()
-                            elif isinstance(override[0], tuple):
-                                style_expected = override[idx_c]
-                            else:
-                                style_expected = override
+                            style_expected = override
                     if not check_scenario(
                         label, style, samples, scenario_keys, style_expected,
                         exact=style_exact, leaf=expected[0],
