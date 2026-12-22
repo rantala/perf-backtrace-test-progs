@@ -639,7 +639,9 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
   - `expr_addr`: PIE `.debug_frame` `DW_CFA_def_cfa_expression` using
     `DW_OP_addr` + `DW_OP_deref` to read an offset from `.rodata` outside the
     recorded stack dump (testing both PIE load-bias addition and ELF-backed
-    memory reads).
+    memory reads). `cfi-expr-edge-split` moves `.debug_frame` into a
+    `.gnu_debuglink` sidecar whose `.rodata` is `NOBITS`, checking that the
+    memory read still uses the executable.
   - `cfa_exotic`: `DW_CFA_advance_loc2` (264-byte gap), `DW_CFA_def_cfa_sf`,
     `DW_CFA_def_cfa_offset_sf`, `DW_CFA_GNU_args_size`, and
     `DW_CFA_GNU_negative_offset_extended` recovering the caller's `%rbp` from
@@ -706,8 +708,9 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
   return PC lands on byte 0 of the adjacent `dummy_after()` function.
 
 ```sh
-make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
+make bin/cfi-expr-edge bin/cfi-expr-edge-split bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
+SCENARIO=expr_addr tools/run.sh cfi-expr-edge cfi-expr-edge-split
 for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
         expr_mod div_zero mod_zero code_align ra_column data_align cie_v3 extended unaligned_cfa; do
     SCENARIO=$s tools/run.sh cfi-encoding-edge

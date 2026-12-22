@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import zlib
 from functools import cache
 from pathlib import Path
 
@@ -746,6 +747,53 @@ def main():
     for sc in ("expr_bra", "expr_addr", "cfa_exotic"):
         res = subprocess.run([expr_bin, "1", sc], capture_output=True, text=True)
         check(res.returncode == 0, f"{expr_bin} {sc}: {res.stderr.strip()}")
+
+    # cfi-expr-edge-split: .debug_frame moves to a .gnu_debuglink sidecar whose
+    # .rodata is NOBITS, so DW_OP_addr + DW_OP_deref must still read the executable.
+    expr_split = args.bin / "cfi-expr-edge-split"
+    expr_split_dbg = args.bin / "cfi-expr-edge-split.debug"
+    expr_ids = {}
+    for p in (args.bin / "cfi-expr-edge", expr_split, expr_split_dbg):
+        m_bid = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", p], text=True))
+        expr_ids[p] = m_bid[1] if m_bid else None
+    check(
+        expr_ids[expr_split] is not None
+        and expr_ids[expr_split] != expr_ids[args.bin / "cfi-expr-edge"]
+        and expr_ids[expr_split] == expr_ids[expr_split_dbg],
+        f"{expr_split}: expected distinct build ID matching {expr_split_dbg.name}, got {expr_ids}",
+    )
+    split_secs = subprocess.check_output(["readelf", "-WS", expr_split], text=True)
+    split_dbg_secs = subprocess.check_output(["readelf", "-WS", expr_split_dbg], text=True)
+    check(
+        re.search(r"\]\s+\.rodata\s+PROGBITS\b", split_secs)
+        and ".debug_frame" not in split_secs,
+        f"{expr_split}: expected PROGBITS .rodata and no embedded .debug_frame",
+    )
+    check(
+        re.search(r"\]\s+\.rodata\s+NOBITS\b", split_dbg_secs)
+        and ".debug_frame" in split_dbg_secs,
+        f"{expr_split_dbg}: expected NOBITS .rodata and .debug_frame",
+    )
+    split_link = subprocess.check_output(["readelf", "-wkN", expr_split], text=True)
+    split_crc = re.search(r"CRC value:\s+(0x[0-9a-f]+)", split_link)
+    check(
+        expr_split_dbg.name in split_link
+        and split_crc is not None
+        and int(split_crc[1], 16) == zlib.crc32(expr_split_dbg.read_bytes()),
+        f"{expr_split}: missing or mismatched .gnu_debuglink CRC for {expr_split_dbg.name}",
+    )
+    split_syms = function_ranges(expr_split)
+    split_dbg_frames = subprocess.check_output(["objdump", "-WFN", expr_split_dbg], text=True)
+    addr_lo, addr_hi = split_syms["cfi_expr_addr"]
+    check(
+        any(
+            int(lo, 16) <= addr_lo and addr_hi <= int(hi, 16)
+            for lo, hi in re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", split_dbg_frames)
+        ),
+        f"{expr_split_dbg}: missing .debug_frame FDE covering cfi_expr_addr",
+    )
+    res = subprocess.run([expr_split, "1", "expr_addr"], capture_output=True, text=True)
+    check(res.returncode == 0, f"{expr_split} expr_addr: {res.stderr.strip()}")
 
     # Verify cfi-encoding-edge (CIE encodings, DW_CFA_restore, DWARF expr bounds).
     enc_bin = args.bin / "cfi-encoding-edge"

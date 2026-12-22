@@ -76,6 +76,8 @@ if [ -n "$SCENARIO" ]; then
 			cfi-edge:def_cfa_after_expr | cfi-edge:deep_state | \
 			cfi-expr-edge:expr_bra | cfi-expr-edge:expr_addr | \
 			cfi-expr-edge:cfa_exotic | \
+			cfi-expr-edge-split:expr_bra | cfi-expr-edge-split:expr_addr | \
+			cfi-expr-edge-split:cfa_exotic | \
 			cfi-encoding-edge:restore | cfi-encoding-edge:loop_ok | \
 			cfi-encoding-edge:skip_end | cfi-encoding-edge:steps_over | \
 			cfi-encoding-edge:stack_mid | cfi-encoding-edge:stack_over | \

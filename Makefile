@@ -92,7 +92,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
 	corner-gcc-O2-stackclash \
 	frame-sframe-mixed frame-sframe-only \
-	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
+	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
@@ -110,7 +110,7 @@ check-m32-cases: m32-cases
 	python3 tools/check_cross.py $(BIN) m32
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
-	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
+	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(SAME_ADDRESS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
@@ -331,7 +331,11 @@ $(BIN)/cfi-edge-debugframe: src/c/cfi_edge_main.c build/frame/cfi-edge-debugfram
 	gcc -O2 -g $(NOCFI) -o $@ $^
 
 $(BIN)/cfi-expr-edge: src/cfi/expr_edge.c src/cfi/expr_edge.S | $(BIN)
-	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id=sha1 -o $@ $^
+
+$(BIN)/cfi-expr-edge-split $(BIN)/cfi-expr-edge-split.debug &: src/cfi/expr_edge.c src/cfi/expr_edge.S | $(BIN)
+	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id=md5 -o $(BIN)/cfi-expr-edge-split $^
+	$(call split_debug,$(BIN)/cfi-expr-edge-split)
 
 $(BIN)/cfi-encoding-edge: src/cfi/encoding_edge.c src/cfi/encoding_edge.S | $(BIN)
 	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
