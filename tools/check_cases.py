@@ -822,10 +822,26 @@ def main():
             "DW_CFA_offset_extended_sf: r6 (rbp) at cfa-16",
             "DW_CFA_def_cfa_offset_sf: 48",
         )),
+        ("cfi_unaligned_cfa", (
+            "DW_CFA_expression: r16 (rip)",
+        )),
     ):
         blk = fde_block(enc_frames, *enc_syms[fn])
         for token in tokens:
             check(token in blk, f"{enc_bin}: {fn} FDE missing {token}")
+    unaligned_blk = fde_block(enc_frames, *enc_syms["cfi_unaligned_cfa"])
+    check(
+        re.search(r"DW_OP_breg7 \(rsp\): 1(?:\D|$)", unaligned_blk) is not None,
+        f"{enc_bin}: cfi_unaligned_cfa FDE missing exact DW_OP_breg7 (rsp): 1",
+    )
+    unaligned_pc = unwind_pc(enc_bin, "cfi_unaligned_cfa")
+    unaligned_cols = frame_columns(enc_bin, unaligned_pc) if unaligned_pc is not None else {}
+    check(
+        unaligned_cols.get("ra") == "exp",
+        f"{enc_bin}: cfi_unaligned_cfa at call spin expected expression ra rule, got {unaligned_cols}",
+    )
+    unaligned_res = subprocess.run([enc_bin, "1", "unaligned_cfa"], capture_output=True, text=True)
+    check(unaligned_res.returncode == 0, f"{enc_bin} unaligned_cfa: {unaligned_res.stderr.strip()}")
     # The expression must be the CFA rule where spin's caller is unwound.
     for fn in ("cfi_expr_mod", "cfi_expr_div_zero", "cfi_expr_mod_zero"):
         pc = unwind_pc(enc_bin, fn)

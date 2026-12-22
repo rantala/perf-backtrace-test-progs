@@ -85,6 +85,7 @@ if [ -n "$SCENARIO" ]; then
 			cfi-encoding-edge:mod_zero | cfi-encoding-edge:code_align | \
 			cfi-encoding-edge:ra_column | cfi-encoding-edge:data_align | \
 			cfi-encoding-edge:cie_v3 | cfi-encoding-edge:extended | \
+			cfi-encoding-edge:unaligned_cfa | \
 			apx-edge:apx_ra | apx-edge:apx_cfa | \
 			shstk-edge:shstk_control | shstk-edge:shstk_ra | shstk-edge:shstk_signal | \
 			cfi-reg-expr:expr_rip | cfi-reg-expr:val_expr_rip | \

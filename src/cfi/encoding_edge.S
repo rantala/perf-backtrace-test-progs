@@ -227,6 +227,29 @@ cfi_expr_mod:
 	.cfi_endproc
 .size cfi_expr_mod, .-cfi_expr_mod
 
+# 19. Unaligned return-address slot in the stack dump: copy %rip to 1(%rsp)
+#     and zero 40(%rsp), describing %rip with DW_CFA_expression(breg7 + 1).
+#     Reading that 8-byte word triggers UBSan on direct casts into stack->data.
+.globl cfi_unaligned_cfa
+.type cfi_unaligned_cfa,@function
+cfi_unaligned_cfa:
+	.cfi_startproc
+	subq $40, %rsp
+	.cfi_def_cfa_offset 48
+	movq 40(%rsp), %rax
+	movq %rax, 1(%rsp)
+	movq $0, 40(%rsp)
+	.cfi_escape 0x10, 16, 2, 0x77, 1
+	call spin
+	movq 1(%rsp), %rdx
+	movq %rdx, 40(%rsp)
+	.cfi_offset %rip, -8
+	addq $40, %rsp
+	.cfi_def_cfa_offset 8
+	ret
+	.cfi_endproc
+.size cfi_unaligned_cfa, .-cfi_unaligned_cfa
+
 # 12-13. Invalid CFA expressions dividing by zero: rsp + 48 / 0 with DW_OP_div
 #     and rsp + 48 mod 0 with DW_OP_mod. An unwinder must reject the rule and
 #     stop after this frame instead of trapping or inventing a CFA.

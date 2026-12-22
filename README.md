@@ -683,6 +683,9 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
   - `div_zero`, `mod_zero`: invalid CFA expressions dividing by zero with
     `DW_OP_div` and `DW_OP_mod`. Each backend must keep the sample and stop
     after `cfi_expr_div_zero` or `cfi_expr_mod_zero` without trapping.
+  - `unaligned_cfa`: copies `%rip` to `1(%rsp)` (zeroing `40(%rsp)`) and
+    describes it with `DW_CFA_expression` (`DW_OP_breg7 + 1`), forcing an
+    unaligned 8-byte read from the recorded stack dump.
 - `cfi-reg-expr` exercises register/value DWARF expressions and multi-hop
   `DW_CFA_register` chains:
   - `expr_rip`: `DW_CFA_expression` for `%rip` pointing to a relocated return
@@ -706,7 +709,7 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
 make bin/cfi-expr-edge bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
 for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
-        expr_mod div_zero mod_zero code_align ra_column data_align cie_v3 extended; do
+        expr_mod div_zero mod_zero code_align ra_column data_align cie_v3 extended unaligned_cfa; do
     SCENARIO=$s tools/run.sh cfi-encoding-edge
 done
 for s in expr_rip val_expr_rip val_expr_reg val_expr_reg_opreg reg_chain; do
@@ -1745,6 +1748,10 @@ LD_LIBRARY_PATH=/tmp/lu-asan/lib tools/memcheck.py --perf /tmp/perf-asan/perf da
 ROUNDS=3 DATA=data-small tools/run.sh
 tools/memcheck.py --valgrind --perf "$PERF" data-small/*.data
 ```
+
+When testing ASan or UBSan perf builds, include `unaligned_cfa`,
+`stack_dump_short` and `frame-lld-*` recordings to catch misaligned reads
+and accesses past the valid stack dump or packed header fields.
 
 ## TODO
 

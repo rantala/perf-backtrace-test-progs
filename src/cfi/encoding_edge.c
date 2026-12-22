@@ -23,6 +23,7 @@
  *   cie_v3:     .eh_frame CIE version 3 with a padded ULEB128 return column
  *   extended:   DW_CFA_offset_extended, DW_CFA_restore_extended and
  *               DW_CFA_advance_loc4 in an .eh_frame FDE
+ *   unaligned_cfa: DW_CFA_expression reading %rip from 1(%rsp) (odd offset)
  *
  * Expected chains: spin > cfi_<case> > main, except
  *   restore:    spin > cfi_restore_inner > cfi_restore_outer > main
@@ -65,6 +66,7 @@ extern unsigned long cfi_ra_column(unsigned long n);
 extern unsigned long cfi_data_align_outer(unsigned long n);
 extern unsigned long cfi_cie_v3(unsigned long n);
 extern unsigned long cfi_extended_outer(unsigned long n);
+extern unsigned long cfi_unaligned_cfa(unsigned long n);
 
 int main(int argc, char **argv)
 {
@@ -90,6 +92,7 @@ int main(int argc, char **argv)
 		{ "data_align", cfi_data_align_outer },
 		{ "cie_v3", cfi_cie_v3 },
 		{ "extended", cfi_extended_outer },
+		{ "unaligned_cfa", cfi_unaligned_cfa },
 	};
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	size_t first = 0, end = sizeof(scenarios) / sizeof(scenarios[0]);
@@ -97,7 +100,7 @@ int main(int argc, char **argv)
 	if (argc > 3) {
 		fprintf(stderr,
 			"Usage: %s [rounds [restore|loop_ok|skip_end|steps_over|stack_mid|stack_over|eh_aug|zpr_uleb|"
-			"sdata2|aligned|expr_mod|div_zero|mod_zero|code_align|ra_column|data_align|cie_v3|extended]]\n",
+			"sdata2|aligned|expr_mod|div_zero|mod_zero|code_align|ra_column|data_align|cie_v3|extended|unaligned_cfa]]\n",
 			argv[0]);
 		return 2;
 	}

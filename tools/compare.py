@@ -168,6 +168,7 @@ SCENARIOS = {
     "uprobe_entry": ("uprobe_target", "uprobe_loop", "main"),
     "cie_v3": ("spin", "cfi_cie_v3", "main"),
     "extended": ("spin", "cfi_extended_inner", "cfi_extended_outer", "main"),
+    "unaligned_cfa": ("spin", "cfi_unaligned_cfa", "main"),
     "expr_rip": ("spin", "cfi_expr_rip", "main"),
     "val_expr_rip": ("spin", "cfi_val_expr_rip", "main"),
     "val_expr_reg": ("spin", "cfi_val_expr_reg", "cfi_val_expr_reg_outer", "main"),
