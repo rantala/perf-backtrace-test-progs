@@ -1814,6 +1814,44 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
+- Check that `perf inject --known-build-ids` preserves a full build ID.
+  Replay from an isolated cache with the executable hidden and compare
+  with IDs read from disk.
+- Give a zero-sized global function a weak alias at the same address.
+  Check the selected name and callers against a sized control.
+- Require actual deferred callchain records and check every `c_shlib`
+  caller in separate DWARF, FP and deferred FP runs.
+- Cross three consecutive x86-64 frames without CFI and require a caller
+  whose CFA depends on the stack pointer after frame-pointer fallback.
+  Use matching code with full CFI as a control.
+- Save `%rbx` and `%r14` after realigning `%rsp` to 32 or 64 bytes.
+  Make each restored register determine a caller CFA and compare with
+  fixed-offset saves.
+- Package GCC and Clang split DWARF together. Check exact inline source
+  files and lines for a unit without a `.debug_line.dwo` contribution
+  against the loose `.dwo` files.
+- Put the i386 legacy signal restorer immediately before the realtime
+  restorer, as in musl. Check the interrupted caller for both layouts
+  when the legacy landing PC is also the realtime entry.
+- Sample parent and child at the same instruction after `clone`. Use the
+  syscall result in the return-address rule. Require the parent caller
+  and a bounded stop in the child.
+- Extend the `jitmove --reuse` header by 8 and 4096 bytes. Require the
+  same generated code, source lines and callers as the standard header.
+- Encode a negative PC-relative SLEB128 pointer to earlier text in a
+  live FDE and compare with a signed fixed-width encoding.
+- Check the CFA at the end of an AArch64 SVE epilogue after `addvl`.
+  Require a full CFA reset after the variable-length expression.
+- Sample an AArch64 lazy binding in an audit callback. Require the user
+  caller exactly once across the extra PLT push. Compare with eager binding.
+- Compare unwind rows on both successor paths after BOLT splits a
+  function with `remember_state` at entry and CFI after a branch.
+- Compare uprobe offsets in PIEs linked with mold and GNU ld. Use a
+  large read-only segment and check the executable segment bias.
+- Check LoongArch FDE coverage after partial linking and garbage
+  collection. Compare live and discarded functions with a direct link.
+- Compare inline source locations and callers with and without mold’s
+  combined `--compact-debug` and `--separate-debug-file` options.
 - Run the branch check with the Intel LBR call stack
   (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS
   (`cycles:upp`).
