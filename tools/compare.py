@@ -82,6 +82,8 @@ BREAKPOINT_HITS = {"proepi": 8, "lazy_plt": 8, "entry_start": 1, "entry_start_ne
 EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "entry_start_next"})
 # Scenarios whose expected frames are inlined, so replays need inline expansion.
 INLINE_SCENARIOS = frozenset({"cpp_inlines"})
+# Landmark scenarios that must sample the leaf on at least two distinct TIDs.
+MULTI_THREAD_SCENARIOS = frozenset({"c_pthreads"})
 SCENARIOS = {
     "signal_entry": (
         "spin",
@@ -275,6 +277,7 @@ LANDMARK_SCENARIOS = {
     "shstk_signal": ("spin", "shstk_handler", "shstk_signal", "main"),
     "vdso_syscall": ("__kernel_vsyscall", "syscall", "scenario_vdso_syscall", "main"),
     "c_pthread": ("spin", "thread_fn"),
+    "c_pthreads": ("spin", "thread_fn"),
     "go_stackgrow": ("main.spin", "main.stackGrow", "__morestack"),
     "go_preempt": (
         (
@@ -933,9 +936,19 @@ def main():
                         "ifunc_eager",
                         "shstk_signal",
                         "vdso_syscall",
+                        "c_pthreads",
                     ),
                 ):
                     checks_ok = False
+                if args.scenario in MULTI_THREAD_SCENARIOS:
+                    tids = {
+                        key[0] for key, chain in sampled.items()
+                        if chain and chain[0][0] == expected[0]
+                    }
+                    print(f"{name}: {len(tids)} worker TID(s) sampled")
+                    if len(tids) < 2:
+                        print(f"{name}: expected samples from at least 2 worker TIDs")
+                        checks_ok = False
         if args.scenario in BOUNDED_STOP_SCENARIOS:
             allowed_spec = BOUNDED_STOP_SCENARIOS[args.scenario]
             leaf_sym = allowed_spec[0]

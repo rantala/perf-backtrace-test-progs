@@ -111,7 +111,7 @@ kinds of check:
 - Exact chains: every sample in the leaf must unwind through the
   expected callers, in order, in both backends.
 - Landmarks: the report counts how many samples reach each expected
-  caller in order, allowing other frames in between. `cache_stress`,
+  caller in order, allowing other frames in between. `c_pthreads`, `cache_stress`,
   `coroutine_migrate`, `cpp_inlines`, `ffi_sysv`, `ffi_win64`,
   `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`, `plain_dso`,
   `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested` and
@@ -291,11 +291,14 @@ to select a compatible compiler.
 make bin/c-gcc-O2 bin/c-musl-O2
 SCENARIO=c_signal tools/run.sh c-gcc-O2 c-musl-O2
 SCENARIO=c_pthread tools/run.sh c-gcc-O2 c-musl-O2
+SCENARIO=c_pthreads tools/run.sh c-gcc-O2
 ```
 
 The signal report counts samples unwound from the handler back into
 `scenario_signal` and `main`. The pthread report counts recovery of
-`thread_fn`. Both reports show how often each unwinder reaches a
+`thread_fn`. `c_pthreads` starts four concurrent workers and requires
+samples in `spin` from at least two TIDs, with every sample reaching
+`thread_fn` in both unwinders. These reports show how often each unwinder reaches a
 recognized stack root. Landmark counts use the sampled
 instruction pointer even when an unwinder returns an empty chain.
 

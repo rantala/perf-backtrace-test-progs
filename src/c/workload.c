@@ -10,7 +10,9 @@
  *   signal:     main > scenario_signal > raise (libc) > [signal frame] > sig_handler > spin
  *   alloca:     main > scenario_alloca > alloca_frame > spin
  *   thread:     start_thread (libc) > thread_fn > recurse x10 > spin
+ *   pthreads:   4 concurrent workers running start_thread > thread_fn > recurse x10 > spin
  */
+#define _POSIX_C_SOURCE 200112L
 #include <alloca.h>
 #include <pthread.h>
 #include <signal.h>
@@ -101,10 +103,33 @@ NOINLINE void scenario_alloca(void)
 	sink = alloca_frame(512 + (sink & 255), iters);
 }
 
+struct pthread_worker_arg {
+	pthread_barrier_t *barrier;
+	int rounds;
+	unsigned long result;
+};
+
 static NOINLINE void *thread_fn(void *arg)
 {
-	(void)arg;
-	sink = recurse(10, iters);
+	struct pthread_worker_arg *wa = arg;
+	int rounds = 1;
+	unsigned long sum = 0;
+
+	if (wa) {
+		int rc = pthread_barrier_wait(wa->barrier);
+
+		if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD) {
+			fprintf(stderr, "pthread_barrier_wait: %s\n", strerror(rc));
+			exit(1);
+		}
+		rounds = wa->rounds;
+	}
+	for (int r = 0; r < rounds; r++)
+		sum += recurse(10, iters);
+	if (wa)
+		wa->result = sum;
+	else
+		sink = sum;
 	return NULL;
 }
 
@@ -120,26 +145,64 @@ NOINLINE void scenario_thread(void)
 	pthread_join(t, NULL);
 }
 
+NOINLINE void scenario_pthreads(int rounds)
+{
+	enum { WORKERS = 4 };
+	pthread_t threads[WORKERS];
+	pthread_barrier_t barrier;
+	struct pthread_worker_arg args[WORKERS];
+	unsigned long total = 0;
+	int err = pthread_barrier_init(&barrier, NULL, WORKERS);
+
+	if (err) {
+		fprintf(stderr, "pthread_barrier_init: %s\n", strerror(err));
+		exit(1);
+	}
+	for (int i = 0; i < WORKERS; i++) {
+		args[i].barrier = &barrier;
+		args[i].rounds = rounds;
+		args[i].result = 0;
+		err = pthread_create(&threads[i], NULL, thread_fn, &args[i]);
+		if (err) {
+			fprintf(stderr, "pthread_create: %s\n", strerror(err));
+			exit(1);
+		}
+	}
+	for (int i = 0; i < WORKERS; i++) {
+		pthread_join(threads[i], NULL);
+		total += args[i].result;
+	}
+	sink = total;
+	pthread_barrier_destroy(&barrier);
+}
+
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 40;
 	struct sigaction sa = { .sa_handler = sig_handler };
 	void (*scenario)(void) = NULL;
+	int multi_thread = 0;
 
 	if (argc == 3 && strcmp(argv[2], "c_signal") == 0)
 		scenario = scenario_signal;
 	else if (argc == 3 && strcmp(argv[2], "c_pthread") == 0)
 		scenario = scenario_thread;
+	else if (argc == 3 && strcmp(argv[2], "c_pthreads") == 0)
+		multi_thread = 1;
 	else if (argc == 3 && strcmp(argv[2], "c_shlib") == 0)
 		scenario = scenario_shlib;
 	else if (argc > 2) {
-		fprintf(stderr, "Usage: %s [rounds [c_signal|c_pthread|c_shlib]]\n", argv[0]);
+		fprintf(stderr, "Usage: %s [rounds [c_signal|c_pthread|c_pthreads|c_shlib]]\n", argv[0]);
 		return 2;
 	}
 
 	if (sigaction(SIGUSR1, &sa, NULL) != 0) {
 		perror("sigaction");
 		return 1;
+	}
+	if (multi_thread) {
+		scenario_pthreads(rounds);
+		return 0;
 	}
 	for (int r = 0; r < rounds; r++) {
 		if (scenario) {

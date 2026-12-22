@@ -978,6 +978,60 @@ print('Processed 24 samples and lost 70.83%!', file=sys.stderr)
                 "perf script (bogus)",
             )
 
+    def test_c_pthreads_requires_multiple_tids_and_all_workers_unwound(self):
+        script_head = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "hide = '--hide-call-graph' in sys.argv\n"
+            "libdw = 'libdw' in Path(os.environ['PERF_CONFIG']).read_text()\n"
+        )
+        cases = (
+            (
+                "samples = [('10', True), ('20', True)]\n",
+                0,
+                "2 worker TID(s) sampled",
+            ),
+            (
+                "samples = [('10', True), ('10', True)]\n",
+                1,
+                "expected samples from at least 2 worker TIDs",
+            ),
+            (
+                "samples = [('10', True), ('20', not libdw)]\n",
+                1,
+                "2 worker TID(s) sampled",
+            ),
+        )
+        base = [
+            sys.executable,
+            str(Path(__file__).with_name("compare.py")),
+            "--perf",
+            str(self.perf),
+            "--scenario",
+            "c_pthreads",
+            "prog.data",
+        ]
+        for body, want_rc, want_text in cases:
+            with self.subTest(body=body):
+                self.perf.write_text(
+                    script_head
+                    + body
+                    + "for i, (tid, full) in enumerate(samples):\n"
+                    + "    stamp = f'1.{i:09d}'\n"
+                    + "    if hide:\n"
+                    + "        print(f'{tid} {stamp}:    401000 spin (/tmp/prog)')\n"
+                    + "    else:\n"
+                    + "        print(f'{tid} {stamp}:')\n"
+                    + "        if full:\n"
+                    + "            print('    401000 spin (/tmp/prog)')\n"
+                    + "            print('    401010 thread_fn (/tmp/prog)')\n"
+                )
+                self.perf.chmod(0o755)
+                res = subprocess.run(base, capture_output=True, text=True)
+                self.assertEqual(res.returncode, want_rc, res.stdout + res.stderr)
+                self.assertIn(want_text, res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

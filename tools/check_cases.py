@@ -1592,6 +1592,11 @@ def main():
         res = subprocess.run([args.bin / name, "1", "c_shlib"], capture_output=True, text=True)
         check(res.returncode == 0, f"{name} c_shlib: {res.stderr.strip()}")
 
+    c_bin = args.bin / "c-gcc-O2"
+    check("scenario_pthreads" in function_ranges(c_bin), f"{c_bin}: missing scenario_pthreads")
+    res = subprocess.run([c_bin, "1", "c_pthreads"], capture_output=True, text=True)
+    check(res.returncode == 0, f"{c_bin} c_pthreads: {res.stderr.strip()}")
+
     if errors:
         sys.exit("\n".join(errors))
     print("Workload call, stack, CFI, and loader checks passed.")

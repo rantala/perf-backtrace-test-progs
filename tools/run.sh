@@ -128,17 +128,17 @@ if [ -n "$SCENARIO" ]; then
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			haskell:ghc_stack | swift-async:swift_async | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
-			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_shlib | \
+			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_pthreads | c-gcc-O2:c_shlib | \
 			c-gcc-O2-align8-buildid:c_shlib | c-gcc-O2-base-exe:c_shlib | c-gcc-O2-base-dso:c_shlib | \
 			c-gcc-O2-lld:c_shlib | \
-			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_shlib | \
-			c-*-m32:c_signal | c-*-m32:c_pthread | c-*-m32:c_shlib | \
-			c-aarch64-*:c_signal | c-aarch64-*:c_pthread | c-aarch64-*:c_shlib | \
-			c-riscv64-*:c_signal | c-riscv64-*:c_pthread | c-riscv64-*:c_shlib | \
-			c-armhf-*:c_signal | c-armhf-*:c_pthread | c-armhf-*:c_shlib | \
-			c-s390x-*:c_signal | c-s390x-*:c_pthread | c-s390x-*:c_shlib | \
-			c-loongarch64-*:c_signal | c-loongarch64-*:c_pthread | c-loongarch64-*:c_shlib | \
-			c-ppc64le-*:c_signal | c-ppc64le-*:c_pthread | c-ppc64le-*:c_shlib | \
+			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_pthreads | c-musl-O2:c_shlib | \
+			c-*-m32:c_signal | c-*-m32:c_pthread | c-*-m32:c_pthreads | c-*-m32:c_shlib | \
+			c-aarch64-*:c_signal | c-aarch64-*:c_pthread | c-aarch64-*:c_pthreads | c-aarch64-*:c_shlib | \
+			c-riscv64-*:c_signal | c-riscv64-*:c_pthread | c-riscv64-*:c_pthreads | c-riscv64-*:c_shlib | \
+			c-armhf-*:c_signal | c-armhf-*:c_pthread | c-armhf-*:c_pthreads | c-armhf-*:c_shlib | \
+			c-s390x-*:c_signal | c-s390x-*:c_pthread | c-s390x-*:c_pthreads | c-s390x-*:c_shlib | \
+			c-loongarch64-*:c_signal | c-loongarch64-*:c_pthread | c-loongarch64-*:c_pthreads | c-loongarch64-*:c_shlib | \
+			c-ppc64le-*:c_signal | c-ppc64le-*:c_pthread | c-ppc64le-*:c_pthreads | c-ppc64le-*:c_shlib | \
 			edge-m32:ebp_zero_outer | datarel-m32:datarel | datarel-m32:pcrel | \
 			edge-m32:pc_thunk | edge-m32:pc_thunk_nocfi | edge-m32:vdso_syscall | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
