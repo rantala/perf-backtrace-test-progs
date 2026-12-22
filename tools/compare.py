@@ -118,6 +118,10 @@ SCENARIOS = {
     "tlsdesc": ("spin", "tls_touch", "main"),
     "cfi_jump": ("go", "main"),
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
+    "realign_regs": (
+        ("spin_32", "wrapper_32", "caller_32", "bridge", "outer", "main"),
+        ("spin_64", "wrapper_64", "caller_64", "bridge", "outer", "main"),
+    ),
     "fp_chain": ("leaf", "fp_third", "fp_second", "fp_first", "bridge", "outer", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "c_shlib": ("spin", "shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main"),

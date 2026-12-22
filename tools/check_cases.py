@@ -397,6 +397,71 @@ def check_nested(binary, check, *, control, nohdr=False, outer_first=False):
         )
 
 
+def fde_block(raw_frames, lo, hi):
+    m = re.search(rf"FDE .* pc=0*{lo:x}\.\.0*{hi:x}\n(.*?)(?:\n\n|\Z)", raw_frames, re.S)
+    return m[1] if m else ""
+
+
+def check_realign(binary, check, control):
+    symbols = function_ranges(binary)
+    raw = subprocess.check_output(["readelf", "-wfN", binary], text=True)
+    for width, base in ((32, "rbx"), (64, "r14")):
+        caller, wrapper = f"caller_{width}", f"wrapper_{width}"
+        code = disassemble(binary, caller)
+        sites = re.findall(rf"callq?\s+[0-9a-f]+ <{wrapper}>\n\s*([0-9a-f]+):", code)
+        insns = [
+            " ".join(m[1].split())
+            for m in re.finditer(r"^\s*[0-9a-f]+:\s+(.+?)\s*$", code, re.M)
+        ]
+        call_idxs = [
+            i for i, insn in enumerate(insns)
+            if re.fullmatch(rf"callq?\s+[0-9a-f]+ <{wrapper}>", insn)
+        ]
+        mask_idx = next(
+            (i for i, insn in enumerate(insns) if insn == "and $0xffffffffffffffc0,%rsp"),
+            None,
+        )
+
+        def rsp_mods(seq):
+            return [
+                insn for insn in seq
+                if re.match(r"^(?:push|pop|leave)\b", insn) or re.search(r",%rsp$", insn)
+            ]
+
+        check(
+            len(sites) == 2
+            and len(call_idxs) == 2
+            and mask_idx is not None
+            and mask_idx < call_idxs[0]
+            and rsp_mods(insns[mask_idx : call_idxs[0]]) == ["and $0xffffffffffffffc0,%rsp", "sub $0x10,%rsp"]
+            and rsp_mods(insns[call_idxs[0] + 1 : call_idxs[1]]) == ["sub $0x10,%rsp"],
+            f"{binary}: unexpected alignment sequence in {caller}: {insns}",
+        )
+        for site in sites:
+            cols = frame_columns(binary, int(site, 16) - 1)
+            check(cols.get("CFA") == base + "+16" and cols.get("ra") == "c-8",
+                  f"{binary}: {caller} must depend on restored {base}, got {cols}")
+
+        code = disassemble(binary, wrapper)
+        pc = unwind_pc(binary, wrapper, f"spin_{width}")
+        cols = frame_columns(binary, pc) if pc else {}
+        mask = rf"and\s+[$]{(1 << 64) - width:#x},%rsp"
+        saves = r"push\s+%rbx.*?push\s+%r14"
+        order = saves + ".*?" + mask if control else mask + ".*?" + saves
+        check(re.search(order + r".*?xor\s+%ebx,%ebx.*?xor\s+%r14d,%r14d.*?call", code, re.S),
+              f"{binary}: unexpected mask, saves or clobbers in {wrapper}")
+        block = fde_block(raw, *symbols[wrapper])
+        for number, reg, offset in ((3, "rbx", 8), (14, "r14", 16)):
+            rule = f"c-{16 + offset}" if control else "exp"
+            check(cols.get("CFA") == "rbp+16" and cols.get(reg) == rule,
+                  f"{binary}: unexpected {wrapper} rules {cols}")
+            if not control:
+                expr = (f"DW_CFA_expression: r{number} ({reg}) (DW_OP_breg6 (rbp): 0; "
+                        f"DW_OP_const1s: -{width}; DW_OP_and; DW_OP_const1u: {width + offset}; DW_OP_minus)")
+                check(expr in block, f"{binary}: {wrapper} missing {expr}")
+    subprocess.run([binary, "1"], check=True)
+
+
 def check_fp_chain(binary, check, control):
     symbols = function_ranges(binary)
     entries = frame_entries(binary)
@@ -515,6 +580,8 @@ def main():
             # The bridge checks the distance to the live caller's frame pointer.
             subprocess.run([binary, "1"], check=True)
 
+    check_realign(args.bin / "cfi-realign", check, control=False)
+    check_realign(args.bin / "cfi-realign-control", check, control=True)
     check_fp_chain(args.bin / "fp-chain", check, control=False)
     check_fp_chain(args.bin / "fp-chain-control", check, control=True)
     check(section_bytes(args.bin / "fp-chain", ".text") == section_bytes(args.bin / "fp-chain-control", ".text"),
@@ -806,10 +873,6 @@ def main():
     expr_bin = args.bin / "cfi-expr-edge"
     expr_syms = function_ranges(expr_bin)
     expr_frames = subprocess.check_output(["readelf", "-wfN", expr_bin], text=True)
-
-    def fde_block(raw_frames, lo, hi):
-        m = re.search(rf"FDE .* pc=0*{lo:x}\.\.0*{hi:x}\n(.*?)(?:\n\n|\Z)", raw_frames, re.S)
-        return m[1] if m else ""
 
     bra_blk = fde_block(expr_frames, *expr_syms["cfi_expr_bra"])
     for token in ("DW_OP_bra:", "DW_OP_skip:", "DW_OP_rot", "DW_OP_pick:"):
@@ -1274,6 +1337,7 @@ def main():
     # expression, which DWARF leaves undefined (cfi_def_cfa_after_expr).
     for name, skip in (
         ("c-gcc-O2", None), ("corner-gcc-O2", None), ("cfi-edge", "cfi_def_cfa_after_expr"),
+        ("cfi-realign", None), ("cfi-realign-control", None), ("fp-chain", None), ("fp-chain-control", None),
         ("cfi-encoding-edge", None), ("cfi-reg-expr", None), ("cfi-cycle", None), ("fde-overlap", None),
         ("fde-nested", None), ("fallback-edge", None), ("sig-nested", None), ("noreturn-end", None),
         ("apx-edge", None), ("shstk-edge", None), ("uprobe-workload", None), ("eh-hdr-control", None),

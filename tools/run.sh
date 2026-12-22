@@ -106,6 +106,7 @@ if [ -n "$SCENARIO" ]; then
 			cfi-bridge-control:mixed_cfi | cfi-bridge-fp:mixed_cfi | cfi-bridge-frameless:mixed_cfi | \
 			cfi-debug-bridge-eh:mixed_cfi | cfi-debug-bridge-both:mixed_cfi | \
 			cfi-debug-bridge-hole:mixed_cfi | cfi-debug-bridge-side:mixed_cfi | \
+			cfi-realign:realign_regs | cfi-realign-control:realign_regs | \
 			fp-chain:fp_chain | fp-chain-control:fp_chain | \
 			fp-stride-limit:mixed_cfi | fp-stride-over:mixed_cfi | fp-stride-control:mixed_cfi | \
 			fp-altstack:fp_altstack | fp-altstack-control:fp_altstack | \
@@ -359,7 +360,7 @@ for p in "$@"; do
 		edge-riscv32-cjal | edge-s390x | edge-s390x-frames | edge-loongarch64 | edge-ppc64le | \
 		edge-ppc64le-savegpr | edge-aarch64-sme | \
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
-		cfi-register-* | fp-chain | fp-chain-control | fp-stride-* | fp-altstack | fp-altstack-control | \
+		cfi-register-* | cfi-realign | cfi-realign-control | fp-chain | fp-chain-control | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
 		eh-split-phdr-* | eh-omit-table | eh-hdr-* | alias-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;

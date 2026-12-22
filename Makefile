@@ -67,6 +67,7 @@ CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 NONZERO_BASE := $(addprefix $(BIN)/c-gcc-O2-base-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
+REALIGN_CASES := $(BIN)/cfi-realign $(BIN)/cfi-realign-control
 FP_CHAINS := $(BIN)/fp-chain $(BIN)/fp-chain-control
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
@@ -99,7 +100,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
-	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -115,7 +116,7 @@ check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 c-gcc-O2-
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
-	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -468,6 +469,10 @@ $(BIN)/edge-m32: src/x86/edge_main.c src/x86/edge.S | $(BIN)
 
 $(BIN)/datarel-m32: src/x86/datarel_main.c src/x86/datarel.S | $(BIN)
 	gcc -O2 -g $(M32) -o $@ $^
+
+$(BIN)/cfi-realign-control: REALIGN_FLAGS := -DFIXED_SAVES
+$(REALIGN_CASES): src/cfi/driver.c src/cfi/realign.S | $(BIN)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables $(REALIGN_FLAGS) -o $@ $^
 
 $(BIN)/fp-chain-control: CHAIN_FLAGS := -DWITH_CFI
 $(FP_CHAINS): src/cfi/driver.c src/cfi/leaf.c src/cfi/fp_chain.S | $(BIN)

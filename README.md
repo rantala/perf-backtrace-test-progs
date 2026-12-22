@@ -265,6 +265,7 @@ individual case.
 | `fallback-edge` | CFI-less x86-64 fallback cases: custom `SA_RESTORER` (`nocfi_rt_sigreturn`), prologue/epilogue instruction decoding (`proepi`), lazy-PLT stub (`lazy_plt`), and `[vsyscall]` (`vsyscall`) |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
 | `cfi-debug-bridge-{eh,both,hole,side}` | `.eh_frame` for `driver`/`leaf` with `bridge` in `.eh_frame`, embedded `.debug_frame`, stripped, or split `.debug` sidecar |
+| `cfi-realign`, `cfi-realign-control` | register saves after and before stack realignment, with caller CFAs based on the saved registers |
 | `fp-chain`, `fp-chain-control` | three consecutive frame-pointer steps followed by an `%rsp`-based DWARF rule |
 | `fp-stride-{limit,over,control}` | frame-pointer fallback at 16 KiB and 16 bytes beyond it, with a matching full-CFI control |
 | `cfi-register-{swap,stack}` | two live CFA registers recovered from each other or from separate stack slots |
@@ -538,6 +539,25 @@ nonzero even when both backends reach `_start`.
 make bin/cfi-bridge-control bin/cfi-bridge-fp bin/cfi-bridge-frameless
 SCENARIO=mixed_cfi tools/run.sh cfi-bridge-control cfi-bridge-fp
 SCENARIO=mixed_cfi tools/run.sh cfi-bridge-frameless
+```
+
+#### Callee-saved registers after stack realignment
+
+`cfi-realign` models the register saves in vector math wrappers using
+scalar instructions. Each wrapper rounds the stack pointer down to a
+32- or 64-byte boundary, reserves one block of that size, saves `%rbx`
+and `%r14`, then clears both registers. Two `DW_CFA_expression` rules
+locate the slots relative to the aligned value of `%rbp`. The control
+saves both registers at fixed offsets before realigning the stack.
+
+Each wrapper runs with two incoming alignments. The 32-byte caller uses
+the restored `%rbx` for its CFA and the 64-byte caller uses `%r14`.
+Both unwinders must recover `spin_32 -> wrapper_32 -> caller_32 ->
+bridge -> outer -> main` and the corresponding `_64` chain.
+
+```sh
+make bin/cfi-realign bin/cfi-realign-control
+SCENARIO=realign_regs tools/run.sh cfi-realign-control cfi-realign
 ```
 
 #### Consecutive frame-pointer steps
@@ -1878,9 +1898,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Save `%rbx` and `%r14` after realigning `%rsp` to 32 or 64 bytes.
-  Make each restored register determine a caller CFA and compare with
-  fixed-offset saves.
 - Package GCC and Clang split DWARF together. Check exact inline source
   files and lines for a unit without a `.debug_line.dwo` contribution
   against the loose `.dwo` files.
