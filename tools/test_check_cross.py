@@ -7,6 +7,8 @@ from unittest.mock import patch
 from check_cross import (
     check_riscv_helpers,
     check_riscv_zcmp,
+    i386_referenced_addrs,
+    inlined_subroutines_in_functions,
     riscv_cj_offset,
     riscv_instructions,
     riscv_jump_target,
@@ -62,6 +64,21 @@ def readelf_info(arch, untagged=False):
     if untagged:
         symbol = "     1: 0000000000000001     0 NOTYPE  LOCAL  DEFAULT  ABS riscv_zcmp_untagged\n"
     return f'Symbol table\n{symbol}  Tag_RISCV_arch: "{arch}"\n'
+
+
+class I386CrossCheckTest(unittest.TestCase):
+    def test_i386_referenced_addrs_pie_and_non_pie(self):
+        pie = """
+    1998:\tcall   1530 <__x86.get_pc_thunk.bx>
+    199d:\tadd    $0x260b,%ebx
+    1a0a:\tlea    -0x2868(%ebx),%eax
+    1a1f:\tlea    -0x2148(%ebx),%eax
+"""
+        addrs = i386_referenced_addrs(pie)
+        self.assertIn(0x1740, addrs)
+        self.assertIn(0x1E60, addrs)
+        non_pie = "    1000:\tmovl   $0x8049100,0x10(%esp)\n"
+        self.assertIn(0x8049100, i386_referenced_addrs(non_pie))
 
 
 class RiscvCrossCheckTest(unittest.TestCase):
@@ -137,6 +154,27 @@ class RiscvCrossCheckTest(unittest.TestCase):
                     check_riscv_helpers("edge-riscv64", blob, table)
                 self.assertIn(message, str(caught.exception))
 
+    def test_inlined_subroutines_in_functions(self):
+        clean = """\
+ <1><10>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <11>   DW_AT_name        : (indirect string, offset: 0x0): spin
+ <2><20>: Abbrev Number: 2 (DW_TAG_lexical_block)
+ <1><30>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <31>   DW_AT_name        : x86_rt_spin
+"""
+        self.assertEqual(inlined_subroutines_in_functions(clean, ("spin", "x86_rt_spin")), set())
+        with_inline = clean + """\
+ <2><40>: Abbrev Number: 3 (DW_TAG_inlined_subroutine)
+ <3><41>: Abbrev Number: 4 (DW_TAG_variable)
+    <42>   DW_AT_name        : ignored
+ <1><50>: Abbrev Number: 5 (DW_TAG_subprogram)
+    <51>   DW_AT_name        : other_fn
+"""
+        self.assertEqual(
+            inlined_subroutines_in_functions(with_inline, ("spin", "x86_rt_spin", "other_fn")),
+            {"x86_rt_spin"},
+        )
+
     def test_zcmp_accepts_a_clang_tag_and_a_marked_raw_build(self):
         cases = (
             ("clang", CLANG_ARCH, False),
@@ -176,6 +214,27 @@ class RiscvCrossCheckTest(unittest.TestCase):
                     with self.assertRaises(SystemExit) as caught:
                         check_riscv_zcmp("edge-riscv64-zcmp", code, symbols)
                 self.assertIn(message, str(caught.exception))
+
+    def test_inlined_subroutines_in_functions(self):
+        clean = """\
+ <1><10>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <11>   DW_AT_name        : (indirect string, offset: 0x0): spin
+ <2><20>: Abbrev Number: 2 (DW_TAG_lexical_block)
+ <1><30>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <31>   DW_AT_name        : x86_rt_spin
+"""
+        self.assertEqual(inlined_subroutines_in_functions(clean, ("spin", "x86_rt_spin")), set())
+        with_inline = clean + """\
+ <2><40>: Abbrev Number: 3 (DW_TAG_inlined_subroutine)
+ <3><41>: Abbrev Number: 4 (DW_TAG_variable)
+    <42>   DW_AT_name        : ignored
+ <1><50>: Abbrev Number: 5 (DW_TAG_subprogram)
+    <51>   DW_AT_name        : other_fn
+"""
+        self.assertEqual(
+            inlined_subroutines_in_functions(with_inline, ("spin", "x86_rt_spin", "other_fn")),
+            {"x86_rt_spin"},
+        )
 
 
 if __name__ == "__main__":

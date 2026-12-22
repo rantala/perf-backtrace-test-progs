@@ -526,7 +526,7 @@ def check_edge(directory, arch):
         check_riscv_zicfiss(directory / "edge-riscv64-zicfiss")
     elif arch == "m32":
         binary = directory / "edge-m32"
-        check_elf_header(binary, arch)
+        headers = check_elf_header(binary, arch)
         frames = output("readelf", "-wf", binary)
         symbols = function_ranges(binary)
         eh_ranges = frame_ranges(frames)
@@ -535,6 +535,8 @@ def check_edge(directory, arch):
             "x86_ebp_zero_outer",
             "x86_rt_sigreturn_tramp",
             "x86_sigreturn_tramp",
+            "x86_adj_rt_sigreturn_tramp",
+            "x86_adj_sigreturn_tramp",
         ):
             start, end = symbols[name]
             if any(lo < end and start < hi for lo, hi in eh_ranges):
@@ -542,10 +544,135 @@ def check_edge(directory, arch):
         if not covered(eh_ranges, *symbols["x86_ebp_zero_caller"]):
             sys.exit(f"{binary}: missing CFI on x86_ebp_zero_caller")
         syms_text = output("readelf", "-Ws", binary)
-        for label in ("x86_rt_sigreturn_int80", "x86_sigreturn_mov", "x86_sigreturn_int80"):
+        for label in (
+            "x86_rt_sigreturn_int80",
+            "x86_sigreturn_mov",
+            "x86_sigreturn_int80",
+            "x86_adj_rt_sigreturn_int80",
+            "x86_adj_sigreturn_mov",
+            "x86_adj_sigreturn_int80",
+            "scenario_sa_restorer",
+            "scenario_sa_restorer_adj",
+        ):
             if label not in syms_text:
                 sys.exit(f"{binary}: missing {label} symbol")
+        image, bias = text_image(binary, headers)
+        legacy_bytes = b"\x58\xb8\x77\x00\x00\x00\xcd\x80"
+        rt_bytes = b"\xb8\xad\x00\x00\x00\xcd\x80"
+        for name, want in (
+            ("x86_sigreturn_tramp", legacy_bytes),
+            ("x86_adj_sigreturn_tramp", legacy_bytes),
+            ("x86_rt_sigreturn_tramp", rt_bytes),
+            ("x86_adj_rt_sigreturn_tramp", rt_bytes),
+        ):
+            start, end = symbols[name]
+            got = image[start - bias : end - bias]
+            if got != want:
+                sys.exit(f"{binary}: {name} bytes {got.hex()}, expected {want.hex()}")
+        if symbols["x86_adj_sigreturn_tramp"][1] != symbols["x86_adj_rt_sigreturn_tramp"][0]:
+            sys.exit(f"{binary}: adjacent restorers are not contiguous")
+        leg_lo, leg_hi = symbols["x86_sigreturn_tramp"]
+        rt_lo, rt_hi = symbols["x86_rt_sigreturn_tramp"]
+        if leg_hi == rt_lo or rt_hi == leg_lo:
+            sys.exit(f"{binary}: separated control restorers must not be adjacent")
+        all_syms = function_ranges(binary)
+        for name, (req_syms, forbidden_syms) in (
+            ("scenario_sa_restorer", (
+                ("x86_rt_sigreturn_tramp", "x86_sigreturn_tramp", "x86_rt_sig_handler", "x86_legacy_sig_handler"),
+                ("x86_adj_rt_sigreturn_tramp", "x86_adj_sigreturn_tramp"),
+            )),
+            ("scenario_sa_restorer_adj", (
+                ("x86_adj_rt_sigreturn_tramp", "x86_adj_sigreturn_tramp", "x86_adj_rt_sig_handler", "x86_adj_legacy_sig_handler"),
+                ("x86_rt_sigreturn_tramp", "x86_sigreturn_tramp"),
+            )),
+        ):
+            refs = i386_referenced_addrs(
+                output("objdump", "-d", "--no-show-raw-insn", f"--disassemble={name}", binary)
+            )
+            for sym in req_syms:
+                if all_syms[sym][0] not in refs:
+                    sys.exit(f"{binary}: {name} does not reference {sym}")
+            for sym in forbidden_syms:
+                if all_syms[sym][0] in refs:
+                    sys.exit(f"{binary}: {name} must not reference {sym}")
+        leaves = ("x86_rt_spin", "x86_legacy_spin", "x86_adj_rt_spin", "x86_adj_legacy_spin")
+        leaf_addrs = [all_syms[leaf][0] for leaf in leaves]
+        if len(set(leaf_addrs)) != len(leaves):
+            sys.exit(f"{binary}: restorer handler leaves must have distinct addresses")
+        for handler, leaf in (
+            ("x86_rt_sig_handler", "x86_rt_spin"),
+            ("x86_legacy_sig_handler", "x86_legacy_spin"),
+            ("x86_adj_rt_sig_handler", "x86_adj_rt_spin"),
+            ("x86_adj_legacy_sig_handler", "x86_adj_legacy_spin"),
+        ):
+            h_code = output("objdump", "-d", "--no-show-raw-insn", f"--disassemble={handler}", binary)
+            if not re.search(rf"\bcall\s+[0-9a-f]+\s+<{re.escape(leaf)}>", h_code):
+                sys.exit(f"{binary}: {handler} does not call {leaf}")
+        debug_info = output("readelf", "--debug-dump=info", binary)
+        if "spin_body" in debug_info:
+            sys.exit(f"{binary}: unexpected spin_body inline helper in DWARF info")
+        inlined = inlined_subroutines_in_functions(debug_info, ("spin", *leaves))
+        if inlined:
+            sys.exit(f"{binary}: unexpected DW_TAG_inlined_subroutine in leaf functions: {sorted(inlined)}")
         check_m32_thunks(binary, frames, symbols, eh_ranges)
+
+
+def inlined_subroutines_in_functions(debug_info_text, func_names):
+    """Return subset of func_names whose DWARF subprogram contains DW_TAG_inlined_subroutine."""
+    targets = set(func_names)
+    found = set()
+    sub_depth = None
+    sub_name = None
+    has_inline = False
+    cur_depth = None
+    die_re = re.compile(r"^\s*<(\d+)><[0-9a-fA-F]+>:.*\((DW_TAG_[A-Za-z0-9_]+)\)\s*$")
+    name_re = re.compile(r"DW_AT_name\s*:\s*(?:\([^)]*\):\s*)?(.+)$")
+
+    def flush():
+        if sub_name in targets and has_inline:
+            found.add(sub_name)
+
+    for line in debug_info_text.splitlines():
+        m_die = die_re.match(line)
+        if m_die:
+            depth, tag = int(m_die[1]), m_die[2]
+            cur_depth = depth
+            if sub_depth is not None and depth <= sub_depth:
+                flush()
+                sub_depth = None
+                sub_name = None
+                has_inline = False
+            if tag == "DW_TAG_subprogram":
+                sub_depth = depth
+                sub_name = None
+                has_inline = False
+            elif sub_depth is not None and tag == "DW_TAG_inlined_subroutine":
+                has_inline = True
+            continue
+        if sub_depth is not None and cur_depth == sub_depth:
+            m_name = name_re.search(line)
+            if m_name:
+                sub_name = m_name[1].strip()
+    if sub_depth is not None:
+        flush()
+    return found
+
+
+def i386_referenced_addrs(disasm):
+    """Collect absolute code addresses referenced via PIE GOT-relative LEA or immediates."""
+    addrs = set()
+    thunk = re.search(
+        r"call\s+[0-9a-f]+\s+<__x86\.get_pc_thunk\.([a-z0-9]+)>\s*\n\s*([0-9a-f]+):\s+add\s+\$0x([0-9a-f]+),%e\1\b",
+        disasm,
+    )
+    if thunk:
+        reg = f"%e{thunk[1]}"
+        got_base = (int(thunk[2], 16) + int(thunk[3], 16)) & 0xFFFFFFFF
+        for disp in re.findall(rf"\blea\s+(-?0x[0-9a-f]+)\({reg}\),", disasm):
+            addrs.add((got_base + int(disp, 16)) & 0xFFFFFFFF)
+    for imm in re.findall(r"\$0x([0-9a-f]+)\b", disasm):
+        addrs.add(int(imm, 16))
+    return addrs
 
 
 def check_m32_thunks(binary, frames, symbols, eh_ranges):

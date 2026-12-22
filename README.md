@@ -114,8 +114,9 @@ kinds of check:
   caller in order, allowing other frames in between. `c_pthreads`, `cache_stress`,
   `coroutine_migrate`, `cpp_inlines`, `dwp_mixed`, `ffi_sysv`, `ffi_win64`,
   `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`, `plain_dso`,
-  `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested` and
-  `vdso_syscall` fail when a backend misses the last landmark in any
+  `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested`,
+  `vdso_syscall`, `x86_sa_restorer` and `x86_sa_restorer_adj` fail when a
+  backend misses the last landmark in any
   sample. The other landmark scenarios only report the counts.
 - Bounded stops, for invalid CFI and for the `swapcontext` context
   root: each backend must keep every sample and stop within the allowed
@@ -1240,7 +1241,7 @@ The kernel records their user registers with `PERF_SAMPLE_REGS_ABI_32`.
 | `c-gcc-O2-debugframe-split-m32` | separate `.debug` files located through each object's `.gnu_debuglink` |
 | `c-gcc-O2-debugframe-gz-m32` | zlib-compressed `.debug_frame` in both objects |
 | `corner-gcc-O2-m32`, `corner-clang-O2-m32`, `corner-gcc-O2-fp-m32` | `corner` with i386 plugins in `bin/m32/` |
-| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`), custom CFI-less RT/legacy signal restorers (`sa_restorer`), a CFI-less FP frame with caller `%ebp == 0` (`ebp_zero_outer`), samples in a PC thunk with CFI (`pc_thunk`, `__x86.get_pc_thunk.si`) and without (`pc_thunk_nocfi`), and in the vDSO's `__kernel_vsyscall`, called from glibc's `syscall()` (`vdso_syscall`) |
+| `edge-m32` | i386 edge cases: `%ebp < %esp` without CFI (`ebp_below_sp`), custom CFI-less RT/legacy signal restorers separated (`x86_sa_restorer`) and adjacent with no padding as in musl (`x86_sa_restorer_adj`; handler sampling exercises RT `pc - 1` landing in the legacy restorer), a CFI-less FP frame with caller `%ebp == 0` (`ebp_zero_outer`), samples in a PC thunk with CFI (`pc_thunk`, `__x86.get_pc_thunk.si`) and without (`pc_thunk_nocfi`), and in the vDSO's `__kernel_vsyscall`, called from glibc's `syscall()` (`vdso_syscall`) |
 | `datarel-m32` | `.eh_frame` FDE whose `initial_location` is `DW_EH_PE_datarel`, relative to the GOT (`DT_PLTGOT`) as in libgcc (`datarel`), and an identical function with a `DW_EH_PE_pcrel` FDE (`pcrel`) |
 
 The build needs 32-bit multilib support (`gcc-multilib` on Debian and
@@ -1254,7 +1255,7 @@ SCENARIO=c_signal tools/run.sh c-gcc-O2-m32 c-gcc-O2-fp-m32
 make check-m32-cases
 SCENARIO=pcrel tools/run.sh datarel-m32
 SCENARIO=datarel tools/run.sh datarel-m32
-for s in pc_thunk pc_thunk_nocfi vdso_syscall; do SCENARIO=$s tools/run.sh edge-m32; done
+for s in x86_sa_restorer x86_sa_restorer_adj pc_thunk pc_thunk_nocfi vdso_syscall; do SCENARIO=$s tools/run.sh edge-m32; done
 SCENARIO=c_shlib tools/run.sh c-gcc-O2-m32 \
     c-gcc-O2-debugframe-m32 c-gcc-O2-debugframe-split-m32 c-gcc-O2-debugframe-gz-m32
 ```
@@ -1910,9 +1911,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Put the i386 legacy signal restorer immediately before the realtime
-  restorer, as in musl. Check the interrupted caller for both layouts
-  when the legacy landing PC is also the realtime entry.
 - Sample parent and child at the same instruction after `clone`. Use the
   syscall result in the return-address rule. Require the parent caller
   and a bounded stop in the child.
@@ -2048,3 +2046,5 @@ Further fixtures and tools that could be added.
 - Add negative ELF fixtures for `tools/memcheck.py`: a `.eh_frame_hdr`
   shorter than 20 bytes at EOF and an unterminated `.gnu_debuglink`
   section.
+- Sample the i386 legacy `sigreturn` landing PC at syscall entry in
+  `edge-m32` (`x86_adj_sigreturn_tramp + 8 == x86_adj_rt_sigreturn_tramp`).

@@ -274,6 +274,14 @@ LANDMARK_SCENARIOS = {
         "main",
     ),
     "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
+    "x86_sa_restorer": (
+        ("x86_rt_spin", "x86_rt_sig_handler", "x86_rt_sigreturn_tramp", "scenario_sa_restorer", "main"),
+        ("x86_legacy_spin", "x86_legacy_sig_handler", "x86_sigreturn_tramp", "scenario_sa_restorer", "main"),
+    ),
+    "x86_sa_restorer_adj": (
+        ("x86_adj_rt_spin", "x86_adj_rt_sig_handler", "x86_adj_rt_sigreturn_tramp", "scenario_sa_restorer_adj", "main"),
+        ("x86_adj_legacy_spin", "x86_adj_legacy_sig_handler", "x86_adj_sigreturn_tramp", "scenario_sa_restorer_adj", "main"),
+    ),
     "proepi": (
         ("nocfi_pro_mid", "call_with_zero_rbp", "scenario_proepi", "main"),
         ("nocfi_epi_add", "call_with_zero_rbp", "scenario_proepi", "main"),
@@ -967,6 +975,8 @@ def main():
                         "ifunc_lazy",
                         "ifunc_eager",
                         "shstk_signal",
+                        "x86_sa_restorer",
+                        "x86_sa_restorer_adj",
                         "vdso_syscall",
                         "c_pthreads",
                     ),

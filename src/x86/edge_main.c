@@ -3,7 +3,12 @@
 /*
  * i386 unwinding edge cases (paired with src/x86/edge.S):
  *   ebp_below_sp: main > scenario_ebp_below_sp > x86_ebp_below_sp (%ebp < %esp, no CFI)
- *   sa_restorer:  main > scenario_sa_restorer > x86_rt_sigreturn_tramp > x86_sig_handler > spin
+ *   sa_restorer / x86_sa_restorer:
+ *                 main > scenario_sa_restorer > x86_rt_sigreturn_tramp > x86_rt_sig_handler > x86_rt_spin
+ *                 main > scenario_sa_restorer > x86_sigreturn_tramp > x86_legacy_sig_handler > x86_legacy_spin
+ *   x86_sa_restorer_adj:
+ *                 same pair with legacy immediately before realtime (musl layout):
+ *                 x86_adj_rt_spin / x86_adj_legacy_spin in scenario_sa_restorer_adj
  *   ebp_zero_outer: main > scenario_ebp_zero_outer > x86_ebp_zero_caller > x86_ebp_zero_outer > spin
  *   pc_thunk:     main > scenario_pc_thunk > x86_thunk_loop > __x86.get_pc_thunk.si
  *   pc_thunk_nocfi: main > scenario_pc_thunk_nocfi > x86_nocfi_thunk_loop > x86_nocfi_pc_thunk
@@ -38,17 +43,54 @@ extern unsigned long x86_ebp_below_sp(unsigned long n);
 extern unsigned long x86_ebp_zero_caller(unsigned long n);
 extern void x86_rt_sigreturn_tramp(void);
 extern void x86_sigreturn_tramp(void);
+extern void x86_adj_sigreturn_tramp(void);
+extern void x86_adj_rt_sigreturn_tramp(void);
 extern unsigned long x86_thunk_loop(unsigned long n);
 extern unsigned long x86_nocfi_thunk_loop(unsigned long n);
 
+#define SPIN_LOOP(n, bias) do { \
+	unsigned long _s = 0; \
+	for (unsigned long _i = 0; _i < (n); _i++) \
+		_s += _i ^ (_s >> 3); \
+	sink = _s; \
+	return _s + (bias); \
+} while (0)
+
 NOINLINE unsigned long spin(unsigned long n)
 {
-	unsigned long s = 0;
+	SPIN_LOOP(n, 0);
+}
 
-	for (unsigned long i = 0; i < n; i++)
-		s += i ^ (s >> 3);
-	sink = s;
-	return s;
+NOINLINE static void unblock_sigusr1(void)
+{
+	sigset_t set;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) {
+		perror("sigprocmask");
+		exit(1);
+	}
+}
+
+NOINLINE unsigned long x86_rt_spin(unsigned long n)
+{
+	SPIN_LOOP(n, 1);
+}
+
+NOINLINE unsigned long x86_legacy_spin(unsigned long n)
+{
+	SPIN_LOOP(n, 2);
+}
+
+NOINLINE unsigned long x86_adj_rt_spin(unsigned long n)
+{
+	SPIN_LOOP(n, 3);
+}
+
+NOINLINE unsigned long x86_adj_legacy_spin(unsigned long n)
+{
+	SPIN_LOOP(n, 4);
 }
 
 NOINLINE static void x86_rt_sig_handler(int sig, siginfo_t *info, void *uctx)
@@ -56,13 +98,27 @@ NOINLINE static void x86_rt_sig_handler(int sig, siginfo_t *info, void *uctx)
 	(void)sig;
 	(void)info;
 	(void)uctx;
-	sink = spin(iters);
+	sink = x86_rt_spin(iters);
 }
 
 NOINLINE static void x86_legacy_sig_handler(int sig)
 {
 	(void)sig;
-	sink = spin(iters);
+	sink = x86_legacy_spin(iters);
+}
+
+NOINLINE static void x86_adj_rt_sig_handler(int sig, siginfo_t *info, void *uctx)
+{
+	(void)sig;
+	(void)info;
+	(void)uctx;
+	sink = x86_adj_rt_spin(iters);
+}
+
+NOINLINE static void x86_adj_legacy_sig_handler(int sig)
+{
+	(void)sig;
+	sink = x86_adj_legacy_spin(iters);
 }
 
 NOINLINE void scenario_ebp_below_sp(int rounds)
@@ -82,6 +138,7 @@ NOINLINE void scenario_sa_restorer(int rounds)
 	struct kernel_sigaction32 sa = { 0 };
 	struct kernel_sigaction32 old = { 0 };
 
+	unblock_sigusr1();
 	/* RT signal frame (SA_SIGINFO -> kernel invokes rt_sigreturn trampoline). */
 	sa.k_sa_handler = (void (*)(int))x86_rt_sig_handler;
 	sa.k_sa_flags = SA_RESTORER_FLAG | SA_SIGINFO;
@@ -99,6 +156,40 @@ NOINLINE void scenario_sa_restorer(int rounds)
 	sa.k_sa_restorer = x86_sigreturn_tramp;
 	if (syscall(SYS_rt_sigaction, SIGUSR1, &sa, NULL, sizeof(sa.k_sa_mask)) != 0) {
 		perror("rt_sigaction (legacy)");
+		exit(1);
+	}
+	for (int r = 0; r < rounds; r++)
+		raise(SIGUSR1);
+
+	syscall(SYS_rt_sigaction, SIGUSR1, &old, NULL, sizeof(old.k_sa_mask));
+}
+
+NOINLINE void scenario_sa_restorer_adj(int rounds)
+{
+	struct kernel_sigaction32 sa = { 0 };
+	struct kernel_sigaction32 old = { 0 };
+
+	unblock_sigusr1();
+	/*
+	 * Adjacent musl layout: legacy landing PC equals RT restorer entry.
+	 * Handler spin sampling tests RT pc-1 landing in the legacy restorer;
+	 * sampling the legacy int $0x80 landing PC needs a syscall-entry event.
+	 */
+	sa.k_sa_handler = (void (*)(int))x86_adj_rt_sig_handler;
+	sa.k_sa_flags = SA_RESTORER_FLAG | SA_SIGINFO;
+	sa.k_sa_restorer = x86_adj_rt_sigreturn_tramp;
+	if (syscall(SYS_rt_sigaction, SIGUSR1, &sa, &old, sizeof(sa.k_sa_mask)) != 0) {
+		perror("rt_sigaction (adj rt)");
+		exit(1);
+	}
+	for (int r = 0; r < rounds; r++)
+		raise(SIGUSR1);
+
+	sa.k_sa_handler = x86_adj_legacy_sig_handler;
+	sa.k_sa_flags = SA_RESTORER_FLAG;
+	sa.k_sa_restorer = x86_adj_sigreturn_tramp;
+	if (syscall(SYS_rt_sigaction, SIGUSR1, &sa, NULL, sizeof(sa.k_sa_mask)) != 0) {
+		perror("rt_sigaction (adj legacy)");
 		exit(1);
 	}
 	for (int r = 0; r < rounds; r++)
@@ -139,7 +230,8 @@ int main(int argc, char **argv)
 	const char *scenario = argc > 2 ? argv[2] : NULL;
 
 	if (scenario && strcmp(scenario, "ebp_below_sp") &&
-	    strcmp(scenario, "sa_restorer") && strcmp(scenario, "ebp_zero_outer") &&
+	    strcmp(scenario, "sa_restorer") && strcmp(scenario, "x86_sa_restorer") &&
+	    strcmp(scenario, "x86_sa_restorer_adj") && strcmp(scenario, "ebp_zero_outer") &&
 	    strcmp(scenario, "pc_thunk") && strcmp(scenario, "pc_thunk_nocfi") &&
 	    strcmp(scenario, "vdso_syscall")) {
 		fprintf(stderr, "Unknown scenario: %s\n", scenario);
@@ -149,8 +241,10 @@ int main(int argc, char **argv)
 
 	if (!scenario || !strcmp(scenario, "ebp_below_sp"))
 		scenario_ebp_below_sp(rounds);
-	if (!scenario || !strcmp(scenario, "sa_restorer"))
+	if (!scenario || !strcmp(scenario, "sa_restorer") || !strcmp(scenario, "x86_sa_restorer"))
 		scenario_sa_restorer(rounds);
+	if (!scenario || !strcmp(scenario, "x86_sa_restorer_adj"))
+		scenario_sa_restorer_adj(rounds);
 	if (!scenario || !strcmp(scenario, "ebp_zero_outer"))
 		scenario_ebp_zero_outer(rounds);
 	if (!scenario || !strcmp(scenario, "pc_thunk"))

@@ -149,7 +149,8 @@ if [ -n "$SCENARIO" ]; then
 			c-s390x-*:c_signal | c-s390x-*:c_pthread | c-s390x-*:c_pthreads | c-s390x-*:c_shlib | \
 			c-loongarch64-*:c_signal | c-loongarch64-*:c_pthread | c-loongarch64-*:c_pthreads | c-loongarch64-*:c_shlib | \
 			c-ppc64le-*:c_signal | c-ppc64le-*:c_pthread | c-ppc64le-*:c_pthreads | c-ppc64le-*:c_shlib | \
-			edge-m32:ebp_zero_outer | datarel-m32:datarel | datarel-m32:pcrel | \
+			edge-m32:ebp_zero_outer | edge-m32:x86_sa_restorer | edge-m32:x86_sa_restorer_adj | \
+			datarel-m32:datarel | datarel-m32:pcrel | \
 			edge-m32:pc_thunk | edge-m32:pc_thunk_nocfi | edge-m32:vdso_syscall | \
 			go:go_stackgrow | go-noopt:go_stackgrow | go-gccgo:go_stackgrow | \
 			go-preempt:go_preempt | \

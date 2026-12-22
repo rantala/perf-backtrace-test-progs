@@ -4,6 +4,8 @@
 #   x86_ebp_below_sp:       CFI-less function setting %ebp < %esp
 #   x86_rt_sigreturn_tramp: CFI-less rt_sigreturn (mov $173, %eax; int $0x80)
 #   x86_sigreturn_tramp:    CFI-less legacy sigreturn (pop %eax; mov $119, %eax; int $0x80)
+#   x86_adj_sigreturn_tramp, x86_adj_rt_sigreturn_tramp:
+#                           same pair adjacent with no padding (musl layout)
 #   __x86.get_pc_thunk.si:  PC thunk with CFI, as GCC emits it, called in a loop
 #   x86_nocfi_pc_thunk:     the same thunk without CFI
 
@@ -53,6 +55,35 @@ x86_sigreturn_mov:
 x86_sigreturn_int80:
 	int $0x80
 .size x86_sigreturn_tramp, .-x86_sigreturn_tramp
+
+# --- 3b. Adjacent i386 legacy + realtime restorers (musl layout) ---
+# No alignment padding between them: x86_adj_rt_sigreturn_tramp starts at
+# the legacy int $0x80 landing PC (x86_adj_sigreturn_tramp + 8). Sampling
+# the handler spin leaves exercises the realtime restorer's pc-1 lookup
+# landing in the legacy restorer; sampling the legacy landing PC itself
+# requires a sigreturn syscall-entry sample.
+.p2align 4
+.globl x86_adj_sigreturn_tramp
+.type x86_adj_sigreturn_tramp, @function
+x86_adj_sigreturn_tramp:
+	popl %eax
+.globl x86_adj_sigreturn_mov
+x86_adj_sigreturn_mov:
+	movl $119, %eax
+.globl x86_adj_sigreturn_int80
+x86_adj_sigreturn_int80:
+	int $0x80
+.size x86_adj_sigreturn_tramp, .-x86_adj_sigreturn_tramp
+
+.globl x86_adj_rt_sigreturn_tramp
+.type x86_adj_rt_sigreturn_tramp, @function
+x86_adj_rt_sigreturn_tramp:
+	movl $173, %eax
+.globl x86_adj_rt_sigreturn_int80
+x86_adj_rt_sigreturn_int80:
+	int $0x80
+.size x86_adj_rt_sigreturn_tramp, .-x86_adj_rt_sigreturn_tramp
+	.byte 0
 
 # --- 4. CFI-less FP frame whose caller cleared %ebp = 0 ---
 # Exercises elfutils backends/i386_unwind.c rejecting prev_fp == 0 even when
