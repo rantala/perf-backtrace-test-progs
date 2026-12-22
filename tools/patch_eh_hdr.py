@@ -10,6 +10,7 @@ long:     claim LONG_EXTRA entries past the end of the table
 version:  set the header version to 2, which no consumer knows
 pcrel:    re-encode the table entries as DW_EH_PE_pcrel | DW_EH_PE_sdata4
 datarel:  re-encode eh_frame_ptr as DW_EH_PE_datarel | DW_EH_PE_sdata4
+wide:     re-encode the table entries as DW_EH_PE_datarel | DW_EH_PE_sdata8
 
 All modes except omit also change the last byte of the GNU build ID, so that perf's
 build-ID cache cannot confuse a patched copy with the original binary.
@@ -27,7 +28,8 @@ DW_EH_PE_OMIT = 0xFF
 DW_EH_PE_UDATA4 = 0x03
 DW_EH_PE_PCREL_SDATA4 = 0x1B
 DW_EH_PE_DATAREL_SDATA4 = 0x3B
-MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel")
+DW_EH_PE_DATAREL_SDATA8 = 0x3C
+MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel", "wide")
 LONG_EXTRA = 4
 PTR_ENC_SIZES = {
     0x00: 8,  # DW_EH_PE_absptr (64-bit ELF)
@@ -142,6 +144,19 @@ def patch_bytes(data, offset, size, mode="omit"):
         for pos in range(table_off, table_off + 8 * count, 4):
             value = int.from_bytes(data[pos : pos + 4], "little", signed=True) - (pos - offset)
             out[pos : pos + 4] = value.to_bytes(4, "little", signed=True)
+    elif mode == "wide":
+        if table_off + 16 * count > offset + size:
+            raise ValueError(
+                f"wide needs room for {count} 16-byte entries, got {offset + size - table_off} bytes"
+            )
+        values = [
+            int.from_bytes(data[pos : pos + 4], "little", signed=True)
+            for pos in range(table_off, table_off + 8 * count, 4)
+        ]
+        out[offset + 3] = DW_EH_PE_DATAREL_SDATA8
+        for idx, value in enumerate(values):
+            pos = table_off + 8 * idx
+            out[pos : pos + 8] = value.to_bytes(8, "little", signed=True)
     else:
         count += -1 if mode == "short" else LONG_EXTRA
         out[count_off:table_off] = count.to_bytes(4, "little")

@@ -71,6 +71,8 @@ FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
 EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long version pcrel datarel)
+FRAME_LLD := $(addprefix $(BIN)/frame-lld-,near wide far)
+SAME_ADDRESS := $(addprefix $(BIN)/same-address-,a b debugframe-a debugframe-b)
 EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64 \
 	eh-hdr-control) $(EH_HDR_PATCHED)
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
@@ -89,13 +91,13 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-gcc-O2-no-eh-frame-hdr c-gcc-O2-static-pie \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
 	corner-gcc-O2-stackclash \
-	frame-lld-near frame-lld-far frame-sframe-mixed frame-sframe-only \
+	frame-sframe-mixed frame-sframe-only \
 	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
-	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -111,7 +113,7 @@ check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gc
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
-	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(SAME_ADDRESS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -298,9 +300,17 @@ build/frame/large.o: src/c/frame.s | build/frame
 	$(LLVM_MC) -triple=x86_64-linux-gnu -filetype=obj --large-code-model -o $@ $<
 
 $(BIN)/frame-lld-near: TEXT_BASE := 0x401000
+$(BIN)/frame-lld-near: EH_HDR_PAD := 0
+$(BIN)/frame-lld-wide: TEXT_BASE := 0x401000
+# src/c/frame.s has 3 FDEs; widening each (start, fde) pair from sdata4 to sdata8 adds 3 * 8 bytes.
+$(BIN)/frame-lld-wide: EH_HDR_PAD := 24
 $(BIN)/frame-lld-far: TEXT_BASE := 0x100401000
+$(BIN)/frame-lld-far: EH_HDR_PAD := 0
 $(BIN)/frame-lld-near $(BIN)/frame-lld-far: build/frame/large.o src/c/frame.lds | $(BIN)
-	$(LD_LLD) --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) -T src/c/frame.lds -o $@ $<
+	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
+$(BIN)/frame-lld-wide: build/frame/large.o src/c/frame.lds tools/patch_eh_hdr.py | $(BIN)
+	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
+	python3 tools/patch_eh_hdr.py --mode wide $@
 
 build/frame/sframe-mixed.o: src/c/frame.s | build/frame
 	$(AS) --gsframe -o $@ $<
@@ -653,10 +663,16 @@ $(BIN)/scale-dlopen: src/scale/dlopen.c src/scale/rounds.h src/c/work.h $(BIN)/l
 $(BIN)/jitmove: src/jitmove/workload.c src/jitmove/stub.S | $(BIN)
 	gcc -O2 -g -fasynchronous-unwind-tables -o $@ $^
 
-same-address: $(BIN)/same-address-a $(BIN)/same-address-b
+same-address: $(SAME_ADDRESS)
 
+$(BIN)/same-address-a $(BIN)/same-address-debugframe-a: PAD_WORDS := 2
+$(BIN)/same-address-b $(BIN)/same-address-debugframe-b: PAD_WORDS := 8
 $(BIN)/same-address-a $(BIN)/same-address-b: $(BIN)/same-address-%: src/c/same_address.c | $(BIN)
-	gcc -O2 -g -fno-pie -no-pie -DSPIN=spin_$* -DCALLER=caller_$* -o $@ $<
+	gcc -O2 -g -fno-pie -no-pie -fomit-frame-pointer -mno-red-zone -fno-stack-protector -Wl,--build-id \
+		-DPAD_WORDS=$(PAD_WORDS) -DSPIN=spin_$* -DCALLER=caller_$* -o $@ $<
+$(BIN)/same-address-debugframe-a $(BIN)/same-address-debugframe-b: $(BIN)/same-address-debugframe-%: src/c/same_address.c | $(BIN)
+	gcc -O2 -g $(NOCFI) -fno-pie -no-pie -fomit-frame-pointer -mno-red-zone -fno-stack-protector -Wl,--build-id \
+		-DPAD_WORDS=$(PAD_WORDS) -DSPIN=spin_$* -DCALLER=caller_$* -o $@ $<
 
 $(BIN)/libnofile.so: src/nofile/lib.c | $(BIN)
 	gcc -O2 -g -fPIC -shared -o $@ $<

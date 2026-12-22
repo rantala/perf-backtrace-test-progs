@@ -70,6 +70,32 @@ class PatchEhHdrTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             patch_bytes(bytes([1, 0x03]) + hdr[2:], 0, len(hdr), "datarel")
 
+    def test_wide_mode_sign_extends_table_entries(self):
+        entries = [(0x10, 0x100), (-0x20, -0x200)]
+        table = b"".join(
+            loc.to_bytes(4, "little", signed=True) + fde.to_bytes(4, "little", signed=True)
+            for loc, fde in entries
+        )
+        prefix = bytes([1, 0x1B, 0x03, 0x3B]) + (0x40).to_bytes(4, "little") + (2).to_bytes(4, "little")
+        padded = prefix + table + bytes(16)
+        wide = patch_bytes(padded, 0, len(padded), "wide")
+        self.assertEqual(wide[:3], prefix[:3])
+        self.assertEqual(wide[3], 0x3C)
+        self.assertEqual(wide[4:12], prefix[4:12])
+        decoded = [
+            int.from_bytes(wide[pos : pos + 8], "little", signed=True)
+            for pos in range(12, 44, 8)
+        ]
+        self.assertEqual(decoded, [0x10, 0x100, -0x20, -0x200])
+        # Unpadded table has no room for 16-byte entries.
+        unpadded = prefix + table
+        with self.assertRaises(ValueError):
+            patch_bytes(unpadded, 0, len(unpadded), "wide")
+        # Non-datarel-sdata4 table_enc is rejected.
+        wrong_enc = bytes([1, 0x1B, 0x03, 0x1B]) + padded[4:]
+        with self.assertRaises(ValueError):
+            patch_bytes(wrong_enc, 0, len(wrong_enc), "wide")
+
     def test_table_modes_reject_other_encodings_and_counts(self):
         hdr = bytes([1, 0x1B, 0x03, 0x3B, 0, 0, 0, 0]) + (1).to_bytes(4, "little") + bytes(8)
         for mode in ("unsorted", "short"):

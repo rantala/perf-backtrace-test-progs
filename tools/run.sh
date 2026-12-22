@@ -115,6 +115,7 @@ if [ -n "$SCENARIO" ]; then
 			eh-hdr-control:mixed_cfi | eh-hdr-unsorted:mixed_cfi | \
 			eh-hdr-short:mixed_cfi | eh-hdr-long:mixed_cfi | \
 			eh-hdr-version:mixed_cfi | eh-hdr-pcrel:mixed_cfi | eh-hdr-datarel:mixed_cfi | \
+			frame-lld-near:frame_lld | frame-lld-wide:frame_lld | frame-lld-far:frame_lld | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
@@ -122,6 +123,7 @@ if [ -n "$SCENARIO" ]; then
 			sig-nested:sig_nested | sig-nested:swapcontext | \
 			sig-nested:siglongjmp | sig-nested:siglongjmp_same | \
 			libgcc-unwind:unwind_backtrace | libgcc-unwind:unwind_search | \
+			dynamic-corner:jit_fp | dynamic-corner:jit_nofp | \
 			dynamic-corner:newline_dso | dynamic-corner:plain_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
 			haskell:ghc_stack | swift-async:swift_async | \
@@ -171,7 +173,7 @@ if [ $# -eq 0 ]; then
 	for f in bin/*; do
 		[ -f "$f" ] || continue
 		case $f in
-			*.so | *.debug | *.dbg | bin/c-gcc-O2-static-upx | bin/jitmove | bin/edge-riscv64-zcmp | \
+			*.so | *.debug | *.dbg | bin/c-gcc-O2-static-upx | bin/jitmove | bin/same-address-* | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
 			bin/edge-riscv64-zicfiss | \
 			bin/edge-s390x | bin/edge-s390x-frames | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \
@@ -255,7 +257,7 @@ for p in "$@"; do
 		exec-replace-nohdr-before)
 			workload+=("$ROUNDS" "$PWD/bin/exec-replace-nohdr-after")
 			;;
-		second-rx-segment | second-rx-control | edge-riscv64-zcmp | \
+		second-rx-segment | second-rx-control | frame-lld-* | edge-riscv64-zcmp | \
 		edge-riscv64-zcmp-wide | edge-riscv64-zcmt | edge-riscv32-cjal | edge-riscv64-zicfiss | \
 		edge-s390x | edge-s390x-frames | edge-loongarch64 | edge-ppc64le | edge-ppc64le-savegpr | \
 		edge-aarch64-sme) ;;
@@ -271,11 +273,15 @@ for p in "$@"; do
 		namespace-hops) event_args+=(-k mono) ;;
 		ffi-callback) ;;
 		dynamic-corner)
-			if [ -n "$SCENARIO" ]; then
-				# Keep the plugin at the path recorded in the mmap events.
-				plugin_dir=$(mktemp -d -- "$(realpath -- "$DATA")/$p$suffix.XXXXXX")
-				workload+=("$SCENARIO" "$plugin_dir")
-			fi
+			case $SCENARIO in
+				newline_dso | plain_dso)
+					# Keep the plugin at the path recorded in the mmap events.
+					plugin_dir=$(mktemp -d -- "$(realpath -- "$DATA")/$p$suffix.XXXXXX")
+					workload+=("$SCENARIO" "$plugin_dir")
+					;;
+				"") ;;
+				*) workload+=("$SCENARIO") ;;
+			esac
 			;;
 		go-preempt)
 			# Stop at every preemption with execute breakpoints instead of sampling.
@@ -349,7 +355,7 @@ for p in "$@"; do
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | eh-hdr-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
+		eh-split-phdr-* | eh-omit-table | eh-hdr-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")

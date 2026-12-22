@@ -2,9 +2,12 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 import unittest
 
+from unittest.mock import patch
+
 from check_cases import (
     columns_at,
     compare_frame_rows,
+    eh_hdr_info,
     llvm_frame_rows,
     llvm_rule,
     parse_frames,
@@ -138,3 +141,40 @@ class FrameRowsTest(unittest.TestCase):
         text = READELF_ROWS.replace(
             "   LOC           CFA      ra\n0000000000001020 rsp+8    c-8\n", "")
         self.assertEqual(readelf_frame_rows(text)[(1, 0x58)], {0x1020: {"CFA": "r7+8", 11: "c-8"}})
+
+
+class EhHdrInfoTest(unittest.TestCase):
+    def test_decodes_sdata8_tables_and_pointers(self):
+        va = 0x40017C
+        eh_va = 0x4001C0
+        entries = [(0x100401000, 0x4001D8), (0x100401010, 0x4001F0)]
+        table = b"".join(
+            (loc - va).to_bytes(8, "little", signed=True) + (fde - va).to_bytes(8, "little", signed=True)
+            for loc, fde in entries
+        )
+        hdr_wide = (
+            bytes([1, 0x1B, 0x03, 0x3C])
+            + (eh_va - (va + 4)).to_bytes(4, "little", signed=True)
+            + (2).to_bytes(4, "little")
+            + table
+        )
+        with patch("check_cases.section_bytes", return_value=(va, hdr_wide)):
+            info = eh_hdr_info("unused")
+        self.assertEqual(info, {
+            "version": 1, "ptr_enc": 0x1B, "table_enc": 0x3C,
+            "eh_frame": eh_va, "count": 2, "entries": entries, "room": 2,
+        })
+        hdr_far = (
+            bytes([1, 0x1C, 0x03, 0x3C])
+            + (eh_va - (va + 4)).to_bytes(8, "little", signed=True)
+            + (2).to_bytes(4, "little")
+            + table
+        )
+        with patch("check_cases.section_bytes", return_value=(va, hdr_far)):
+            info = eh_hdr_info("unused")
+        self.assertEqual(info, {
+            "version": 1, "ptr_enc": 0x1C, "table_enc": 0x3C,
+            "eh_frame": eh_va, "count": 2, "entries": entries, "room": 2,
+        })
+        with patch("check_cases.section_bytes", return_value=(va, hdr_far[:15])):
+            self.assertIsNone(eh_hdr_info("unused"))

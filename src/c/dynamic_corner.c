@@ -272,7 +272,7 @@ int main(int argc, char **argv)
 	char self[PATH_MAX];
 
 	if (argc > 4) {
-		fprintf(stderr, "Usage: %s [rounds [newline_dso|plain_dso [directory]]]\n", argv[0]);
+		fprintf(stderr, "Usage: %s [rounds [jit_fp|jit_nofp|newline_dso|plain_dso [directory]]]\n", argv[0]);
 		return 2;
 	}
 	if (!execfn) {
@@ -288,6 +288,26 @@ int main(int argc, char **argv)
 	if (scenario) {
 		const char *name;
 
+		if (!strcmp(scenario, "jit_fp") || !strcmp(scenario, "jit_nofp")) {
+			int fp = !strcmp(scenario, "jit_fp");
+
+			if (argc == 4) {
+				fprintf(stderr, "Usage: %s [rounds [jit_fp|jit_nofp|newline_dso|plain_dso [directory]]]\n", argv[0]);
+				return 2;
+			}
+			if (fp) {
+				jit_fp_fn = make_jit_stub(jit_fp_code, sizeof(jit_fp_code));
+				for (int r = 0; r < rounds; r++)
+					scenario_jit_fp();
+				munmap((void *)jit_fp_fn, 4096);
+			} else {
+				jit_nofp_fn = make_jit_stub(jit_nofp_code, sizeof(jit_nofp_code));
+				for (int r = 0; r < rounds; r++)
+					scenario_jit_nofp();
+				munmap((void *)jit_nofp_fn, 4096);
+			}
+			return 0;
+		}
 		if (!strcmp(scenario, "newline_dso"))
 			name = "lib plugin\nname.so";
 		else if (!strcmp(scenario, "plain_dso"))

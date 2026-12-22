@@ -127,7 +127,7 @@ elfutils shows up as a passing check. Pass
 `--expect-current` to `compare.py` to check the known current behavior
 instead for `skip_end`, `steps_over`, `stack_mid`, `stack_over`,
 `div_zero`, `mod_zero`, `zpr_uleb`, `ebp_zero_outer`, `ppc_local`,
-`noncontig_dso`, `dso_reuse`, `val_expr_reg_opreg`, `reg_chain` and
+`noncontig_dso`, `dso_reuse`, `jit_fp`, `jit_nofp`, `val_expr_reg_opreg`, `reg_chain` and
 `entry_start`.
 For the bounded stops `stack_over`, `div_zero` and `mod_zero`, it also
 accepts an empty libunwind chain. A missing sample or a nonempty chain
@@ -255,7 +255,7 @@ individual case.
 | `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |
 | `c-clang-O2-{lld,gas,bbsections}` | Clang's integrated assembler, GNU as, or Clang basic-block sections, all linked with lld |
 | `corner-gcc-O2-stackclash` | `corner.c` built with `-fstack-clash-protection` (stack probing loops in large frames) |
-| `frame-lld-{near,far}` | identical fixed-length assembly workload with 32-bit or 64-bit `.eh_frame_hdr` table entries |
+| `frame-lld-{near,wide,far}` | identical fixed-length assembly workload with 32-bit `.eh_frame_hdr` entries, 64-bit table entries at a near address, or 64-bit header and table entries past 4 GiB |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, `DW_CFA_val_offset`/`DW_CFA_val_offset_sf`, `DW_OP_deref_size` widths 3 and 5, `DW_CFA_def_cfa_register` after a CFA expression, 8-deep state stack with 32 explicit register rules, and hot prologue/epilogue transitions |
 | `cfi-setloc-debugframe` | PIE executable and `.debug_frame`-only `libsetloc.so` using `DW_CFA_set_loc` with an absolute address past the call site |
@@ -386,20 +386,28 @@ the failing gate for `proepi` is the exact breakpoint hit count. For
 `nocfi_lazy_plt_stub` through `call_with_zero_rbp` and
 `scenario_lazy_plt` to `main`.
 
-#### DSO filenames
+#### DSO filenames and anonymous trampolines
 
 ```sh
 make bin/dynamic-corner
 SCENARIO=plain_dso tools/run.sh dynamic-corner
 SCENARIO=newline_dso tools/run.sh dynamic-corner
+SCENARIO=jit_fp tools/run.sh dynamic-corner
+SCENARIO=jit_nofp tools/run.sh dynamic-corner
 ```
 
-Both cases require `spin -> dl_cb -> plugin_run -> scenario_newline_dso
--> main` in order. The same plugin has a plain filename in `plain_dso`
-and a space and newline in its name in `newline_dso`. The latter splits
-the frame across two lines of `perf script` output. Each recording keeps
-its own copy in a directory under `DATA`. Leave it at the recorded path
-for replay with `NORECORD=1`.
+`plain_dso` and `newline_dso` require `spin -> dl_cb -> plugin_run ->
+scenario_newline_dso -> main` in order. The same plugin has a plain
+filename in `plain_dso` and a space and newline in its name in
+`newline_dso`. The latter splits the frame across two lines of
+`perf script` output. Each recording keeps its own copy in a directory
+under `DATA`. Leave it at the recorded path for replay with `NORECORD=1`.
+
+`jit_fp` and `jit_nofp` call `spin` through an anonymous `mmap`
+trampoline, with or without a frame pointer. `jit_fp` requires
+recovering the anonymous trampoline frame (`[unknown]`), `scenario_jit_fp`
+and `main` after `spin`; `jit_nofp` requires keeping the anonymous
+trampoline frame after `spin`.
 
 #### Post-`exec`, second RX segment, stale build-IDs, and `_start` entry
 
@@ -572,14 +580,26 @@ to isolate table-container edge cases found in `libdw` and `libunwind`:
 - `cfi-dwarf64` encodes `bridge`'s CFI only in a 64-bit DWARF v4
   `.debug_frame` CIE/FDE (`0xffffffff` length escape and 64-bit CIE ID).
 
+- `frame-lld-near`, `frame-lld-wide` and `frame-lld-far` share the same
+  fixed-length assembly workload (`spin → middle → _start`,
+  `SCENARIO=frame_lld`). `frame-lld-near` uses 32-bit `sdata4` table
+  entries at `0x401000`. `frame-lld-wide` keeps the same `.text` address
+  and widens the table entries to `DW_EH_PE_datarel | DW_EH_PE_sdata8`
+  with `tools/patch_eh_hdr.py --mode wide`, isolating 64-bit table
+  decoding from the load address. `frame-lld-far` maps `.text` at
+  `0x100401000`, so lld emits 64-bit encodings for both `eh_frame_ptr`
+  and the table entries.
+
 ```sh
 make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
     bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64 \
     bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long \
-    bin/eh-hdr-version bin/eh-hdr-pcrel bin/eh-hdr-datarel
+    bin/eh-hdr-version bin/eh-hdr-pcrel bin/eh-hdr-datarel \
+    bin/frame-lld-near bin/frame-lld-wide bin/frame-lld-far
 SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
 SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
 SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-version eh-hdr-pcrel eh-hdr-datarel
+SCENARIO=frame_lld tools/run.sh frame-lld-near frame-lld-wide frame-lld-far
 ```
 
 #### Clang CFI (`cfi-jump`)
@@ -1045,21 +1065,27 @@ the CPU allows.
 
 ### Same virtual address in two processes
 
-`make same-address` builds two non-PIE x86-64 executables with distinct leaf
-and caller names. Both leaves occupy the same virtual address range. Record
-both processes together and check each sample against the PID and range
-reported by the corresponding executable.
+`make same-address` builds two pairs of non-PIE x86-64 executables with
+distinct leaf and caller names: `same-address-{a,b}` (`.eh_frame`) and
+`same-address-debugframe-{a,b}` (`.debug_frame` only for the workload
+functions). In each pair both leaves occupy the same virtual address
+range with different stack frame sizes, so reusing one executable's
+unwind table for the other fails to recover the caller and `main`.
+Record both processes together and check each sample against the PID and
+range reported by the corresponding executable.
 
 ```sh
 make same-address
 tools/run-same-address.sh
+tools/run-same-address.sh --debugframe
 ```
 
 The check requires overlapping sampling intervals. Every sampled IP in the
 shared range must resolve to the correct leaf and executable for its PID.
-Both unwinders must also recover the matching caller. Increase `ROUNDS` for
-longer runs. The recording directory contains the PID and range files for
-rechecking with `tools/check_same_address.py`.
+Both unwinders must also recover the matching caller and `main`. Increase
+`ROUNDS` for longer runs. The recording directory stores the executable
+prefix, PID and range files for rechecking with
+`tools/check_same_address.py`.
 
 ### Local `debuginfod` separate `.debug_frame`
 
@@ -1455,13 +1481,17 @@ the old copy, and runs it again. Run it with `tools/run-jitmove.sh`:
 ```sh
 make bin/jitmove
 tools/run-jitmove.sh
+tools/run-jitmove.sh --strict
+tools/run-jitmove.sh --strict --tmp
 ```
 
 `tools/check_jitmove.py` reads the two address ranges printed by the
 workload. Each sample in either range must resolve to `jitmove_spin` in
 the same generated ELF file. Otherwise the check exits nonzero. It also
 reports how often each unwinder recovers `jitmove_caller` before and after
-the move.
+the move. Pass `--strict` to require both unwinders to show
+`jitmove_spin` and `jitmove_caller` in every sample before and after the
+move.
 
 ### Reusing a JIT address
 
@@ -1581,6 +1611,9 @@ make bin/c-gcc-O2-fp bin/corner-gcc-O2-fp
 EVENT=cpu-clock:u tools/run-defer.sh c-gcc-O2-fp corner-gcc-O2-fp
 NORECORD=1 tools/run-defer.sh c-gcc-O2-fp corner-gcc-O2-fp
 ```
+
+Once `make m32-cases` is built, `tools/run-defer.sh c-gcc-O2-fp-m32`
+exercises compat 32-bit deferred frame pointers.
 
 The script verifies the recorded modes with `perf evlist -v` and reports
 mean user depth and the shares of samples with a caller and a recognized
@@ -1793,7 +1826,15 @@ Further fixtures and tools that could be added.
 - Check `perf version --build-options` for both `libunwind` and
   `libdw-dwarf-unwind` before recording or comparing. Check the replay
   binary even when `RECORD_PERF` differs or `--expect-current` allows an
-  empty chain.
+  empty chain. Add an optional `perf test 'DWARF unwind'` preflight that
+  requires `Ok` for both the `libdw` and `libunwind` subtests, not just
+  exit code 0 (a single-backend build passes the unsplit test with 0).
+- Add a function-entry breakpoint case (sampled before `push %rbp`, like
+  `proepi`) to `tools/run-defer.sh` to check deferred frame-pointer
+  unwinding at the start of a function against `dwarf` and plain `fp`.
+- Add a small malformed-jitdump generator and `perf inject --jit`
+  sanitizer check to verify rejection of truncated, unterminated, or
+  out-of-bounds jitdump records without crashes or leaks.
 - Check that CPython injection preserves sample keys and recorded IPs,
   as the V8 check does. Fail `--python` on dropped, extra or changed
   samples before comparing the trampoline frames.

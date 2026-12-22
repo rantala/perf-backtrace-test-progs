@@ -29,10 +29,6 @@ for arg in "$@"; do
 		*) echo "Usage: $0 [--reuse] [--strict] [--tmp]" >&2; exit 2 ;;
 	esac
 done
-if (( strict && !reuse )); then
-	echo "Usage: $0 [--reuse] [--strict] [--tmp]" >&2
-	exit 2
-fi
 
 workload_args=()
 check_args=()

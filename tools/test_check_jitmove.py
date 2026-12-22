@@ -6,7 +6,7 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from check_jitmove import check, check_elf, phase_hits, read_ranges
+from check_jitmove import check, check_elf, main, phase_hits, read_ranges
 
 
 class CheckJitmoveTest(unittest.TestCase):
@@ -72,6 +72,40 @@ class CheckJitmoveTest(unittest.TestCase):
         tmp_good = {before: tmp_leaves[before] + [caller], after: tmp_leaves[after]}
         perf.side_effect = [(tmp_leaves, 0), (tmp_good, 0), (tmp_good, 0)]
         self.assertTrue(check(args))
+
+    @patch("builtins.print")
+    @patch("check_jitmove.perf_script")
+    def test_strict_move_checks_both_phases_and_both_unwinders(self, perf, _print):
+        ranges = Mock()
+        ranges.read_text.return_value = "before 100 120\nafter 200 220\n"
+        args = Namespace(
+            reuse=False, strict=True, require_tmp=False, ranges=ranges, data=Path("jit.data"), perf="perf"
+        )
+        before = ("1", "0.1", 0)
+        after = ("1", "0.2", 0)
+        leaves = {
+            before: [("jitmove_spin", "jitted-1-1.so", 0x110)],
+            after: [("jitmove_spin", "jitted-1-1.so", 0x210)],
+        }
+        caller = ("jitmove_caller", "jitmove", 0x400000)
+        good = {before: leaves[before] + [caller], after: leaves[after] + [caller]}
+        for report, expected in (
+            (good, True),
+            ({before: good[before], after: leaves[after]}, False),
+            ({before: leaves[before], after: good[after]}, False),
+            ({before: good[before], after: []}, False),
+        ):
+            with self.subTest(report=report):
+                perf.side_effect = [(leaves, 0), (good, 0), (report, 0)]
+                self.assertEqual(check(args), expected)
+        args.strict = False
+        perf.side_effect = [(leaves, 0), (good, 0), ({}, 0)]
+        self.assertTrue(check(args))
+        with patch("sys.argv", ["check_jitmove.py", "--strict", "jit.data", "ranges.txt"]):
+            with patch("check_jitmove.check", return_value=True) as mock_check:
+                self.assertEqual(main(), 0)
+                self.assertTrue(mock_check.call_args.args[0].strict)
+                self.assertFalse(mock_check.call_args.args[0].reuse)
 
     @patch("builtins.print")
     @patch("check_jitmove.perf_script")

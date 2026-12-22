@@ -32,6 +32,10 @@ if argv and argv[0] == "record":
 data = argv[argv.index("-i") + 1] if "-i" in argv else ""
 if "stack_dump_short" in data:
     samples = [(1, ("stack_dump_leaf",))]
+elif "dynamic-corner.jit_fp" in data:
+    samples = [(1, ("spin", "[unknown]", "scenario_jit_fp", "main"))]
+elif "dynamic-corner.jit_nofp" in data:
+    samples = [(1, ("spin", "[unknown]"))]
 elif "dynamic-corner." in data:
     samples = [(1, ("spin", "dl_cb", "plugin_run", "scenario_newline_dso", "main"))]
 elif "proepi" in data:
@@ -48,7 +52,8 @@ for tick, chain in samples:
     else:
         print(f"123 {stamp}:")
         for i, symbol in enumerate(chain):
-            print(f"    {0x401000 + 0x100 * i:x} {symbol} (/tmp/prog)")
+            dso = "/tmp/perf-123.map" if symbol == "[unknown]" else "/tmp/prog"
+            print(f"    {0x401000 + 0x100 * i:x} {symbol} ({dso})")
 """
 
 STUB_NM = """#!/bin/sh
@@ -143,6 +148,13 @@ class RunShTest(unittest.TestCase):
             self.assertEqual(Path(args[-1]).parent, self.root / "data")
             self.assertTrue(Path(args[-1]).is_dir())
         self.assertEqual(len({record[-1] for record in self.records()}), 3)
+
+    def test_jit_scenarios_do_not_create_a_plugin_directory(self):
+        for scenario in ("jit_fp", "jit_nofp"):
+            out = self.run_sh("dynamic-corner", SCENARIO=scenario, ROUNDS="3")
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertEqual(self.workload(self.records()[-1]), ["bin/dynamic-corner", "3", scenario])
+            self.assertFalse(any(p.is_dir() for p in (self.root / "data").iterdir()))
 
     def test_loader_is_kept_for_fallback_edge_proepi(self):
         out = self.run_sh("fallback-edge", LOADER="1", SCENARIO="proepi")

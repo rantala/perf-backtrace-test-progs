@@ -10,7 +10,20 @@ from pathlib import Path
 from compare import STYLES, perf_script
 
 
-def check(perf, directory):
+def resolve_prefix(directory, explicit):
+    if explicit is not None:
+        prefix = explicit
+    elif (directory / "prefix").is_file():
+        prefix = (directory / "prefix").read_text().strip()
+    else:
+        prefix = "same-address"
+    if not prefix or "/" in prefix or ".." in prefix:
+        raise ValueError(f"invalid executable prefix: {prefix!r}")
+    return prefix
+
+
+def check(perf, directory, prefix=None):
+    prefix = resolve_prefix(directory, prefix)
     pids = {}
     ranges = set()
     for variant in ("a", "b"):
@@ -40,10 +53,10 @@ def check(perf, directory):
     for style in (None, *STYLES):
         samples = sampled if style is None else perf_script(perf, data, style)[0]
         for pid, variant in pids.items():
-            exe = f"same-address-{variant}"
+            exe = f"{prefix}-{variant}"
             expected = [(f"spin_{variant}", exe)]
             if style:
-                expected.append((f"caller_{variant}", exe))
+                expected.extend([(f"caller_{variant}", exe), ("main", exe)])
             matched = 0
             for key in hits[pid]:
                 frames = samples.get(key, ())[:len(expected)]
@@ -58,9 +71,10 @@ def check(perf, directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--perf", default="perf")
+    parser.add_argument("--prefix", help="executable prefix before -a and -b")
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
-        sys.exit(0 if check(args.perf, args.directory) else 1)
+        sys.exit(0 if check(args.perf, args.directory, args.prefix) else 1)
     except (OSError, ValueError, RuntimeError) as err:
         sys.exit(str(err))

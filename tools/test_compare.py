@@ -10,11 +10,14 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from compare import (
+    ANON_FRAME_POSITIONS,
     IFUNC_RESOLVER,
+    SCENARIOS,
     UNPARSED,
     baseline_summary,
     check_baseline,
     check_scenario,
+    check_unwind_stderr,
     classify,
     complete,
     fmt,
@@ -910,6 +913,70 @@ print('Processed 24 samples and lost 70.83%!', file=sys.stderr)
         res = run("entry_start", "--expect-current")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(run("entry_start_next", "--expect-current").returncode, 1)
+
+    def test_jit_scenarios_validate_anon_dso_and_fp_callers(self):
+        k = ("1", "1.0", 0)
+        anon_chain = [
+            ("spin", "/tmp/dynamic-corner", None),
+            ("[unknown]", "/tmp/perf-1.map", 0x7F000000100B),
+            ("scenario_jit_fp", "/tmp/dynamic-corner", None),
+            ("main", "/tmp/dynamic-corner", None),
+        ]
+        bogus_chain = [
+            ("spin", "/tmp/dynamic-corner", None),
+            ("[unknown]", "[unknown]", 0xDEADBEEF),
+            ("scenario_jit_fp", "/tmp/dynamic-corner", None),
+            ("main", "/tmp/dynamic-corner", None),
+        ]
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(
+                check_scenario(
+                    "dynamic-corner", "libunwind", {k: anon_chain}, [k],
+                    SCENARIOS["jit_fp"],
+                    anon_positions=ANON_FRAME_POSITIONS["jit_fp"],
+                )
+            )
+            self.assertFalse(
+                check_scenario(
+                    "dynamic-corner", "libunwind", {k: bogus_chain}, [k],
+                    SCENARIOS["jit_fp"],
+                    anon_positions=ANON_FRAME_POSITIONS["jit_fp"],
+                )
+            )
+            self.assertFalse(
+                check_scenario(
+                    "dynamic-corner", "libunwind", {k: anon_chain[:2]}, [k],
+                    SCENARIOS["jit_fp"],
+                    anon_positions=ANON_FRAME_POSITIONS["jit_fp"],
+                )
+            )
+            self.assertTrue(
+                check_scenario(
+                    "dynamic-corner", "libunwind", {k: anon_chain[:2]}, [k],
+                    SCENARIOS["jit_nofp"],
+                    anon_positions=ANON_FRAME_POSITIONS["jit_nofp"],
+                )
+            )
+            self.assertFalse(
+                check_scenario(
+                    "dynamic-corner", "libunwind", {k: bogus_chain[:2]}, [k],
+                    SCENARIOS["jit_nofp"],
+                    anon_positions=ANON_FRAME_POSITIONS["jit_nofp"],
+                )
+            )
+
+    def test_check_unwind_stderr_rejects_missing_or_unknown_backend(self):
+        check_unwind_stderr("", "perf script (libdw)")
+        with self.assertRaisesRegex(RuntimeError, "not built into perf"):
+            check_unwind_stderr(
+                "Error: libunwind dwarf unwinding not built into perf\n",
+                "perf script (libunwind)",
+            )
+        with self.assertRaisesRegex(RuntimeError, "Unknown unwind style"):
+            check_unwind_stderr(
+                "Unknown unwind style: bogus\n",
+                "perf script (bogus)",
+            )
 
 
 if __name__ == "__main__":

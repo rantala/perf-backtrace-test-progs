@@ -251,29 +251,38 @@ def eh_hdr_table(binary):
 
 
 def eh_hdr_info(binary):
-    """Decode an .eh_frame_hdr with an sdata4 eh_frame_ptr and a udata4 count.
+    """Decode an .eh_frame_hdr with sdata4/sdata8 pointers and a udata4 count.
 
     Return a dict with version, ptr_enc, table_enc, eh_frame (the decoded
     eh_frame_ptr), count, entries and room, or None for other layouts.
     """
     va, data = section_bytes(binary, ".eh_frame_hdr")
-    if len(data) < 12 or data[1] not in (0x1B, 0x3B) or data[2] != 0x03 or data[3] not in (0x1B, 0x3B):
+    if len(data) < 4 or data[1] not in (0x1B, 0x1C, 0x3B, 0x3C) or data[2] != 0x03 or data[3] not in (0x1B, 0x1C, 0x3B, 0x3C):
         return None
+    ptr_size = 8 if (data[1] & 0x0F) == 0x0C else 4
+    count_off = 4 + ptr_size
+    table_off = count_off + 4
+    if len(data) < table_off:
+        return None
+    elem_size = 8 if (data[3] & 0x0F) == 0x0C else 4
+    stride = 2 * elem_size
 
-    def value(pos, enc):
-        base = va + pos if enc == 0x1B else va
-        return base + int.from_bytes(data[pos : pos + 4], "little", signed=True)
+    def value(pos, enc, width):
+        base = va + pos if (enc & 0x70) == 0x10 else va
+        return base + int.from_bytes(data[pos : pos + width], "little", signed=True)
 
-    count = int.from_bytes(data[8:12], "little")
-    room = (len(data) - 12) // 8
+    count = int.from_bytes(data[count_off:table_off], "little")
+    room = (len(data) - table_off) // stride
     return {
         "version": data[0],
         "ptr_enc": data[1],
         "table_enc": data[3],
-        "eh_frame": value(4, data[1]),
+        "eh_frame": value(4, data[1], ptr_size),
         "count": count,
-        "entries": [(value(pos, data[3]), value(pos + 4, data[3]))
-                    for pos in range(12, 12 + 8 * min(count, room), 8)],
+        "entries": [
+            (value(pos, data[3], elem_size), value(pos + elem_size, data[3], elem_size))
+            for pos in range(table_off, table_off + stride * min(count, room), stride)
+        ],
         "room": room,
     }
 
@@ -560,6 +569,126 @@ def main():
         hdr_ids.add(build_id[1] if build_id else None)
         check(subprocess.run([binary, "1"], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
     check(None not in hdr_ids and len(hdr_ids) == len(hdr_tables), f"eh-hdr-*: expected distinct build IDs, got {hdr_ids}")
+
+    # frame-lld-{near,wide,far}: separate table width (sdata8) from a >4 GiB base.
+    near_text = section_bytes(args.bin / "frame-lld-near", ".text")
+    frame_ids = set()
+    for name, want_ptr, want_tbl, want_va in (
+        ("near", 0x1B, 0x3B, 0x401000),
+        ("wide", 0x1B, 0x3C, 0x401000),
+        ("far", 0x1C, 0x3C, 0x100401000),
+    ):
+        binary = args.bin / f"frame-lld-{name}"
+        info = eh_hdr_info(binary) or {}
+        eh_va, eh_bytes = section_bytes(binary, ".eh_frame")
+        text_va, text_bytes = section_bytes(binary, ".text")
+        syms = function_ranges(binary)
+        want_locs = sorted(syms[s][0] for s in ("_start", "middle", "spin"))
+        entries = info.get("entries", [])
+        check(
+            info.get("version") == 1
+            and info.get("ptr_enc") == want_ptr
+            and info.get("table_enc") == want_tbl
+            and info.get("count") == 3
+            and info.get("room") == 3
+            and info.get("eh_frame") == eh_va
+            and entries == sorted(entries)
+            and [loc for loc, _ in entries] == want_locs
+            and all(eh_va <= fde < eh_va + len(eh_bytes) for _, fde in entries),
+            f"{binary}: unexpected .eh_frame_hdr {info}",
+        )
+        check(
+            text_va == want_va and text_bytes and text_bytes == near_text[1],
+            f"{binary}: unexpected .text address {text_va:#x} or bytes",
+        )
+        if name == "wide":
+            check((text_va, text_bytes) == near_text, f"{binary}: .text differs from frame-lld-near")
+        unwind = subprocess.run(["llvm-readelf", "--unwind", binary], capture_output=True, text=True, check=False)
+        llvm_entries = [
+            (int(loc, 16), int(fde, 16))
+            for loc, fde in re.findall(
+                r"entry \d+ \{\s+initial_location: (0x[0-9a-f]+)\s+address: (0x[0-9a-f]+)",
+                unwind.stdout,
+            )
+        ]
+        check(
+            unwind.returncode == 0 and llvm_entries == entries,
+            f"{binary}: llvm-readelf --unwind failed or disagreed on table entries: {llvm_entries}",
+        )
+        build_id = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", binary], text=True))
+        frame_ids.add(build_id[1] if build_id else None)
+        check(subprocess.run([binary], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
+    check(None not in frame_ids and len(frame_ids) == 3, f"frame-lld-*: expected distinct build IDs, got {frame_ids}")
+
+    # same-address-{a,b} and same-address-debugframe-{a,b}: identical hot range
+    # with distinct frame sizes and distinct unwind tables.
+    for prefix, debug_only in (("same-address", False), ("same-address-debugframe", True)):
+        hot_ranges = set()
+        cfa_rules = {}
+        ids = set()
+        for variant in ("a", "b"):
+            binary = args.bin / f"{prefix}-{variant}"
+            hot_va, hot_bytes = section_bytes(binary, "hot")
+            check(hot_va and hot_bytes, f"{binary}: missing hot section")
+            hot_ranges.add((hot_va, len(hot_bytes)))
+            syms = function_ranges(binary)
+            spin_name = f"spin_{variant}"
+            caller_name = f"caller_{variant}"
+            check(
+                spin_name in syms and syms[spin_name][0] == hot_va and caller_name in syms,
+                f"{binary}: expected {spin_name} at {hot_va:#x} and {caller_name}",
+            )
+            res = subprocess.run([binary, "1"], capture_output=True, text=True, check=False)
+            out_parts = res.stdout.strip().split()
+            check(
+                res.returncode == 0
+                and len(out_parts) == 3
+                and int(out_parts[1], 16) == hot_va
+                and int(out_parts[2], 16) == hot_va + len(hot_bytes),
+                f"{binary}: unexpected smoke run output {res.stdout!r} (rc={res.returncode})",
+            )
+            build_id = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", binary], text=True))
+            ids.add(build_id[1] if build_id else None)
+            frames = subprocess.check_output(["readelf", "--debug-dump=frames-interp", binary], text=True)
+            eh_text, dbg_marker, dbg_text = frames.partition("Contents of the .debug_frame section:")
+            eh_tables = parse_frames(eh_text)
+            dbg_tables = parse_frames(dbg_text) if dbg_marker else []
+            if debug_only:
+                check(
+                    not columns_at(eh_tables, syms[spin_name][0])
+                    and not columns_at(eh_tables, syms[caller_name][0]),
+                    f"{binary}: unexpected .eh_frame FDE for {spin_name} or {caller_name}",
+                )
+                check(
+                    bool(columns_at(dbg_tables, syms[spin_name][0]))
+                    and bool(columns_at(dbg_tables, syms[caller_name][0])),
+                    f"{binary}: missing .debug_frame FDE for {spin_name} or {caller_name}",
+                )
+                active_tables = dbg_tables
+            else:
+                check(
+                    bool(columns_at(eh_tables, syms[spin_name][0]))
+                    and bool(columns_at(eh_tables, syms[caller_name][0])),
+                    f"{binary}: missing .eh_frame FDE for {spin_name} or {caller_name}",
+                )
+                active_tables = eh_tables
+            cfa_offsets = []
+            for start, end, cols, rows in active_tables:
+                if start <= hot_va < end and "CFA" in cols:
+                    idx = cols.index("CFA")
+                    for _addr, rules in rows:
+                        if idx < len(rules):
+                            m_off = re.fullmatch(r"rsp\+(\d+)", rules[idx])
+                            if m_off:
+                                cfa_offsets.append(int(m_off[1]))
+            cfa_rules[variant] = max(cfa_offsets) if cfa_offsets else None
+            check(
+                cfa_rules[variant] is not None and cfa_rules[variant] > 8,
+                f"{binary}: expected allocated rsp+N (N>8) CFA in {spin_name}, got {cfa_offsets!r}",
+            )
+        check(len(hot_ranges) == 1, f"{prefix}: hot range differs between a and b: {hot_ranges}")
+        check(cfa_rules.get("a") != cfa_rules.get("b"), f"{prefix}: identical body CFA offsets: {cfa_rules}")
+        check(None not in ids and len(ids) == 2, f"{prefix}: expected distinct build IDs, got {ids}")
 
     d64 = args.bin / "cfi-dwarf64"
     d64_eh, _, d64_dbg = subprocess.check_output(["objdump", "-WFN", d64], text=True).partition(
@@ -1340,6 +1469,14 @@ def main():
 
     dynamic = args.bin / "dynamic-corner"
     check(unwind_pc(dynamic, "dl_cb") is not None, f"{dynamic}: dl_cb must call spin")
+    dynamic_syms = function_ranges(dynamic)
+    for fn in ("scenario_jit_fp", "scenario_jit_nofp"):
+        check(fn in dynamic_syms, f"{dynamic}: missing {fn}")
+    for mode in ("jit_fp", "jit_nofp"):
+        res = subprocess.run([dynamic, "1", mode], capture_output=True, text=True)
+        check(res.returncode == 0, f"{dynamic} {mode}: {res.stderr.strip()}")
+    extra_arg = subprocess.run([dynamic, "1", "jit_fp", "/tmp"], capture_output=True, text=True)
+    check(extra_arg.returncode == 2, f"{dynamic} jit_fp /tmp: expected exit 2, got {extra_arg.returncode}")
     for mode, name in (("plain_dso", "libplugin.so"), ("newline_dso", "lib plugin\nname.so")):
         with tempfile.TemporaryDirectory() as directory:
             res = subprocess.run([dynamic, "2", mode, directory], capture_output=True, text=True)

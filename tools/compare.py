@@ -226,6 +226,9 @@ SCENARIOS = {
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
     "exec_after": ("exec_leaf", "exec_mid", "exec_outer", "main"),
+    "frame_lld": ("spin", "middle", "_start"),
+    "jit_fp": ("spin", "[unknown]", "scenario_jit_fp", "main"),
+    "jit_nofp": ("spin", "[unknown]"),
     "noncontig_dso": ("noncontig_far_leaf", "noncontig_cb", "noncontig_outer", "main"),
     "dso_reuse": (
         ("reuse_spin_a", "reuse_entry_a", "run_phase", "main"),
@@ -337,6 +340,8 @@ KNOWN_DIVERGENCES = {
     "ebp_zero_outer": {"libdw": ("spin", "x86_ebp_zero_outer")},
     "ppc_local": {"libdw": ("spin", "ppc_backchain", "ppc_backchain", "ppc_entry", "_start")},
     "noncontig_dso": {"libdw": ("noncontig_far_leaf",)},
+    "jit_fp": {"libdw": ("spin",)},
+    "jit_nofp": {"libdw": ("spin",)},
     # Only phase B stops early. Phase A can have startup frames after main.
     "dso_reuse": {"libdw": {"reuse_spin_b": ("reuse_spin_b", "reuse_entry_b")}},
     "val_expr_reg_opreg": {"libunwind": ()},
@@ -344,6 +349,18 @@ KNOWN_DIVERGENCES = {
     # libdw follows the startup CFI and reports argc as a return address.
     "entry_start": {"libdw": ("_start", "[unknown]")},
 }
+
+
+ANON_DSO_RE = re.compile(r"^(?://anon|\[anon\]|/tmp/perf-\d+\.map)$")
+ANON_FRAME_POSITIONS = {"jit_fp": (1,), "jit_nofp": (1,)}
+UNWIND_ERR_RE = re.compile(r"dwarf unwinding not built into perf|Unknown unwind style:")
+
+
+def check_unwind_stderr(stderr, context):
+    """Raise RuntimeError if perf reported an unavailable or unknown unwind style."""
+    for line in stderr.splitlines():
+        if UNWIND_ERR_RE.search(line):
+            raise RuntimeError(f"{context}: {line.strip()}")
 
 
 def warn_lost(data, stderr, seen=None):
@@ -393,6 +410,8 @@ def perf_script(
             if out.returncode:
                 report = style or "sample IPs"
                 raise RuntimeError(f"perf script ({report}) failed:\n{out.stderr[-2000:]}")
+            if style:
+                check_unwind_stderr(out.stderr, f"perf script ({style})")
             warn_lost(data, out.stderr, seen_losses)
     return parse(out.stdout, keep_ip=keep_ip), elapsed
 
@@ -484,12 +503,18 @@ def classify(lu, dw):
     return ("libunwind shorter" if len(lu) < len(dw) else "libdw shorter"), n
 
 
-def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=None, allow_prefix=False):
+def check_scenario(
+    name, style, samples, keys, expected, *, exact=False, leaf=None, allow_prefix=False,
+    anon_positions=(),
+):
     # leaf names the sampled function when expected is an empty override.
     if not keys:
         print(f"{name} {style}: no samples in {leaf or expected[0]}")
         return False
 
+    check_anon = tuple(
+        pos for pos in anon_positions if pos < len(expected) and expected[pos] == "[unknown]"
+    )
     matched = 0
     stopped = 0
     missing = 0
@@ -500,9 +525,16 @@ def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=No
             continue
         chain = samples[key]
         prefix = tuple(frame[0] for frame in (chain if exact else chain[: len(expected)]))
-        if prefix == expected:
+        anon_ok = all(
+            pos < len(chain) and ANON_DSO_RE.match(chain[pos][1]) is not None
+            for pos in check_anon
+        )
+        if prefix == expected and anon_ok:
             matched += 1
-        elif allow_prefix and prefix == expected[:1]:
+        elif allow_prefix and prefix == expected[:1] and all(
+            ANON_DSO_RE.match(chain[pos][1]) is not None
+            for pos in check_anon if pos < len(prefix)
+        ):
             # Only the pinned leaf-only stop counts: a .debug_frame-only
             # build without libunwind support stops at spin, it does not
             # recover a partial caller chain.
@@ -515,7 +547,7 @@ def check_scenario(name, style, samples, keys, expected, *, exact=False, leaf=No
         print(f"  missing {missing} sample(s) from {style} output")
     if example is not None:
         print(f"  expected: {' < '.join(expected)}")
-        print(f"  observed: {' < '.join(map(fmt, example)) or '<empty>'}")
+        print(f"  observed: {' < '.join(fmt(frame, show_dso=bool(check_anon)) for frame in example) or '<empty>'}")
     return matched + stopped == len(keys)
 
 
@@ -872,6 +904,7 @@ def main():
                         label, style, samples, scenario_keys, style_expected,
                         exact=style_exact, leaf=expected[0],
                         allow_prefix=args.allow_libunwind_prefix and style == "libunwind",
+                        anon_positions=ANON_FRAME_POSITIONS.get(args.scenario, ()),
                     ):
                         checks_ok = False
         if args.scenario in LANDMARK_SCENARIOS:
