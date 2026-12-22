@@ -128,7 +128,7 @@ elfutils shows up as a passing check. Pass
 `--expect-current` to `compare.py` to check the known current behavior
 instead for `skip_end`, `steps_over`, `stack_mid`, `stack_over`,
 `div_zero`, `mod_zero`, `zpr_uleb`, `ebp_zero_outer`, `ppc_local`,
-`noncontig_dso`, `dso_reuse`, `jit_fp`, `jit_nofp`, `val_expr_reg_opreg`, `reg_chain` and
+`noncontig_dso`, `dso_reuse`, `jit_fp`, `jit_nofp`, `val_expr_reg_opreg`, `reg_chain`, `pcrel_sleb` and
 `entry_start`.
 For the bounded stops `stack_over`, `div_zero` and `mod_zero`, it also
 accepts an empty libunwind chain. A missing sample or a nonempty chain
@@ -170,8 +170,9 @@ The CFI checks read the rules from `readelf`. For most x86-64 fixtures,
 both tools to list the same FDEs and rows with the same CFA and register
 rules, so that a check does not rest on one decoder. Expressions compare
 only by kind, since the tools print their operands differently. `llvm-dwarfdump` cannot decode `cfi-expr-edge`
-(`DW_CFA_GNU_negative_offset_extended`) or `cfi-sized-aug`, and it ignores
-the augmentation data of `.debug_frame` CIEs, so those are left out. The
+(`DW_CFA_GNU_negative_offset_extended`) or `cfi-sized-aug`, GNU `readelf`
+cannot decode `cfi-pcrel-sleb` (`DW_EH_PE_sleb128`), and `llvm-dwarfdump`
+ignores the augmentation data of `.debug_frame` CIEs, so those are left out. The
 tools differ on the offset that `DW_CFA_def_cfa_register` keeps after a
 CFA expression, which DWARF leaves undefined, so the comparison skips
 `cfi_def_cfa_after_expr`.
@@ -264,6 +265,7 @@ individual case.
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, `DW_CFA_val_offset`/`DW_CFA_val_offset_sf`, `DW_OP_deref_size` widths 3 and 5, `DW_CFA_def_cfa_register` after a CFA expression, 8-deep state stack with 32 explicit register rules, and hot prologue/epilogue transitions |
 | `cfi-setloc-debugframe` | PIE executable and `.debug_frame`-only `libsetloc.so` using `DW_CFA_set_loc` with an absolute address past the call site |
 | `cfi-sized-aug` | hand-crafted `.eh_frame` CIE whose `'zR'` augmentation length includes two trailing bytes (`DW_CFA_undefined %rbx`) |
+| `cfi-pcrel-sleb` | identical frames referencing earlier `.text` with `DW_EH_PE_pcrel \| DW_EH_PE_sleb128` (`0x19`) vs `DW_EH_PE_pcrel \| DW_EH_PE_sdata4` (`0x1b`) |
 | `fallback-edge` | CFI-less x86-64 fallback cases: custom `SA_RESTORER` (`nocfi_rt_sigreturn`), prologue/epilogue instruction decoding (`proepi`), lazy-PLT stub (`lazy_plt`), and `[vsyscall]` (`vsyscall`) |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
 | `cfi-debug-bridge-{eh,both,hole,side}` | `.eh_frame` for `driver`/`leaf` with `bridge` in `.eh_frame`, embedded `.debug_frame`, stripped, or split `.debug` sidecar |
@@ -770,6 +772,10 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
   - `unaligned_cfa`: copies `%rip` to `1(%rsp)` (zeroing `40(%rsp)`) and
     describes it with `DW_CFA_expression` (`DW_OP_breg7 + 1`), forcing an
     unaligned 8-byte read from the recorded stack dump.
+- `cfi-pcrel-sleb` pairs two identical frames referencing earlier `.text`
+  from `.eh_frame`: `pcrel_sleb` re-encodes its CIE and FDE as
+  `DW_EH_PE_pcrel | DW_EH_PE_sleb128` (`0x19`), while `pcrel_sdata4`
+  keeps `DW_EH_PE_pcrel | DW_EH_PE_sdata4` (`0x1b`) as the control.
 - `cfi-reg-expr` exercises register/value DWARF expressions and multi-hop
   `DW_CFA_register` chains:
   - `expr_rip`: `DW_CFA_expression` for `%rip` pointing to a relocated return
@@ -790,7 +796,10 @@ SCENARIO=cfi_jump tools/run.sh cfi-jump
   return PC lands on byte 0 of the adjacent `dummy_after()` function.
 
 ```sh
-make bin/cfi-expr-edge bin/cfi-expr-edge-split bin/cfi-encoding-edge bin/cfi-reg-expr bin/noreturn-end
+make bin/cfi-expr-edge bin/cfi-expr-edge-split bin/cfi-encoding-edge bin/cfi-pcrel-sleb bin/cfi-reg-expr bin/noreturn-end
+for s in pcrel_sleb pcrel_sdata4; do
+    SCENARIO=$s tools/run.sh cfi-pcrel-sleb
+done
 for s in expr_bra expr_addr cfa_exotic; do SCENARIO=$s tools/run.sh cfi-expr-edge; done
 SCENARIO=expr_addr tools/run.sh cfi-expr-edge cfi-expr-edge-split
 for s in restore loop_ok skip_end steps_over stack_mid stack_over eh_aug zpr_uleb sdata2 aligned \
@@ -1924,8 +1933,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Encode a negative PC-relative SLEB128 pointer to earlier text in a
-  live FDE and compare with a signed fixed-width encoding.
 - Check the CFA at the end of an AArch64 SVE epilogue after `addvl`.
   Require a full CFA reset after the variable-length expression.
 - Sample an AArch64 lazy binding in an audit callback. Require the user

@@ -1332,7 +1332,8 @@ def main():
     # Decode .eh_frame with llvm-dwarfdump too and compare its rows with
     # readelf's, so that a check does not rest on one decoder. llvm-dwarfdump
     # cannot decode cfi-expr-edge (DW_CFA_GNU_negative_offset_extended) or
-    # cfi-sized-aug (augmentation length), so they are not listed. The two
+    # cfi-sized-aug (augmentation length), and GNU readelf cannot decode
+    # cfi-pcrel-sleb (DW_EH_PE_sleb128), so they are not listed. The two
     # differ on the offset that DW_CFA_def_cfa_register keeps after a CFA
     # expression, which DWARF leaves undefined (cfi_def_cfa_after_expr).
     for name, skip in (
@@ -2044,6 +2045,116 @@ def main():
                     types == [2, 4, 0, 2, 0, 3] and pos == len(raw),
                     f"jitmove extra={extra}: unexpected records {types} (pos={pos}, len={len(raw)})",
                 )
+
+    # cfi-pcrel-sleb: parse .eh_frame directly (GNU readelf fails on sleb128 FDEs).
+    from patch_pcrel_sleb import (
+        DW_EH_PE_PCREL_SDATA4,
+        DW_EH_PE_PCREL_SLEB128,
+        cie_fde_enc_offset,
+        decode_leb128,
+        find_eh_frame,
+        parse_eh_entries,
+    )
+
+    sleb_bin = args.bin / "cfi-pcrel-sleb"
+    sleb_syms = function_ranges(sleb_bin)
+    sleb_eh_va, sleb_eh_off, sleb_eh_sz = find_eh_frame(sleb_bin)
+    sleb_eh = sleb_bin.read_bytes()[sleb_eh_off : sleb_eh_off + sleb_eh_sz]
+    sleb_cies, sleb_fdes = parse_eh_entries(sleb_eh)
+    cie_refs = {}
+    for _, cie_pos, _, _ in sleb_fdes:
+        cie_refs[cie_pos] = cie_refs.get(cie_pos, 0) + 1
+    found_fdes = {}
+    for _, cie_pos, loc_off, end in sleb_fdes:
+        if cie_pos not in sleb_cies:
+            continue
+        enc_off = cie_fde_enc_offset(sleb_eh, cie_pos)
+        if enc_off is None:
+            continue
+        enc = sleb_eh[enc_off]
+        if enc == DW_EH_PE_PCREL_SLEB128:
+            delta, pos = decode_leb128(sleb_eh, loc_off, signed=True)
+            rng, pos = decode_leb128(sleb_eh, pos, signed=True)
+            start = sleb_eh_va + loc_off + delta
+            cfa_bytes = sleb_eh[pos:end]
+            found_fdes[(enc, start, start + rng)] = (delta, cie_refs[cie_pos], cfa_bytes)
+        elif enc == DW_EH_PE_PCREL_SDATA4 and loc_off + 8 <= end:
+            delta = int.from_bytes(sleb_eh[loc_off : loc_off + 4], "little", signed=True)
+            rng = int.from_bytes(sleb_eh[loc_off + 4 : loc_off + 8], "little")
+            start = sleb_eh_va + loc_off + delta
+            cfa_bytes = sleb_eh[loc_off + 8 : end]
+            found_fdes[(enc, start, start + rng)] = (delta, cie_refs[cie_pos], cfa_bytes)
+    for fn, enc in (
+        ("pcrel_sleb_frame", DW_EH_PE_PCREL_SLEB128),
+        ("pcrel_sdata4_frame", DW_EH_PE_PCREL_SDATA4),
+    ):
+        lo, hi = sleb_syms[fn]
+        info = found_fdes.get((enc, lo, hi))
+        check(
+            info is not None and info[0] < 0 and info[1] == 1 and b"\x0e\x30" in info[2],
+            f"{sleb_bin}: {fn} expected dedicated enc={enc:#x} FDE with negative delta and CFA +48, got {info}",
+        )
+    sleb_notes = subprocess.check_output(["readelf", "-n", sleb_bin], text=True)
+    check(
+        re.search(r"Build ID:\s+([0-9a-f]+)", sleb_notes) is not None,
+        f"{sleb_bin}: missing GNU build ID",
+    )
+    sleb_dump = subprocess.run(
+        [os.environ.get("LLVM_DWARFDUMP", "llvm-dwarfdump"), "--eh-frame", sleb_bin],
+        capture_output=True, text=True,
+    )
+    check(
+        sleb_dump.returncode == 0 and not sleb_dump.stderr.strip(),
+        f"{sleb_bin}: llvm-dwarfdump --eh-frame failed (rc={sleb_dump.returncode}, err={sleb_dump.stderr.strip()})",
+    )
+    check(
+        re.search(r"Augmentation data:\s+19\b", sleb_dump.stdout) is not None,
+        f"{sleb_bin}: llvm-dwarfdump missing Augmentation data: 19",
+    )
+
+    sleb_llvm = llvm_frame_rows(sleb_dump.stdout)
+    for fn in ("pcrel_sleb_frame", "pcrel_sdata4_frame"):
+        lo, hi = sleb_syms[fn]
+        check(
+            re.search(rf"pc=0*{lo:x}\.\.\.0*{hi:x}\b", sleb_dump.stdout) is not None,
+            f"{sleb_bin}: llvm-dwarfdump missing pc={lo:#x}...{hi:#x} for {fn}",
+        )
+        rows = next(
+            (r for r in sleb_llvm.values() if r and min(r) == lo and all(lo <= addr < hi for addr in r)),
+            {},
+        )
+        check(
+            bool(rows),
+            f"{sleb_bin}: llvm_frame_rows missing rows for {fn} ({lo:#x}..{hi:#x})",
+        )
+        fn_code = disassemble(sleb_bin, fn)
+        norm_insns = [
+            re.sub(r"^callq?\s+[0-9a-f]+\s+<spin>$", "call <spin>", " ".join(m[1].split()))
+            for m in re.finditer(r"^\s*[0-9a-f]+:\s+(.+?)\s*$", fn_code, re.M)
+        ]
+        check(
+            norm_insns == ["sub $0x28,%rsp", "call <spin>", "add $0x28,%rsp", "ret"],
+            f"{sleb_bin}: unexpected {fn} instructions {norm_insns}",
+        )
+        call_m = re.search(r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+\s+<spin>$", fn_code, re.M)
+        ret_m = re.search(r"^\s*([0-9a-f]+):\s+ret$", fn_code, re.M)
+        call_pc = int(call_m[1], 16) if call_m else None
+        ret_pc = int(ret_m[1], 16) if ret_m else None
+        u_pc = unwind_pc(sleb_bin, fn)
+        for label, pc, want_cfa in (
+            ("entry", lo, "r7+8"),
+            ("call spin", call_pc, "r7+48"),
+            ("unwind_pc", u_pc, "r7+48"),
+            ("ret", ret_pc, "r7+8"),
+        ):
+            active = rows[max(a for a in rows if a <= pc)] if rows and pc is not None else {}
+            check(
+                active.get("CFA") == want_cfa and active.get(16) == "c-8",
+                f"{sleb_bin}: {fn} at {label} ({pc:#x}) expected CFA={want_cfa}/r16=c-8, got {active!r}",
+            )
+    for sc in ("pcrel_sleb", "pcrel_sdata4"):
+        res = subprocess.run([sleb_bin, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{sleb_bin} {sc}: {res.stderr.strip()}")
 
     if errors:
         sys.exit("\n".join(errors))

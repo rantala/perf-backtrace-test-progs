@@ -232,6 +232,8 @@ SCENARIOS = {
     "pc_thunk": ("__x86.get_pc_thunk.si", "x86_thunk_loop", "scenario_pc_thunk", "main"),
     "pc_thunk_nocfi": ("x86_nocfi_pc_thunk", "x86_nocfi_thunk_loop", "scenario_pc_thunk_nocfi", "main"),
     "pcrel": ("spin", "pcrel_frame", "main"),
+    "pcrel_sleb": ("spin", "pcrel_sleb_frame", "main"),
+    "pcrel_sdata4": ("spin", "pcrel_sdata4_frame", "main"),
     "setloc_debugframe": ("spin", "setloc_bridge", "setloc_outer", "main"),
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
@@ -373,6 +375,7 @@ KNOWN_DIVERGENCES = {
     "dso_reuse": {"libdw": {"reuse_spin_b": ("reuse_spin_b", "reuse_entry_b")}},
     "val_expr_reg_opreg": {"libunwind": ()},
     "reg_chain": {"libunwind": ()},
+    "pcrel_sleb": {"libunwind": ()},
     # libdw follows the startup CFI and reports argc as a return address.
     "entry_start": {"libdw": ("_start", "[unknown]")},
 }

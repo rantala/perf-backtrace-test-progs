@@ -99,7 +99,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
 	corner-gcc-O2-stackclash \
 	frame-sframe-mixed frame-sframe-only \
-	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
+	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-pcrel-sleb cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc clone-after jitmove) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
@@ -117,7 +117,7 @@ check-m32-cases: m32-cases
 	python3 tools/check_cross.py $(BIN) m32
 
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 c-gcc-O2-fp c-clang-O2-fp corner-gcc-O2 corner-clang-O2 \
-	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
+	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-pcrel-sleb cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge clone-after jitmove) $(NONZERO_BASE) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
@@ -368,6 +368,10 @@ $(BIN)/cfi-expr-edge-split $(BIN)/cfi-expr-edge-split.debug &: src/cfi/expr_edge
 
 $(BIN)/cfi-encoding-edge: src/cfi/encoding_edge.c src/cfi/encoding_edge.S | $(BIN)
 	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
+
+$(BIN)/cfi-pcrel-sleb: src/cfi/pcrel_sleb.c src/cfi/pcrel_sleb.S tools/patch_pcrel_sleb.py | $(BIN)
+	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id -o $@ src/cfi/pcrel_sleb.c src/cfi/pcrel_sleb.S
+	python3 tools/patch_pcrel_sleb.py $@ pcrel_sleb_frame
 
 $(BIN)/cfi-reg-expr: src/cfi/reg_expr.c src/cfi/reg_expr.S | $(BIN)
 	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
