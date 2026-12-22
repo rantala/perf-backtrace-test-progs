@@ -118,6 +118,7 @@ SCENARIOS = {
     "tlsdesc": ("spin", "tls_touch", "main"),
     "cfi_jump": ("go", "main"),
     "reg_swap": ("leaf", "shuffle_frame", "middle_frame", "outer_frame", "main"),
+    "fp_chain": ("leaf", "fp_third", "fp_second", "fp_first", "bridge", "outer", "main"),
     "mixed_cfi": ("leaf", "bridge", "outer", "main"),
     "c_shlib": ("spin", "shlib_cb", "lib_inner", "lib_outer", "scenario_shlib", "main"),
     # The leaf runs in run_siglongjmp after a siglongjmp out of an

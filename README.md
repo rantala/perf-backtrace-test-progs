@@ -265,6 +265,7 @@ individual case.
 | `fallback-edge` | CFI-less x86-64 fallback cases: custom `SA_RESTORER` (`nocfi_rt_sigreturn`), prologue/epilogue instruction decoding (`proepi`), lazy-PLT stub (`lazy_plt`), and `[vsyscall]` (`vsyscall`) |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
 | `cfi-debug-bridge-{eh,both,hole,side}` | `.eh_frame` for `driver`/`leaf` with `bridge` in `.eh_frame`, embedded `.debug_frame`, stripped, or split `.debug` sidecar |
+| `fp-chain`, `fp-chain-control` | three consecutive frame-pointer steps followed by an `%rsp`-based DWARF rule |
 | `fp-stride-{limit,over,control}` | frame-pointer fallback at 16 KiB and 16 bytes beyond it, with a matching full-CFI control |
 | `cfi-register-{swap,stack}` | two live CFA registers recovered from each other or from separate stack slots |
 | `namespace-hops` | four calls through two live instances of the same DSO, checked against each instance's address range |
@@ -537,6 +538,20 @@ nonzero even when both backends reach `_start`.
 make bin/cfi-bridge-control bin/cfi-bridge-fp bin/cfi-bridge-frameless
 SCENARIO=mixed_cfi tools/run.sh cfi-bridge-control cfi-bridge-fp
 SCENARIO=mixed_cfi tools/run.sh cfi-bridge-frameless
+```
+
+#### Consecutive frame-pointer steps
+
+`fp-chain` omits CFI in three consecutive functions. Both unwinders must
+recover `leaf -> fp_third -> fp_second -> fp_first -> bridge -> outer -> main`.
+The call in `bridge` has a CFA of `%rsp + 32`. The last fallback step
+must restore `%rsp` to the address just above the saved return address.
+The word there is zero, so dereferencing it loses the caller. The control
+adds CFI to all three frames with identical machine code.
+
+```sh
+make bin/fp-chain bin/fp-chain-control
+SCENARIO=fp_chain tools/run.sh fp-chain-control fp-chain
 ```
 
 #### Frame-pointer fallback at 16 KiB
@@ -1863,9 +1878,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Cross three consecutive x86-64 frames without CFI and require a caller
-  whose CFA depends on the stack pointer after frame-pointer fallback.
-  Use matching code with full CFI as a control.
 - Save `%rbx` and `%r14` after realigning `%rsp` to 32 or 64 bytes.
   Make each restored register determine a caller CFA and compare with
   fixed-offset saves.

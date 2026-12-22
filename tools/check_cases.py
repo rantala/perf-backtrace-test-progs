@@ -397,6 +397,32 @@ def check_nested(binary, check, *, control, nohdr=False, outer_first=False):
         )
 
 
+def check_fp_chain(binary, check, control):
+    symbols = function_ranges(binary)
+    entries = frame_entries(binary)
+    for symbol in ("main", "outer", "bridge", "leaf"):
+        start, end = symbols[symbol]
+        check(any(lo <= start and end <= hi for lo, hi, _ in entries),
+              f"{binary}: missing FDE for {symbol}")
+    pc = unwind_pc(binary, "bridge", "fp_first")
+    check(pc and frame_row(binary, pc) == ["rsp+32", "c-8"]
+          and re.search(r"movq?\s+\$0x0,\(%rsp\)", disassemble(binary, "bridge")),
+          f"{binary}: bridge must use rsp+32 with a zero word at rsp")
+    for caller, callee in (("fp_first", "fp_second"), ("fp_second", "fp_third"), ("fp_third", "leaf")):
+        pc = unwind_pc(binary, caller, callee)
+        code = disassemble(binary, caller)
+        check(pc and re.search(r"push\s+%rbp.*?mov\s+%rsp,%rbp", code, re.S),
+              f"{binary}: expected frame-pointer call from {caller} to {callee}")
+        if control:
+            check(pc and frame_columns(binary, pc) == {"CFA": "rbp+16", "rbp": "c-16", "ra": "c-8"},
+                  f"{binary}: missing frame-pointer rules in {caller}")
+        else:
+            start, end = symbols[caller]
+            check(all(hi <= start or end <= lo for lo, hi, _ in entries),
+                  f"{binary}: unexpected FDE in {caller}")
+    subprocess.run([binary, "1"], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bin", type=Path)
@@ -488,6 +514,11 @@ def main():
                   f"{binary}: unexpected stack allocation for {stride}-byte stride")
             # The bridge checks the distance to the live caller's frame pointer.
             subprocess.run([binary, "1"], check=True)
+
+    check_fp_chain(args.bin / "fp-chain", check, control=False)
+    check_fp_chain(args.bin / "fp-chain-control", check, control=True)
+    check(section_bytes(args.bin / "fp-chain", ".text") == section_bytes(args.bin / "fp-chain-control", ".text"),
+          "fp-chain variants differ in .text")
 
     check_overlap(args.bin / "fde-overlap", check)
     check_nested(args.bin / "fde-nested", check, control=False)
