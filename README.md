@@ -278,6 +278,7 @@ individual case.
 | `fde-nested`, `fde-nested-control` | three hot loops in one frame, with or without a second indexed FDE covering the middle loop |
 | `exec-replace-{before,after}`, `exec-replace-nohdr-{before,after}` | indexed and `--no-eh-frame-hdr` PIE workloads that `execv()` into a second image under the same TID (leader or `--worker` pthread) |
 | `exec-self` | PIE that maps `/proc/self/exe` at `0x10000000` before `execl()`ing itself (`--direct` control) and prints exact caller addresses |
+| `clone-after` | non-PIE `clone` syscall wrapper with `%rax`-dependent `DW_CFA_val_expression` return-address rule shared by parent and child |
 | `second-rx-{segment,control}` | non-PIE workload with its hot leaf in a second distant RX `PT_LOAD` segment vs contiguous text control |
 | `cache-stress` | generated workload calling 300 distinct functions in round-robin order (`tools/gen_cache_stress.py`) to exceed 128-slot CFI caches |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle, unmapped return address, and FDE with no CFA rule (`missing_cfa`) |
@@ -902,9 +903,12 @@ make check-host-edges
 SCENARIO=outermost tools/run.sh outermost
 SCENARIO=rseq_abort tools/run.sh rseq-abort
 SCENARIO=tlsdesc tools/run.sh tlsdesc
+make bin/clone-after
+tools/run-clone-after.sh
 ```
 
 - `outermost` expects exactly `spin → context_fn → start_context`. `start_context` marks `%rip` undefined, the same marker glibc and musl put on `_start`, `clone`, and `__start_context`. A further frame is a failed chain.
+- `clone-after` sets an execute breakpoint at `cfi_clone_shared` immediately after `syscall` in `cfi_clone_after` and uses a `DW_CFA_val_expression` that checks `%rax`. Every parent sample must recover `cfi_clone_after -> clone_caller -> main`, and every child sample must stop after the single `cfi_clone_after` frame without reading the non-zero word on the child stack.
 - `rseq_abort` expects `spin → rseq_abort → main`. The kernel restarts a critical section at `rseq_abort`, whose preceding word is the rseq signature. A restart can show that pc with the critical section's registers.
 - `tlsdesc` expects `spin → tls_touch → main`. The access uses `-mtls-dialect=gnu2`, so a sample can also land in the loader's TLSDESC stub between `tls_touch` and `main`.
 
@@ -1911,9 +1915,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Sample parent and child at the same instruction after `clone`. Use the
-  syscall result in the return-address rule. Require the parent caller
-  and a bounded stop in the child.
 - Extend the `jitmove --reuse` header by 8 and 4096 bytes. Require the
   same generated code, source lines and callers as the standard header.
 - Encode a negative PC-relative SLEB128 pointer to earlier text in a

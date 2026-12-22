@@ -184,7 +184,7 @@ if [ $# -eq 0 ]; then
 	for f in bin/*; do
 		[ -f "$f" ] || continue
 		case $f in
-			*.so | *.debug | *.dbg | *.dwp | bin/c-gcc-O2-static-upx | bin/jitmove | bin/same-address-* | bin/exec-self | bin/edge-riscv64-zcmp | \
+			*.so | *.debug | *.dbg | *.dwp | bin/c-gcc-O2-static-upx | bin/jitmove | bin/same-address-* | bin/exec-self | bin/clone-after | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
 			bin/edge-riscv64-zicfiss | \
 			bin/edge-s390x | bin/edge-s390x-frames | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \

@@ -101,7 +101,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	frame-sframe-mixed frame-sframe-only \
 	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self \
-	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
+	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc clone-after) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
 	$(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
@@ -119,7 +119,7 @@ check-m32-cases: m32-cases
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 c-gcc-O2-fp c-clang-O2-fp corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
-	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
+	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge clone-after) $(NONZERO_BASE) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
@@ -736,6 +736,9 @@ $(BIN)/same-address-debugframe-a $(BIN)/same-address-debugframe-b: $(BIN)/same-a
 
 $(BIN)/exec-self: src/c/exec_self.c | $(BIN)
 	gcc -O2 -g -fPIE -pie -fomit-frame-pointer -fasynchronous-unwind-tables -fno-optimize-sibling-calls -o $@ $<
+
+$(BIN)/clone-after: src/cfi/clone_after.c src/cfi/clone_after.S | $(BIN)
+	gcc -O2 -g -fno-pie -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id -o $@ $^
 
 $(BIN)/libnofile.so: src/nofile/lib.c | $(BIN)
 	gcc -O2 -g -fPIC -shared -o $@ $<

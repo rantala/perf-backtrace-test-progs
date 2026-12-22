@@ -1341,6 +1341,7 @@ def main():
         ("cfi-encoding-edge", None), ("cfi-reg-expr", None), ("cfi-cycle", None), ("fde-overlap", None),
         ("fde-nested", None), ("fallback-edge", None), ("sig-nested", None), ("noreturn-end", None),
         ("apx-edge", None), ("shstk-edge", None), ("uprobe-workload", None), ("eh-hdr-control", None),
+        ("clone-after", None),
     ):
         binary = args.bin / name
         readelf_rows = readelf_frame_rows(
@@ -1916,6 +1917,81 @@ def main():
         check(res.returncode == 0, f"{binary} 1: {res.stderr.strip()}")
         bad = subprocess.run([binary, "0"], capture_output=True, text=True)
         check(bad.returncode == 2, f"{binary} 0: expected exit 2, got {bad.returncode}")
+
+    # Post-clone parent/child unwinding at the same PC (cfi_clone_shared).
+    clone_bin = args.bin / "clone-after"
+    clone_hdrs = subprocess.check_output(["readelf", "-hWS", clone_bin], text=True)
+    check(
+        re.search(r"Type:\s+EXEC ", clone_hdrs) and ".eh_frame_hdr" in clone_hdrs,
+        f"{clone_bin}: expected ET_EXEC with .eh_frame_hdr",
+    )
+    clone_syms = function_ranges(clone_bin)
+    clone_frames = subprocess.check_output(["readelf", "-wfN", clone_bin], text=True)
+    clone_fde = fde_block(clone_frames, *clone_syms["cfi_clone_after"])
+    want_expr = (
+        "DW_CFA_val_expression: r16 (rip) "
+        "(DW_OP_breg0 (rax): 0; DW_OP_bra: 4; DW_OP_lit0; "
+        "DW_OP_skip: 3; DW_OP_breg7 (rsp): 0; DW_OP_deref)"
+    )
+    for token in (
+        want_expr,
+        "DW_CFA_undefined: r16 (rip)",
+        "DW_CFA_remember_state",
+        "DW_CFA_restore_state",
+    ):
+        check(token in clone_fde, f"{clone_bin}: cfi_clone_after FDE missing {token}")
+    shared_m = re.search(
+        r"^\s*\d+:\s+([0-9a-f]+)\s+\d+\s+\S+\s+\S+\s+\S+\s+\S+\s+cfi_clone_shared$",
+        subprocess.check_output(["readelf", "-Ws", clone_bin], text=True),
+        re.M,
+    )
+    check(shared_m is not None, f"{clone_bin}: missing cfi_clone_shared symbol")
+    if shared_m:
+        shared_pc = int(shared_m[1], 16)
+        check(
+            re.search(
+                rf"DW_CFA_advance_loc\d*:\s+\d+\s+to\s+0*{shared_pc:x}\n"
+                rf"\s+DW_CFA_remember_state\n\s+{re.escape(want_expr)}",
+                clone_fde,
+            ) is not None,
+            f"{clone_bin}: cfi_clone_shared missing exact val_expression transition",
+        )
+        clone_code = disassemble(clone_bin, "cfi_clone_after")
+        check(
+            re.search(
+                rf"^\s*{shared_pc - 2:x}:\s+syscall\s*$\n\n^0*{shared_pc:x} <cfi_clone_shared>:",
+                clone_code,
+                re.M,
+            ) is not None,
+            f"{clone_bin}: cfi_clone_shared must immediately follow syscall",
+        )
+        before_cols = frame_columns(clone_bin, shared_pc - 2)
+        shared_cols = frame_columns(clone_bin, shared_pc)
+        child_cols = frame_columns(clone_bin, shared_pc + 4)
+        check(
+            before_cols.get("CFA") == "rsp+8" and before_cols.get("ra") == "c-8",
+            f"{clone_bin}: before cfi_clone_shared expected rsp+8/c-8, got {before_cols}",
+        )
+        check(
+            shared_cols.get("CFA") == "rsp+8" and shared_cols.get("ra") == "vexp",
+            f"{clone_bin}: cfi_clone_shared expected rsp+8/vexp, got {shared_cols}",
+        )
+        check(
+            child_cols.get("ra") == "u",
+            f"{clone_bin}: child path expected undefined ra, got {child_cols}",
+        )
+    clone_res = subprocess.run([clone_bin, "2"], capture_output=True, text=True)
+    clone_lines = [line.split() for line in clone_res.stdout.splitlines() if line.strip()]
+    check(
+        clone_res.returncode == 0
+        and len(clone_lines) == 4
+        and clone_lines[0][0] == "parent"
+        and clone_lines[1][0] == "shared"
+        and clone_lines[2][0] == "child"
+        and clone_lines[3][0] == "child"
+        and len({clone_lines[0][1], clone_lines[2][1], clone_lines[3][1]}) == 3,
+        f"{clone_bin} 2: unexpected output {clone_res.stdout!r} (rc={clone_res.returncode})",
+    )
 
     if errors:
         sys.exit("\n".join(errors))
