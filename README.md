@@ -1685,6 +1685,23 @@ Mismatches at caller 1 that both unwinders share usually come from these
 records. On Intel, `BRANCH_FILTER=stack,u` records the LBR call stack
 instead.
 
+### Converting DWARF callchains with `perf inject`
+
+`tools/run-convert-callchain.sh` records `c-gcc-O2` (`c_shlib` and
+`c_signal`, or any listed programs) and runs
+`tools/check_convert_callchain.py` to convert each recording with
+`perf inject --convert-callchain` for both `libunwind` and `libdw`. It
+checks that `perf evlist -v` keeps `CALLCHAIN` and drops `REGS_USER` and
+`STACK_USER`, and that every `--no-inline` chain matches direct replay of
+the raw recording.
+
+```sh
+tools/run-convert-callchain.sh
+tools/check_convert_callchain.py --perf "$PERF" data/*.data
+```
+
+Set `INJECT_PERF` to run `perf inject` with a separate perf binary.
+
 ### Reporting time at scale
 
 ```sh
