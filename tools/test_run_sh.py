@@ -185,6 +185,47 @@ class RunShTest(unittest.TestCase):
         self.assertIn("Unknown chain check for prog: no_such_scenario", out.stderr)
         self.assertEqual(self.records(), [])
 
+    def test_dwp_scenarios_isolate_buildid_cache(self):
+        prog = self.root / "bin" / "prog"
+        for name in ("dwp-mixed", "dwp-mixed-loose"):
+            shutil.copy(prog, self.root / "bin" / name)
+        compare_log = self.root / "compare.log"
+        compare_stub = self.root / "tools" / "compare.py"
+        compare_stub.unlink()
+        compare_stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "with open(os.environ['COMPARE_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
+        compare_stub.chmod(0o755)
+        out = self.run_sh(
+            "dwp-mixed", "dwp-mixed-loose", SCENARIO="dwp_mixed", COMPARE_LOG=str(compare_log),
+        )
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        recs = self.records()
+        self.assertEqual(len(recs), 2)
+        for rec in recs:
+            self.assertIn("--no-buildid-cache", rec)
+        cmp_calls = [json.loads(line) for line in compare_log.read_text().splitlines()]
+        self.assertEqual(len(cmp_calls), 1)
+        self.assertIn("--buildid-dir", cmp_calls[0])
+
+        self.log.unlink()
+        compare_log.unlink()
+        out = self.run_sh("prog", "dwp-mixed", COMPARE_LOG=str(compare_log))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        recs = self.records()
+        self.assertEqual(len(recs), 2)
+        self.assertNotIn("--no-buildid-cache", recs[0])
+        self.assertIn("--no-buildid-cache", recs[1])
+        cmp_calls = [json.loads(line) for line in compare_log.read_text().splitlines()]
+        self.assertEqual(len(cmp_calls), 2)
+        self.assertIn("data/prog.data", cmp_calls[0])
+        self.assertNotIn("--buildid-dir", cmp_calls[0])
+        self.assertIn("data/dwp-mixed.data", cmp_calls[1])
+        self.assertIn("--buildid-dir", cmp_calls[1])
+
     def test_default_discovery_skips_foreign_architecture_programs(self):
         out = self.run_sh()
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)

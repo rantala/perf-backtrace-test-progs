@@ -33,6 +33,9 @@ XZ ?= xz
 LLVM_BOLT ?= llvm-bolt
 LLVM_MC ?= llvm-mc
 LLVM_OBJCOPY ?= llvm-objcopy
+LLVM_DWP ?= llvm-dwp
+LLVM_DWARFDUMP ?= llvm-dwarfdump
+LLVM_SYMBOLIZER ?= llvm-symbolizer
 LD_LLD ?= ld.lld
 
 NOCFI := -fno-asynchronous-unwind-tables -fno-unwind-tables
@@ -67,6 +70,7 @@ CFI_MIXED := $(addprefix $(BIN)/c-gcc-O2-cfi-,exe dso)
 NONZERO_BASE := $(addprefix $(BIN)/c-gcc-O2-base-,exe dso)
 CFI_BRIDGES := $(addprefix $(BIN)/cfi-bridge-,control fp frameless)
 CFI_DEBUG_BRIDGES := $(addprefix $(BIN)/cfi-debug-bridge-,eh both hole side)
+DWP_MIXED := $(BIN)/dwp-mixed $(BIN)/dwp-mixed.dwp $(BIN)/dwp-mixed-loose
 REALIGN_CASES := $(BIN)/cfi-realign $(BIN)/cfi-realign-control
 FP_CHAINS := $(BIN)/fp-chain $(BIN)/fp-chain-control
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
@@ -100,7 +104,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
-	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -116,7 +120,7 @@ check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 c-gcc-O2-
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
-	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -621,6 +625,25 @@ $(BIN)/cpp-%: src/cpp/workload.cpp | $(BIN)
 
 $(BIN)/inlines-cpp: src/cpp/inlines.cpp | $(BIN)
 	g++ -O2 -g -o $@ $<
+
+build/dwp-mixed/loose/gcc_unit.o build/dwp-mixed/loose/gcc_unit.dwo &: src/dwp/gcc_unit.c | $(BIN)
+	mkdir -p build/dwp-mixed/loose
+	gcc -O2 -gdwarf-4 -gsplit-dwarf -c $< -o build/dwp-mixed/loose/gcc_unit.o
+
+build/dwp-mixed/loose/clang_unit.o build/dwp-mixed/loose/clang_unit.dwo &: src/dwp/clang_unit.c src/dwp/clang_inline.h | $(BIN)
+	mkdir -p build/dwp-mixed/loose
+	clang -O2 -gdwarf-4 -gsplit-dwarf -c $< -o build/dwp-mixed/loose/clang_unit.o
+
+$(BIN)/dwp-mixed-loose: build/dwp-mixed/loose/gcc_unit.o build/dwp-mixed/loose/gcc_unit.dwo build/dwp-mixed/loose/clang_unit.o build/dwp-mixed/loose/clang_unit.dwo | $(BIN)
+	gcc -Wl,--build-id=sha1 -o $@ build/dwp-mixed/loose/gcc_unit.o build/dwp-mixed/loose/clang_unit.o
+
+$(BIN)/dwp-mixed $(BIN)/dwp-mixed.dwp &: src/dwp/gcc_unit.c src/dwp/clang_unit.c src/dwp/clang_inline.h | $(BIN)
+	rm -rf build/dwp-mixed/pkg && mkdir -p build/dwp-mixed/pkg
+	gcc -O2 -gdwarf-4 -gsplit-dwarf -c src/dwp/gcc_unit.c -o build/dwp-mixed/pkg/gcc_unit.o
+	clang -O2 -gdwarf-4 -gsplit-dwarf -c src/dwp/clang_unit.c -o build/dwp-mixed/pkg/clang_unit.o
+	gcc -Wl,--build-id=md5 -o $(BIN)/dwp-mixed build/dwp-mixed/pkg/gcc_unit.o build/dwp-mixed/pkg/clang_unit.o
+	$(LLVM_DWP) -e $(BIN)/dwp-mixed -o $(BIN)/dwp-mixed.dwp
+	rm -f build/dwp-mixed/pkg/*.dwo
 
 $(BIN)/dwfl-sources: tools/dwfl_sources.c | $(BIN)
 	gcc -O2 -g -Wall -Wextra -o $@ $< -ldw -lelf

@@ -112,7 +112,7 @@ kinds of check:
   expected callers, in order, in both backends.
 - Landmarks: the report counts how many samples reach each expected
   caller in order, allowing other frames in between. `c_pthreads`, `cache_stress`,
-  `coroutine_migrate`, `cpp_inlines`, `ffi_sysv`, `ffi_win64`,
+  `coroutine_migrate`, `cpp_inlines`, `dwp_mixed`, `ffi_sysv`, `ffi_win64`,
   `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`, `plain_dso`,
   `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested` and
   `vdso_syscall` fail when a backend misses the last landmark in any
@@ -154,7 +154,8 @@ and `shellcheck tools/*.sh`.
 
 `make check-cases` builds representative GCC and Clang `-O2` fixtures
 (requiring `gcc`, `g++`, `clang`, `clang++`, `lld`, `llvm-readelf`,
-`llvm-dwarfdump`, binutils, and `libffi` development files)
+`llvm-dwarfdump`, `llvm-dwp`, `llvm-symbolizer`, binutils, and `libffi`
+development files)
 and checks recursion, indirect virtual calls, callback frames, stack sizes,
 and hand-written CFI with `objdump` and `readelf`. It uses `llvm-readelf`
 to verify which overlapping FDE the index selects. It exercises direct and
@@ -265,6 +266,7 @@ individual case.
 | `fallback-edge` | CFI-less x86-64 fallback cases: custom `SA_RESTORER` (`nocfi_rt_sigreturn`), prologue/epilogue instruction decoding (`proepi`), lazy-PLT stub (`lazy_plt`), and `[vsyscall]` (`vsyscall`) |
 | `cfi-bridge-{control,fp,frameless}` | one executable with full CFI, or a gap at the bridge with or without a frame pointer |
 | `cfi-debug-bridge-{eh,both,hole,side}` | `.eh_frame` for `driver`/`leaf` with `bridge` in `.eh_frame`, embedded `.debug_frame`, stripped, or split `.debug` sidecar |
+| `dwp-mixed`, `dwp-mixed-loose` | mixed GCC and Clang split-DWARF units packaged into `dwp-mixed.dwp` (loose `.dwo` files removed) vs loose `.dwo` control |
 | `cfi-realign`, `cfi-realign-control` | register saves after and before stack realignment, with caller CFAs based on the saved registers |
 | `fp-chain`, `fp-chain-control` | three consecutive frame-pointer steps followed by an `%rsp`-based DWARF rule |
 | `fp-stride-{limit,over,control}` | frame-pointer fallback at 16 KiB and 16 bytes beyond it, with a matching full-CFI control |
@@ -845,6 +847,14 @@ SCENARIO=siglongjmp_same tools/run.sh sig-nested
 - `inlines-cpp` nests four `always_inline` functions (`inline_lv1`..`inline_lv4`)
   inside `inline_outer`, calling non-inlined `inline_leaf`, to test caller
   (`pc - 1`) inline frame expansion across unwinders (`SCENARIO=cpp_inlines`).
+- `dwp-mixed` packages a GCC split-DWARF unit (which emits
+  `.debug_line.dwo`) with a Clang split-DWARF unit and header (which do
+  not) into `bin/dwp-mixed.dwp` and removes the loose `.dwo` files.
+  `dwp-mixed-loose` keeps the loose `.dwo` files as the control.
+  `tools/run-dwp-mixed.sh` records both with an isolated empty build-ID
+  directory and runs `tools/check_dwp.py` to compare inline source files
+  and line numbers across `addr2line.style` backends (`libdw`, `llvm`,
+  `addr2line`; set `STYLES=llvm` to check one backend).
 - `make bin/dwfl-sources` (requires `libdw` >= 0.193) builds a small helper
   that uses `dwfl_frame_unwound_source()` to print whether `libdwfl` produced
   each frame from `[eh_frame]`, `[dwarf]`, or `[ebl]` frame-pointer fallback.
@@ -859,8 +869,10 @@ SCENARIO=siglongjmp_same tools/run.sh sig-nested
   manual/optional targets requiring `libdw-dev` (not run in GitHub Actions CI):
 
 ```sh
-make bin/inlines-cpp
+make bin/inlines-cpp bin/dwp-mixed bin/dwp-mixed-loose
 SCENARIO=cpp_inlines tools/run.sh inlines-cpp
+SCENARIO=dwp_mixed tools/run.sh dwp-mixed dwp-mixed-loose
+tools/run-dwp-mixed.sh
 
 make check-dwfl-sources check-dwflst-sample
 make check-dwflst-boundary   # strict: fails with OOB-READ on unpatched elfutils
@@ -1898,9 +1910,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Package GCC and Clang split DWARF together. Check exact inline source
-  files and lines for a unit without a `.debug_line.dwo` contribution
-  against the loose `.dwo` files.
 - Put the i386 legacy signal restorer immediately before the realtime
   restorer, as in musl. Check the interrupted caller for both layouts
   when the legacy landing PC is also the realtime entry.

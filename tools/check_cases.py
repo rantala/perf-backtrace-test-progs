@@ -1817,6 +1817,106 @@ def main():
     res = subprocess.run([c_bin, "1", "c_pthreads"], capture_output=True, text=True)
     check(res.returncode == 0, f"{c_bin} c_pthreads: {res.stderr.strip()}")
 
+    # Mixed GCC/Clang split DWARF: GCC emits .debug_line.dwo while Clang uses its
+    # skeleton file table. dwp-mixed must resolve strictly from dwp-mixed.dwp.
+    from check_dwp import verify_dwp_artifacts
+
+    dwp_bin = args.bin / "dwp-mixed"
+    dwp_pkg = args.bin / "dwp-mixed.dwp"
+    dwp_loose = args.bin / "dwp-mixed-loose"
+    llvm_dwarfdump = os.environ.get("LLVM_DWARFDUMP", "llvm-dwarfdump")
+    llvm_symbolizer = os.environ.get("LLVM_SYMBOLIZER", "llvm-symbolizer")
+    try:
+        verify_dwp_artifacts(dwp_bin, dwp_loose)
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+        errors.append(str(err))
+    if dwp_pkg.is_file():
+        dwp_secs = subprocess.check_output(["readelf", "-WS", dwp_pkg], text=True)
+        check(
+            ".debug_cu_index" in dwp_secs and ".debug_line.dwo" in dwp_secs,
+            f"{dwp_pkg}: expected .debug_cu_index and .debug_line.dwo",
+        )
+        cu_index = subprocess.check_output([llvm_dwarfdump, "--debug-cu-index", dwp_pkg], text=True)
+        line_ranges = re.findall(
+            r"^\s*\d+\s+0x[0-9a-f]+\s+\[0x[0-9a-f]+,\s*0x[0-9a-f]+\)\s+\[0x[0-9a-f]+,\s*0x[0-9a-f]+\)\s+"
+            r"(\[0x[0-9a-f]+,\s*0x[0-9a-f]+\))",
+            cu_index,
+            re.M,
+        )
+        check(
+            len(line_ranges) == 2
+            and line_ranges.count("[0x00000000, 0x00000000)") == 1,
+            f"{dwp_pkg}: expected 2 units with exactly one empty LINE contribution, got {line_ranges}",
+        )
+    sym_stacks = {}
+    leaf_stacks = {}
+    for binary in (dwp_bin, dwp_loose):
+        call_match = re.search(
+            r"^\s*([0-9a-f]+):\s+callq?\s+[0-9a-f]+ <dwp_leaf>$",
+            disassemble(binary, "dwp_clang_caller"),
+            re.M,
+        )
+        check(call_match is not None, f"{binary}: dwp_clang_caller must call dwp_leaf")
+        if call_match:
+            sym_env = dict(os.environ, LC_ALL="C", DEBUGINFOD_URLS="")
+            out = subprocess.check_output(
+                [llvm_symbolizer, "--no-debuginfod", "-e", binary, "-i", f"0x{call_match[1]}"],
+                env=sym_env, text=True,
+            ).strip().splitlines()
+            frames = []
+            for i in range(0, len(out) - 1, 2):
+                m_loc = re.match(r"^([^:]+):([1-9]\d*)", out[i + 1])
+                frames.append((out[i], Path(m_loc[1]).name if m_loc else out[i + 1], m_loc[2] if m_loc else "0"))
+            sym_stacks[binary] = frames
+        leaf_addrs = re.findall(r"^\s*([0-9a-f]+):\s+", disassemble(binary, "dwp_leaf"), re.M)
+        check(bool(leaf_addrs), f"{binary}: missing dwp_leaf instructions")
+        if leaf_addrs:
+            sym_env = dict(os.environ, LC_ALL="C", DEBUGINFOD_URLS="")
+            out = [
+                line for line in subprocess.check_output(
+                    [llvm_symbolizer, "--no-debuginfod", "-e", binary, *[f"0x{a}" for a in leaf_addrs]],
+                    env=sym_env, text=True,
+                ).splitlines()
+                if line.strip()
+            ]
+            lframes = []
+            for i in range(0, len(out) - 1, 2):
+                m_loc = re.match(r"^([^:]+):([1-9]\d*)", out[i + 1])
+                lframes.append((out[i], Path(m_loc[1]).name if m_loc else out[i + 1], m_loc[2] if m_loc else "0"))
+            check(
+                len(lframes) == len(leaf_addrs)
+                and all(sym == "dwp_leaf" and fname == "gcc_unit.c" and int(line) > 0 for sym, fname, line in lframes),
+                f"{binary}: unexpected dwp_leaf symbolization {lframes}",
+            )
+            leaf_stacks[binary] = lframes
+    want_names = [
+        ("dwp_inline_inner", "clang_inline.h"),
+        ("dwp_inline_outer", "clang_inline.h"),
+        ("dwp_clang_caller", "clang_unit.c"),
+    ]
+    for binary, frames in sym_stacks.items():
+        check(
+            [(sym, fname) for sym, fname, _ in frames] == want_names
+            and all(int(line) > 0 for _, _, line in frames),
+            f"{binary}: unexpected inline symbolization {frames}",
+        )
+    if len(sym_stacks) == 2:
+        check(
+            sym_stacks[dwp_bin] == sym_stacks[dwp_loose],
+            f"{dwp_bin}: symbolization mismatch vs loose control: {sym_stacks[dwp_bin]} vs {sym_stacks[dwp_loose]}",
+        )
+    if len(leaf_stacks) == 2:
+        check(
+            leaf_stacks[dwp_bin] == leaf_stacks[dwp_loose],
+            f"{dwp_bin}: dwp_leaf symbolization mismatch vs loose control: "
+            f"{leaf_stacks[dwp_bin]} vs {leaf_stacks[dwp_loose]}",
+        )
+    for binary in (dwp_bin, dwp_loose):
+        res = subprocess.run([binary, "1"], capture_output=True, text=True)
+        check(res.returncode == 0, f"{binary} 1: {res.stderr.strip()}")
+        bad = subprocess.run([binary, "0"], capture_output=True, text=True)
+        check(bad.returncode == 2, f"{binary} 0: expected exit 2, got {bad.returncode}")
+
     if errors:
         sys.exit("\n".join(errors))
     print("Workload call, stack, CFI, and loader checks passed.")

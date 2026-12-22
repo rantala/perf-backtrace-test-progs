@@ -83,7 +83,7 @@ EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "en
 # Fixed .text interval from spin to _start, checked in check_cases.py.
 ALIAS_SPIN = range(0x401000, 0x401011)
 # Scenarios whose expected frames are inlined, so replays need inline expansion.
-INLINE_SCENARIOS = frozenset({"cpp_inlines"})
+INLINE_SCENARIOS = frozenset({"cpp_inlines", "dwp_mixed"})
 # Landmark scenarios that must sample the leaf on at least two distinct TIDs.
 MULTI_THREAD_SCENARIOS = frozenset({"c_pthreads"})
 SCENARIOS = {
@@ -266,6 +266,13 @@ LANDMARK_SCENARIOS = {
         "inline_outer(unsigned long)",
         "main",
     ),
+    "dwp_mixed": (
+        "dwp_leaf",
+        "dwp_inline_inner",
+        "dwp_inline_outer",
+        "dwp_clang_caller",
+        "main",
+    ),
     "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
     "proepi": (
         ("nocfi_pro_mid", "call_with_zero_rbp", "scenario_proepi", "main"),
@@ -389,7 +396,7 @@ def warn_lost(data, stderr, seen=None):
 
 def perf_script(
     perf, data, style=None, *, keep_ip=False, symfs=None, buildid_dir=None, no_inline=False,
-    seen_losses=None, lazy_symbols=False,
+    seen_losses=None, lazy_symbols=False, symoff=False,
 ):
     cmd = [perf]
     if buildid_dir:
@@ -401,7 +408,8 @@ def perf_script(
         cmd.append("--no-inline")
     if symfs:
         cmd.extend(["--symfs", symfs])
-    cmd.extend(["-i", data, "-F", "tid,time,ip,sym,dso"])
+    fields = "tid,time,ip,sym,symoff,dso" if symoff else "tid,time,ip,sym,dso"
+    cmd.extend(["-i", data, "-F", fields])
     # Ignore the user's perfconfig, as the styled runs below do.
     env = dict(os.environ, DEBUGINFOD_URLS="", PERF_CONFIG=os.devnull)
     config = (
@@ -952,6 +960,7 @@ def main():
                         "sig_nested",
                         "fp_altstack",
                         "cpp_inlines",
+                        "dwp_mixed",
                         "cache_stress",
                         "newline_dso",
                         "plain_dso",

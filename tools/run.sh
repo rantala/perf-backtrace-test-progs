@@ -48,6 +48,8 @@ BRANCHES=${BRANCHES:-}
 BRANCH_FILTER=${BRANCH_FILTER:-any_call,any_ret,u,save_type}
 compare_args=()
 record_args=()
+dwp_cache=""
+trap '[ -z "$dwp_cache" ] || rm -rf -- "$dwp_cache"' EXIT
 
 if [ -n "$SCENARIO" ]; then
 	if [ "$#" -eq 0 ]; then
@@ -131,7 +133,8 @@ if [ -n "$SCENARIO" ]; then
 			libgcc-unwind:unwind_backtrace | libgcc-unwind:unwind_search | \
 			dynamic-corner:jit_fp | dynamic-corner:jit_nofp | \
 			dynamic-corner:newline_dso | dynamic-corner:plain_dso | cache-stress:cache_stress | \
-			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | plugin-lifecycle:plugin_lifecycle | \
+			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | \
+			dwp-mixed:dwp_mixed | dwp-mixed-loose:dwp_mixed | plugin-lifecycle:plugin_lifecycle | \
 			haskell:ghc_stack | swift-async:swift_async | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_pthreads | c-gcc-O2:c_shlib | \
@@ -180,7 +183,7 @@ if [ $# -eq 0 ]; then
 	for f in bin/*; do
 		[ -f "$f" ] || continue
 		case $f in
-			*.so | *.debug | *.dbg | bin/c-gcc-O2-static-upx | bin/jitmove | bin/same-address-* | bin/exec-self | bin/edge-riscv64-zcmp | \
+			*.so | *.debug | *.dbg | *.dwp | bin/c-gcc-O2-static-upx | bin/jitmove | bin/same-address-* | bin/exec-self | bin/edge-riscv64-zcmp | \
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
 			bin/edge-riscv64-zicfiss | \
 			bin/edge-s390x | bin/edge-s390x-frames | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \
@@ -276,6 +279,10 @@ for p in "$@"; do
 	fi
 	workload=("${loader[@]}" "${workload[@]}")
 	event_args=(-e "$EVENT" -F "$FREQ")
+	prog_record_args=()
+	case $p in
+		dwp-mixed | dwp-mixed-loose) prog_record_args+=(--no-buildid-cache) ;;
+	esac
 	case $p in
 		namespace-hops) event_args+=(-k mono) ;;
 		ffi-callback) ;;
@@ -362,7 +369,7 @@ for p in "$@"; do
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | cfi-realign | cfi-realign-control | fp-chain | fp-chain-control | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | eh-hdr-* | alias-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
+		eh-split-phdr-* | eh-omit-table | eh-hdr-* | alias-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | dwp-mixed | dwp-mixed-loose | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
@@ -370,15 +377,27 @@ for p in "$@"; do
 	esac
 	name=$p$suffix
 	record_workload "$RECORD_PERF" record -q "${event_args[@]}" --call-graph "dwarf,$STACK" \
-		"${record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}"
+		"${record_args[@]}" "${prog_record_args[@]}" -o "$DATA/$name.data" -- "${workload[@]}"
 done
 
-data=()
+all_data=()
+other_data=()
+dwp_data=()
 for p in "$@"; do
-	data+=("$DATA/$p$suffix.data")
+	all_data+=("$DATA/$p$suffix.data")
+	case $p in
+		dwp-mixed | dwp-mixed-loose) dwp_data+=("$DATA/$p$suffix.data") ;;
+		*) other_data+=("$DATA/$p$suffix.data") ;;
+	esac
 done
 status=0
-./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${data[@]}" || status=$?
+if [ "${#other_data[@]}" -gt 0 ]; then
+	./tools/compare.py --perf "$PERF" "${compare_args[@]}" "${other_data[@]}" || status=$?
+fi
+if [ "${#dwp_data[@]}" -gt 0 ]; then
+	dwp_cache=$(mktemp -d)
+	./tools/compare.py --perf "$PERF" --buildid-dir "$dwp_cache" "${compare_args[@]}" "${dwp_data[@]}" || status=$?
+fi
 case $SCENARIO in
 	namespace_hops | namespace_single)
 		python3 experiments/mappings/check.py --strict --perf "$PERF" "$DATA/namespace-hops$suffix" || status=$?
@@ -386,6 +405,6 @@ case $SCENARIO in
 esac
 if [ -n "$BRANCHES" ]; then
 	echo
-	./tools/check_branches.py --perf "$PERF" "${data[@]}" || status=$?
+	./tools/check_branches.py --perf "$PERF" "${all_data[@]}" || status=$?
 fi
 exit "$status"
