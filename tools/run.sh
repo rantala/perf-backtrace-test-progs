@@ -133,6 +133,7 @@ if [ -n "$SCENARIO" ]; then
 			haskell:ghc_stack | swift-async:swift_async | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_pthreads | c-gcc-O2:c_shlib | \
+			c-gcc-O2-fp:c_shlib | c-clang-O2-fp:c_shlib | \
 			c-gcc-O2-align8-buildid:c_shlib | c-gcc-O2-base-exe:c_shlib | c-gcc-O2-base-dso:c_shlib | \
 			c-gcc-O2-lld:c_shlib | \
 			c-musl-O2:c_signal | c-musl-O2:c_pthread | c-musl-O2:c_pthreads | c-musl-O2:c_shlib | \

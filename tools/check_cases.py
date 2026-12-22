@@ -40,9 +40,11 @@ def parse_frames(text):
         if fde:
             start, end = (int(value, 16) for value in fde.groups())
             header = re.search(r"^\s+LOC\s+(.+)$", block, re.M)
+            # The FDE header also starts with a hex number, its section offset.
+            body = block[header.end():] if header else ""
             rows = [
                 (int(match[1], 16), row_rules(match[2]))
-                for match in re.finditer(r"^([0-9a-f]+)\s+([^\n]+)$", block, re.M)
+                for match in re.finditer(r"^([0-9a-f]+)\s+([^\n]+)$", body, re.M)
             ]
             tables.append((start, end, header[1].split() if header else [], rows))
     return tables
@@ -242,6 +244,28 @@ def function_ranges(binary):
     }
 
 
+@cache
+def spin_fp_ranges(binary):
+    """Return spin's size and symbol-relative ranges with a live frame pointer."""
+    bounds = function_ranges(binary).get("spin")
+    for start, end, columns, rows in frame_tables(binary):
+        if (start, end) != bounds:
+            continue
+        live = []
+        for i, (pc, rules) in enumerate(rows):
+            cols = dict(zip(columns, rules))
+            if cols.get("CFA") in ("rsp+8", "rsp+16", "esp+4", "esp+8"):
+                continue
+            if not ((cols.get("CFA") == "rbp+16" and cols.get("rbp") == "c-16")
+                    or (cols.get("CFA") == "ebp+8" and cols.get("ebp") == "c-8")):
+                raise ValueError(f"{binary}: unexpected spin frame at {pc:#x}: {cols}")
+            stop = rows[i + 1][0] if i + 1 < len(rows) else end
+            live.append(range(pc - start, stop - start))
+        if live:
+            return end - start, live
+    raise ValueError(f"{binary}: spin has no frame-pointer range, rebuild the -fp workload")
+
+
 def eh_hdr_table(binary):
     """Return (fde_count, entries, room) of a version 1 .eh_frame_hdr.
 
@@ -383,7 +407,22 @@ def main():
         if not condition:
             errors.append(message)
 
+    # The leaf also needs a frame pointer so the kernel walk sees shlib_cb.
     for compiler in ("gcc", "clang"):
+        fp = args.bin / f"c-{compiler}-O2-fp"
+        lib = args.bin / f"libwork-{compiler}-O2-fp.so"
+        for binary, functions in ((fp, ("spin", "shlib_cb", "scenario_shlib", "main")),
+                                  (lib, ("lib_inner", "lib_outer"))):
+            for func in functions:
+                code = disassemble(binary, func)
+                check(re.search(r"pushq?\s+%rbp.*?movq?\s+%rsp,%rbp", code, re.S),
+                      f"{binary}: {func} is missing its frame pointer")
+        try:
+            spin_fp_ranges(fp)
+        except ValueError as err:
+            errors.append(str(err))
+        check(subprocess.run([fp, "1", "c_shlib"]).returncode == 0, f"{fp}: c_shlib failed")
+
         workload = args.bin / f"c-{compiler}-O2"
         corner = args.bin / f"corner-{compiler}-O2"
         for binary, symbol in (

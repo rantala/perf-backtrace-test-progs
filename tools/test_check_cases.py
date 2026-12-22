@@ -48,6 +48,7 @@ class FrameColumnsTest(unittest.TestCase):
             (0x1000, 0x1010, ["CFA", "ra"]),
             (0x1000, 0x1020, ["CFA", "rbp", "ra"]),
         ])
+        self.assertEqual([pc for pc, _ in tables[0][3]], [0x1000, 0x1004, 0x100f])
         # Two FDEs share a start: the first covering one wins, with its
         # own column names rather than the other FDE's.
         self.assertEqual(columns_at(tables, 0x1008), {"CFA": "rsp+48", "ra": "c-8"})

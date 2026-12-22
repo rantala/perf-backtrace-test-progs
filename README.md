@@ -255,6 +255,7 @@ individual case.
 | `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |
 | `c-clang-O2-{lld,gas,bbsections}` | Clang's integrated assembler, GNU as, or Clang basic-block sections, all linked with lld |
 | `corner-gcc-O2-stackclash` | `corner.c` built with `-fstack-clash-protection` (stack probing loops in large frames) |
+| `c-clang-O2-fp` | frame pointers in the executable and shared library, including the hot leaf, for deferred callchains |
 | `alias-zero`, `alias-sized` | a global function and a weak alias at the same address, without and with explicit sizes |
 | `frame-lld-{near,wide,far}` | identical fixed-length assembly workload with 32-bit `.eh_frame_hdr` entries, 64-bit table entries at a near address, or 64-bit header and table entries past 4 GiB |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
@@ -1671,16 +1672,35 @@ three independent recordings of the same frame-pointer workload.
 make bin/c-gcc-O2-fp bin/corner-gcc-O2-fp
 EVENT=cpu-clock:u tools/run-defer.sh c-gcc-O2-fp corner-gcc-O2-fp
 NORECORD=1 tools/run-defer.sh c-gcc-O2-fp corner-gcc-O2-fp
+
+make bin/c-clang-O2-fp bin/c-gcc-O2-fp
+EVENT=cpu-clock:u SCENARIO=c_shlib tools/run-defer.sh c-clang-O2-fp c-gcc-O2-fp
+NORECORD=1 SCENARIO=c_shlib tools/run-defer.sh c-clang-O2-fp c-gcc-O2-fp
 ```
 
 Once `make m32-cases` is built, `tools/run-defer.sh c-gcc-O2-fp-m32`
 exercises compat 32-bit deferred frame pointers.
 
-The script verifies the recorded modes with `perf evlist -v` and reports
-mean user depth and the shares of samples with a caller and a recognized
-stack root. It uses perf's default DWARF backend, ordinary frame pointers
-and deferred frame pointers, with inline expansion disabled. Recordings
-go under `$DATA/defer` (default `data/defer`). The script uses `flock` to
+The script records with `--all-user`, including when `EVENT` is set.
+It verifies the recorded modes with `perf evlist -v`. It counts
+`PERF_RECORD_CALLCHAIN_DEFERRED` records in `perf script -D` and requires
+at least one in the deferred recording and none in the other two. It
+reports mean user depth and the shares of samples with a caller and a
+recognized stack root. Inline expansion is disabled.
+
+By default the script uses perf's default DWARF backend. With
+`SCENARIO=c_shlib` it uses both DWARF backends and defaults to
+`c-clang-O2-fp`. The executable and library keep frame pointers even in
+`spin`. Each replay, including ordinary and deferred FP, must recover
+`spin -> shlib_cb -> lib_inner -> lib_outer -> scenario_shlib -> main`
+for every qualifying sample. DWARF checks all samples in `spin`. For
+ordinary and deferred FP, the checker uses the recorded symbol offset
+and the executable's CFI to exclude samples before the frame pointer
+is set up or after it is restored. The kernel can skip `shlib_cb` there.
+Keep the recorded executable in place for replay. Each recording must
+have at least one qualifying sample.
+
+Recordings go under `$DATA/defer` (default `data/defer`). The script uses `flock` to
 serialize access per program. Replay requires the `.complete` marker
 written after all three recordings succeed. Depth, caller and root rates
 are report-only. An incomplete set, wrong mode or report without any user
@@ -1843,8 +1863,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Require actual deferred callchain records and check every `c_shlib`
-  caller in separate DWARF, FP and deferred FP runs.
 - Cross three consecutive x86-64 frames without CFI and require a caller
   whose CFA depends on the stack pointer after frame-pointer fallback.
   Use matching code with full CFI as a control.

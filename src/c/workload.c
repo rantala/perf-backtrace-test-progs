@@ -30,6 +30,10 @@ NOINLINE unsigned long spin(unsigned long n)
 {
 	unsigned long s = 0;
 
+#ifdef SPIN_FRAME_POINTER
+	/* GCC can omit the frame pointer in a leaf with no stack slots. */
+	__asm__ volatile("" : : "r" (__builtin_frame_address(0)));
+#endif
 	for (unsigned long i = 0; i < n; i++)
 		s += i ^ (s >> 3);
 	sink = s;

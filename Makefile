@@ -87,7 +87,7 @@ PAC_PROGRAMS := $(addprefix $(BIN)/pac-aarch64-,control exe dso)
 PAC_LIBS := $(addprefix $(BIN)/libpac-,unsigned.so signed.so)
 CROSS_ARCHES := aarch64 riscv64 armhf s390x loongarch64 ppc64le
 TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
-	c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
+	c-clang-O2-fp c-gcc-O2-debugframe-zstd c-gcc-O2-debugframe-dwarf4 c-gcc-O2-debugframe-dwarf5 \
 	c-gcc-O2-stripped c-gcc-O2-minidebuginfo c-gcc-O2-align8-buildid \
 	c-gcc-O2-no-eh-frame-hdr c-gcc-O2-static-pie \
 	c-clang-O2-lld c-clang-O2-gas c-clang-O2-bbsections \
@@ -110,7 +110,7 @@ check-m32-cases: m32-cases
 	python3 tools/check_m32.py $(BIN)
 	python3 tools/check_cross.py $(BIN) m32
 
-check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gcc-O2 corner-clang-O2 \
+check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 c-gcc-O2-fp c-clang-O2-fp corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
@@ -122,6 +122,7 @@ $(foreach o,$(GCC_OPTS),$(eval CFLAGS-gcc-$(o) := -$(o) -g))
 $(foreach o,$(CLANG_OPTS),$(eval CFLAGS-clang-$(o) := -$(o) -g))
 CFLAGS-musl-O2                 := $(CFLAGS-gcc-O2)
 CFLAGS-gcc-O2-fp               := -O2 -g $(FP)
+CFLAGS-clang-O2-fp             := -O2 -g $(FP)
 CFLAGS-gcc-O2-nopie            := -O2 -g
 LDFLAGS-gcc-O2-nopie           := -no-pie
 CFLAGS-gcc-O2-debugframe       := -O2 -g $(NOCFI)
@@ -221,6 +222,7 @@ $(BIN)/libwork-%.so: src/c/libwork.c src/c/work.h | $(BIN)
 	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
 	$(if $(SPLIT-$*),$(call split_debug,$@))
 
+$(BIN)/c-gcc-O2-fp: CFLAGS-gcc-O2-fp += -DSPIN_FRAME_POINTER
 $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -pthread -o $@ $< \
 		-L$(BIN) -l:libwork-$*.so -Wl,-rpath,'$$ORIGIN'
