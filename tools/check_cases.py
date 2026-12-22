@@ -604,18 +604,16 @@ def main():
         )
         if name == "wide":
             check((text_va, text_bytes) == near_text, f"{binary}: .text differs from frame-lld-near")
-        unwind = subprocess.run(["llvm-readelf", "--unwind", binary], capture_output=True, text=True, check=False)
-        llvm_entries = [
-            (int(loc, 16), int(fde, 16))
-            for loc, fde in re.findall(
-                r"entry \d+ \{\s+initial_location: (0x[0-9a-f]+)\s+address: (0x[0-9a-f]+)",
-                unwind.stdout,
+        # Older llvm-readelf rejects sdata8 headers. Compare the decoded
+        # index directly with the PCs and offsets of the actual FDEs.
+        frames = subprocess.check_output(["readelf", "-wfN", binary], text=True)
+        fdes = sorted(
+            (int(pc, 16), eh_va + int(off, 16))
+            for off, pc in re.findall(
+                r"^([0-9a-f]+) \w+ \w+ FDE cie=\w+ pc=([0-9a-f]+)", frames, re.M
             )
-        ]
-        check(
-            unwind.returncode == 0 and llvm_entries == entries,
-            f"{binary}: llvm-readelf --unwind failed or disagreed on table entries: {llvm_entries}",
         )
+        check(entries == fdes, f"{binary}: index {entries} disagrees with FDEs {fdes}")
         build_id = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", binary], text=True))
         frame_ids.add(build_id[1] if build_id else None)
         check(subprocess.run([binary], capture_output=True).returncode == 0, f"{binary}: smoke run failed")

@@ -36,15 +36,32 @@ chains each unwinder recovers.
 
 ## Building and checking
 
-Run what CI runs (`.github/workflows/check-cases.yml`, Ubuntu 26.04)
-before you finish a change:
+Use `.github/workflows/check-cases.yml` as the reference for the container,
+packages and commands. The job runs inside Ubuntu 26.04 on an Ubuntu
+24.04 host. Run the following checks before finishing a change.
 
 ```sh
-make -j check-cases check-bolt check-arch-edges check-more-edges check-m32-cases
+make -j2 LLVM_BOLT=llvm-bolt-21 check-cases check-bolt check-arch-edges \
+    check-more-edges check-m32-cases
 python3 -m unittest discover -s tools
+shellcheck tools/*.sh
 ```
 
-Override `LLVM_BOLT` for a versioned binary (`LLVM_BOLT=llvm-bolt-21`).
+For changes to build rules, fixtures or offline checks, run a clean
+build with the CI toolchain. Use a fresh source copy that includes the
+pending changes and excludes generated files. Changing `PATH` or make
+variables can silently reuse binaries and objects from a previous build.
+Changing `BIN` alone still shares intermediates under `build/`.
+
+Check the tool versions in the CI log. The current image installs LLVM
+21. On a host with multiple LLVM versions, put `/usr/lib/llvm-21/bin`
+first in `PATH` for both the build and the checks. `LLVM_BOLT` selects
+only BOLT. Verify the linker and the tools that read its output, since
+both can lack support for a new encoding. For example, LLD 21 cannot
+index the far addresses in `frame-lld-far`, and llvm-readelf 21 rejects
+the wide index even when a newer linker produced it. Exercise both the
+fallback and native paths when changing such a fixture.
+
 Targets for optional toolchains (`check-cross-<arch>`, `check-runtimes`,
 `check-host-edges`, `check-upx`, `check-dwfl*`) and anything that records
 with perf need tools or permissions that may be missing locally. Run them

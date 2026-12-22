@@ -11,6 +11,7 @@ version:  set the header version to 2, which no consumer knows
 pcrel:    re-encode the table entries as DW_EH_PE_pcrel | DW_EH_PE_sdata4
 datarel:  re-encode eh_frame_ptr as DW_EH_PE_datarel | DW_EH_PE_sdata4
 wide:     re-encode the table entries as DW_EH_PE_datarel | DW_EH_PE_sdata8
+far:      fill the reserved 64-bit index in frame-lld-far from its FDEs
 
 All modes except omit also change the last byte of the GNU build ID, so that perf's
 build-ID cache cannot confuse a patched copy with the original binary.
@@ -19,6 +20,7 @@ build-ID cache cannot confuse a patched copy with the original binary.
 import argparse
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,7 +31,7 @@ DW_EH_PE_UDATA4 = 0x03
 DW_EH_PE_PCREL_SDATA4 = 0x1B
 DW_EH_PE_DATAREL_SDATA4 = 0x3B
 DW_EH_PE_DATAREL_SDATA8 = 0x3C
-MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel", "wide")
+MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel", "wide", "far")
 LONG_EXTRA = 4
 PTR_ENC_SIZES = {
     0x00: 8,  # DW_EH_PE_absptr (64-bit ELF)
@@ -97,6 +99,8 @@ def ptr_size_for_encoding(data, ptr_enc):
 
 def patch_bytes(data, offset, size, mode="omit"):
     """Return a copy of data with the .eh_frame_hdr at offset patched for mode."""
+    if mode == "far":
+        raise ValueError("far requires the relocated FDEs")
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode}")
     if size < 4 or offset + size > len(data):
@@ -163,6 +167,30 @@ def patch_bytes(data, offset, size, mode="omit"):
     return bytes(out)
 
 
+def far_header(sections, frames):
+    """Build frame-lld-far's index from the relocated .eh_frame records."""
+    addresses = dict(re.findall(
+        r"^\s*\[\s*\d+\]\s+(\.eh_frame(?:_hdr)?)\s+PROGBITS\s+([0-9a-f]+)", sections, re.M
+    ))
+    if len(addresses) != 2:
+        raise ValueError("missing frame sections")
+    base = int(addresses[".eh_frame_hdr"], 16)
+    delta = int(addresses[".eh_frame"], 16) - base
+    entries = sorted(
+        (int(pc, 16) - base, delta + int(off, 16))
+        for off, pc in re.findall(
+            r"^([0-9a-f]+) \w+ \w+ FDE cie=\w+ pc=([0-9a-f]+)", frames, re.M
+        )
+    )
+    if len(entries) != 3:
+        raise ValueError(f"expected three FDEs, got {len(entries)}")
+    # eh_frame_ptr is relative to its field, the pairs to the header.
+    header = struct.pack(
+        "<BBBBqI", 1, 0x1C, DW_EH_PE_UDATA4, DW_EH_PE_DATAREL_SDATA8, delta - 4, len(entries)
+    )
+    return header + b"".join(struct.pack("<qq", *entry) for entry in entries)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--mode", choices=MODES, default="omit")
@@ -173,7 +201,15 @@ def main():
         secs = subprocess.check_output(["readelf", "-WS", target], text=True)
         offset, size = find_eh_frame_hdr(secs)
         st = target.stat()
-        patched = patch_bytes(target.read_bytes(), offset, size, args.mode)
+        data = target.read_bytes()
+        if args.mode == "far":
+            frames = subprocess.check_output(["llvm-dwarfdump", "--eh-frame", target], text=True)
+            header = far_header(secs, frames)
+            if size != len(header) or data[offset:offset + size] != bytes(size):
+                raise ValueError("far needs an empty 64-byte .eh_frame_hdr")
+            patched = data[:offset] + header + data[offset + size:]
+        else:
+            patched = patch_bytes(data, offset, size, args.mode)
         if args.mode != "omit":
             note = find_section(secs, ".note.gnu.build-id")
             if not note:

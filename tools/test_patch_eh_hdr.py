@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
+import struct
 import unittest
 
-from patch_eh_hdr import DW_EH_PE_OMIT, LONG_EXTRA, MODES, find_eh_frame_hdr, patch_bytes, retag_build_id
+from patch_eh_hdr import DW_EH_PE_OMIT, LONG_EXTRA, MODES, far_header, find_eh_frame_hdr, patch_bytes, retag_build_id
 
 SAMPLE_SECTIONS = """\
 Section Headers:
@@ -69,6 +70,22 @@ class PatchEhHdrTest(unittest.TestCase):
         self.assertEqual(datarel[8:], hdr[8:])
         with self.assertRaises(ValueError):
             patch_bytes(bytes([1, 0x03]) + hdr[2:], 0, len(hdr), "datarel")
+
+    def test_far_header_sorts_full_width_pcs_and_keeps_fde_offsets(self):
+        sections = SAMPLE_SECTIONS + "  [18] .eh_frame PROGBITS 0000000000002058 002058 000084 00 A 0 0 8\n"
+        frames = """\
+00000018 0000001c 0000001c FDE cie=00000000 pc=100401010...100401020
+00000038 00000024 0000003c FDE cie=00000000 pc=100401000...100401010
+00000060 0000001c 00000064 FDE cie=00000000 pc=100401020...100401030
+"""
+        first = 0x100401000 - 0x2014
+        self.assertEqual(
+            struct.unpack("<4sqI6q", far_header(sections, frames)),
+            (bytes([1, 0x1C, 3, 0x3C]), 0x40, 3, first, 0x7C,
+             first + 0x10, 0x5C, first + 0x20, 0xA4),
+        )
+        with self.assertRaises(ValueError):
+            far_header(sections, frames.splitlines()[0])
 
     def test_wide_mode_sign_extends_table_entries(self):
         entries = [(0x10, 0x100), (-0x20, -0x200)]

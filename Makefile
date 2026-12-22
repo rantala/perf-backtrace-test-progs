@@ -305,12 +305,27 @@ $(BIN)/frame-lld-wide: TEXT_BASE := 0x401000
 # src/c/frame.s has 3 FDEs; widening each (start, fde) pair from sdata4 to sdata8 adds 3 * 8 bytes.
 $(BIN)/frame-lld-wide: EH_HDR_PAD := 24
 $(BIN)/frame-lld-far: TEXT_BASE := 0x100401000
-$(BIN)/frame-lld-far: EH_HDR_PAD := 0
-$(BIN)/frame-lld-near $(BIN)/frame-lld-far: build/frame/large.o src/c/frame.lds | $(BIN)
+$(BIN)/frame-lld-near: build/frame/large.o src/c/frame.lds | $(BIN)
 	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
 $(BIN)/frame-lld-wide: build/frame/large.o src/c/frame.lds tools/patch_eh_hdr.py | $(BIN)
 	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
 	python3 tools/patch_eh_hdr.py --mode wide $@
+
+# Older lld can relocate the 64-bit FDEs but cannot index them. Reserve
+# 16 bytes for the header and 3 * 16 for the (PC, FDE) pairs in that case.
+$(BIN)/frame-lld-far: build/frame/large.o src/c/frame.lds tools/patch_eh_hdr.py | $(BIN)
+	@set -e; \
+	set -- $(LD_LLD) --build-id --defsym=text_base=$(TEXT_BASE) -T src/c/frame.lds -o $@ $<; \
+	if log=$$("$$@" --eh-frame-hdr --defsym=eh_hdr_pad=0 2>&1); then \
+		if test -n "$$log"; then echo "$$log" >&2; fi; \
+	else \
+		case "$$log" in \
+			*"PC offset is too large"*) echo "Generating a 64-bit unwind index for $@" ;; \
+			*) echo "$$log" >&2; exit 1 ;; \
+		esac; \
+		"$$@" --no-eh-frame-hdr --defsym=eh_hdr_pad=64; \
+		python3 tools/patch_eh_hdr.py --mode far $@; \
+	fi
 
 build/frame/sframe-mixed.o: src/c/frame.s | build/frame
 	$(AS) --gsframe -o $@ $<

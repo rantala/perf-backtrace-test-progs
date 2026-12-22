@@ -236,7 +236,7 @@ when named. The source comments give the expected chains.
 `make -j toolchain-cases` builds additional x86-64 programs into `bin/`.
 This target uses GNU binutils with SFrame and `-z nosectionheader` support,
 LLVM with `llvm-mc --large-code-model`, `llvm-objcopy --compress-sections`,
-and lld's 64-bit unwind index support, `xz` for `.gnu_debugdata`, and mold
+`llvm-dwarfdump` and lld, `xz` for `.gnu_debugdata`, and mold
 with native debug-file separation. Run `make bin/<program>` to build an
 individual case.
 
@@ -611,7 +611,10 @@ to isolate table-container edge cases found in `libdw` and `libunwind`:
   with `tools/patch_eh_hdr.py --mode wide`, isolating 64-bit table
   decoding from the load address. `frame-lld-far` maps `.text` at
   `0x100401000`, so lld emits 64-bit encodings for both `eh_frame_ptr`
-  and the table entries.
+  and the table entries. If lld cannot index the distant code, the build
+  reserves space for the same index and fills it from the relocated FDEs
+  with `tools/patch_eh_hdr.py --mode far`. The offline check compares each
+  index entry with the corresponding FDE reported by GNU readelf.
 
 ```sh
 make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
