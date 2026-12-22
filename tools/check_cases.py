@@ -1993,6 +1993,58 @@ def main():
         f"{clone_bin} 2: unexpected output {clone_res.stdout!r} (rc={clone_res.returncode})",
     )
 
+    # jitmove extended jitdump headers (0, 8 and 4096 extra header bytes).
+    jitmove_bin = (args.bin / "jitmove").resolve()
+    for bad_extra in ("-1", "nope"):
+        bad_res = subprocess.run(
+            [jitmove_bin, "--reuse", "--header-extra", bad_extra, "1"],
+            capture_output=True, text=True,
+        )
+        check(
+            bad_res.returncode != 0,
+            f"{jitmove_bin} --header-extra {bad_extra}: expected nonzero exit",
+        )
+    with tempfile.TemporaryDirectory(prefix="jitmove-check.") as tmp:
+        for extra in (0, 8, 4096):
+            sub = Path(tmp) / f"extra-{extra}"
+            sub.mkdir()
+            res = subprocess.run(
+                [jitmove_bin, "--reuse", "--header-extra", str(extra), "1"],
+                cwd=sub, capture_output=True, text=True,
+            )
+            check(
+                res.returncode == 0,
+                f"{jitmove_bin} --reuse --header-extra {extra}: {res.stderr.strip()}",
+            )
+            dumps = list(sub.glob("jit-*.dump"))
+            check(len(dumps) == 1, f"jitmove extra={extra}: expected 1 jitdump, got {dumps}")
+            if len(dumps) == 1:
+                raw = dumps[0].read_bytes()
+                magic = int.from_bytes(raw[0:4], "little")
+                version = int.from_bytes(raw[4:8], "little")
+                total_size = int.from_bytes(raw[8:12], "little")
+                check(
+                    magic == 0x4A695444
+                    and version == 1
+                    and total_size == 40 + extra
+                    and raw[40 : 40 + extra] == b"\x5a" * extra,
+                    f"jitmove extra={extra}: bad header magic={magic:#x} ver={version} size={total_size}",
+                )
+                pos = total_size
+                types = []
+                while pos + 16 <= len(raw):
+                    rtype = int.from_bytes(raw[pos : pos + 4], "little")
+                    rsize = int.from_bytes(raw[pos + 4 : pos + 8], "little")
+                    if rsize < 16 or pos + rsize > len(raw):
+                        types.append(f"bad:{rsize}")
+                        break
+                    types.append(rtype)
+                    pos += rsize
+                check(
+                    types == [2, 4, 0, 2, 0, 3] and pos == len(raw),
+                    f"jitmove extra={extra}: unexpected records {types} (pos={pos}, len={len(raw)})",
+                )
+
     if errors:
         sys.exit("\n".join(errors))
     print("Workload call, stack, CFI, and loader checks passed.")

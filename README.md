@@ -1613,7 +1613,14 @@ move.
 make bin/jitmove
 EVENT=cpu-clock:u tools/run-jitmove.sh --reuse
 EVENT=cpu-clock:u tools/run-jitmove.sh --reuse --strict --tmp
+EVENT=cpu-clock:u tools/run-jitmove.sh --reuse --strict --tmp --extended
 ```
+
+Pass `--header-extra N` to pad the jitdump header by `N` bytes, or
+`--extended` with `--reuse` to run `0`, `8`, and `4096` extra bytes and
+require byte-identical generated `.text` sections, source lines, and
+strict first-phase caller recovery and second-phase single-frame stops
+(even without `--strict`) against the standard header.
 
 Pass `--tmp` to place `perf inject --jit`'s generated `jitted-*.so` files
 directly in `/tmp` (and clean them up on exit). perf's libdw backend
@@ -1628,9 +1635,11 @@ phase to resolve to its own symbol and generated ELF file. It checks
 information. The second uses a larger frame, so reusing the first
 function's CFI would read the wrong stack slot. Caller recovery is
 reported separately for each phase. Add `--strict` after `--reuse` to
-require both unwinders to show the matching JIT leaf in every sample
-and recover `jitmove_caller` in every first-phase sample and no
-second-phase samples. This tests that specific unwinding behavior.
+require both unwinders to show the matching JIT leaf in every sample,
+recover `jitmove_caller` in every first-phase sample, and stop after
+the single matching leaf with no additional frames (including
+`[unknown]`) in every second-phase sample. This tests that specific
+unwinding behavior.
 An unwinder with a fallback can recover a caller without CFI.
 
 ### Haskell stacks and Swift async functions
@@ -1915,8 +1924,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Extend the `jitmove --reuse` header by 8 and 4096 bytes. Require the
-  same generated code, source lines and callers as the standard header.
 - Encode a negative PC-relative SLEB128 pointer to earlier text in a
   live FDE and compare with a signed fixed-width encoding.
 - Check the CFA at the end of an AArch64 SVE epilogue after `addvl`.

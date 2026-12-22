@@ -212,8 +212,29 @@ static void move_address(FILE *dump, void *old_code, size_t code_size, size_t im
 int main(int argc, char **argv)
 {
 	unsigned long rounds = 200;
-	int reuse = argc > 1 && !strcmp(argv[1], "--reuse");
-	int arg = 1 + reuse;
+	unsigned long header_extra = 0;
+	int reuse = 0;
+	int arg = 1;
+
+	while (arg < argc && argv[arg][0] == '-') {
+		if (!strcmp(argv[arg], "--reuse")) {
+			reuse = 1;
+			arg++;
+		} else if (!strcmp(argv[arg], "--header-extra")) {
+			char *end;
+
+			if (++arg >= argc)
+				goto usage;
+			errno = 0;
+			header_extra = strtoul(argv[arg], &end, 10);
+			if (errno || *end || header_extra > 65536 ||
+			    argv[arg][0] < '0' || argv[arg][0] > '9')
+				goto usage;
+			arg++;
+		} else {
+			goto usage;
+		}
+	}
 
 	if (argc > arg + 1)
 		goto usage;
@@ -244,16 +265,25 @@ int main(int argc, char **argv)
 	struct jit_header header = {
 		.magic = 0x4a695444,
 		.version = 1,
-		.size = sizeof(header),
+		.size = (uint32_t)(sizeof(header) + header_extra),
 		.elf_machine = EM_X86_64,
 		.pid = pid,
 		.timestamp = timestamp(),
 	};
 	emit(dump, &header, sizeof(header));
+	if (header_extra > 0) {
+		unsigned char *pad = malloc(header_extra);
+
+		if (!pad)
+			die("malloc extended jitdump header");
+		memset(pad, 0x5a, header_extra);
+		emit(dump, pad, header_extra);
+		free(pad);
+	}
 	if (fflush(dump))
 		die("flush jitdump");
 	/* The executable file mapping tells perf inject where to find the dump. */
-	void *marker = mmap(NULL, sizeof(header), PROT_READ | PROT_EXEC,
+	void *marker = mmap(NULL, header.size, PROT_READ | PROT_EXEC,
 			    MAP_PRIVATE, fileno(dump), 0);
 	if (marker == MAP_FAILED)
 		die("mmap jitdump marker");
@@ -285,6 +315,6 @@ int main(int argc, char **argv)
 	return EXIT_SUCCESS;
 
 usage:
-	fprintf(stderr, "Usage: %s [--reuse] [positive-rounds-per-phase]\n", argv[0]);
+	fprintf(stderr, "Usage: %s [--reuse] [--header-extra N] [positive-rounds-per-phase]\n", argv[0]);
 	return EXIT_FAILURE;
 }
