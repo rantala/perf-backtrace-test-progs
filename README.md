@@ -1702,6 +1702,30 @@ tools/check_convert_callchain.py --perf "$PERF" data/*.data
 
 Set `INJECT_PERF` to run `perf inject` with a separate perf binary.
 
+### Checking unwinder fallback lists
+
+`tools/check_unwind_fallback.py` replays recordings with `unwind.style`
+set via `PERF_CONFIG` to `FIRST`, `SECOND`, and `FIRST,SECOND` (default
+`libunwind,libdw`), checking that non-empty chains from the first backend
+are kept unchanged, empty first chains fall through to a non-empty second
+chain, and no sample is empty in both backends. Pass `--require-fallback`
+to require at least one fallback sample.
+
+```sh
+tools/check_unwind_fallback.py --perf "$PERF" --require-fallback data/frame-lld-wide.frame_lld.data
+```
+
+### Checking `addr2line.style` backends
+
+`tools/check_addr2line.py` replays `inlines-cpp` recordings across each
+configured `addr2line.style` backend (default `libdw,llvm,addr2line`) and
+requires every sample in `inline_leaf(unsigned long)` to recover all four
+inlined frames and `inlines.cpp:` source locations.
+
+```sh
+tools/check_addr2line.py --perf "$PERF" data/inlines-cpp.cpp_inlines.data
+```
+
 ### Reporting time at scale
 
 ```sh
@@ -1897,3 +1921,9 @@ Further fixtures and tools that could be added.
 - Build and check the standalone architecture fixtures in CI with both
   GNU and LLVM toolchains where available. Use separate output directories
   so the second build cannot reuse the first toolchain's binaries.
+- Add cross-ABI `exec` cases (`x86-64` and `i386`, under `m32-cases`)
+  reusing `src/c/exec_replace.c` to test `thread__e_machine()`
+  re-evaluation across an ABI switch.
+- Add negative ELF fixtures for `tools/memcheck.py`: a `.eh_frame_hdr`
+  shorter than 20 bytes at EOF and an unterminated `.gnu_debuglink`
+  section.
