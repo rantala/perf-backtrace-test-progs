@@ -13,6 +13,8 @@ import zlib
 from functools import cache
 from pathlib import Path
 
+from compare import ALIAS_SPIN
+
 
 def disassemble(binary, symbol):
     return subprocess.check_output(
@@ -570,6 +572,26 @@ def main():
         hdr_ids.add(build_id[1] if build_id else None)
         check(subprocess.run([binary, "1"], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
     check(None not in hdr_ids and len(hdr_ids) == len(hdr_tables), f"eh-hdr-*: expected distinct build IDs, got {hdr_ids}")
+
+    # Keep the global symbol ahead of its weak alias in .symtab. A broken
+    # size fixup gives the entire range to the last alias at that address.
+    for name, size in (("alias-zero", 0), ("alias-sized", len(ALIAS_SPIN))):
+        binary = args.bin / name
+        symbols = subprocess.check_output(["readelf", "-Ws", binary], text=True)
+        aliases = [
+            (int(addr, 16), int(length), binding, symbol)
+            for addr, length, binding, symbol in re.findall(
+                r"\d+: (\w+)\s+(\d+) FUNC\s+(\w+)\s+DEFAULT\s+\d+ (spin|weak_spin)$", symbols, re.M
+            )
+        ]
+        check(aliases == [(ALIAS_SPIN.start, size, "GLOBAL", "spin"),
+                          (ALIAS_SPIN.start, size, "WEAK", "weak_spin")],
+              f"{binary}: unexpected spin aliases {aliases}")
+        check(function_ranges(binary)["_start"][0] == ALIAS_SPIN.stop,
+              f"{binary}: _start does not immediately follow spin")
+        check(subprocess.run([binary]).returncode == 0, f"{binary}: smoke run failed")
+    check(section_bytes(args.bin / "alias-zero", ".text") == section_bytes(args.bin / "alias-sized", ".text"),
+          "alias variants differ in .text")
 
     # frame-lld-{near,wide,far}: separate table width (sdata8) from a >4 GiB base.
     near_text = section_bytes(args.bin / "frame-lld-near", ".text")

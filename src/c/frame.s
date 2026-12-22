@@ -7,6 +7,10 @@
 .endif
 
 .text
+.ifdef SPIN_ALIAS
+# Order the leaf before _start in the object, independent of linker scripts.
+.subsection 1
+.endif
 .globl _start
 .type _start, @function
 _start:
@@ -33,6 +37,15 @@ middle:
 .cfi_endproc
 .size middle, .-middle
 
+# The alias pair puts spin first at a fixed address. Its range must be
+# identifiable even when perf assigns it the wrong name or no name.
+.ifdef SPIN_ALIAS
+.subsection 0
+.globl spin
+.weak weak_spin
+.set weak_spin,spin
+.type weak_spin, @function
+.endif
 .type spin, @function
 spin:
 .cfi_startproc
@@ -45,6 +58,8 @@ spin:
 	jnz .Lloop
 	ret
 .cfi_endproc
+.ifndef ZERO_SIZE
 .size spin, .-spin
+.endif
 
 .section .note.GNU-stack,"",@progbits

@@ -255,6 +255,7 @@ individual case.
 | `c-gcc-O2-static-hdr-{bfd,gold,lld}`, `c-gcc-O2-static-pie` | static programs with an unwind index |
 | `c-clang-O2-{lld,gas,bbsections}` | Clang's integrated assembler, GNU as, or Clang basic-block sections, all linked with lld |
 | `corner-gcc-O2-stackclash` | `corner.c` built with `-fstack-clash-protection` (stack probing loops in large frames) |
+| `alias-zero`, `alias-sized` | a global function and a weak alias at the same address, without and with explicit sizes |
 | `frame-lld-{near,wide,far}` | identical fixed-length assembly workload with 32-bit `.eh_frame_hdr` entries, 64-bit table entries at a near address, or 64-bit header and table entries past 4 GiB |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, `DW_CFA_val_offset`/`DW_CFA_val_offset_sf`, `DW_OP_deref_size` widths 3 and 5, `DW_CFA_def_cfa_register` after a CFA expression, 8-deep state stack with 32 explicit register rules, and hot prologue/epilogue transitions |
@@ -505,6 +506,20 @@ using the frame rules at the call site.
 ```sh
 make bin/cfi-edge
 SCENARIO=fde_boundary tools/run.sh cfi-edge
+```
+
+#### Zero-sized function aliases
+
+The global `spin` and weak `weak_spin` start at the same address. Both
+have size zero in `alias-zero`. The control gives both their actual size.
+The checker selects samples by the fixed address range up to `_start`
+and requires `spin -> middle -> _start` from both unwinders. If
+`perf script` supports `--lazy-load-symbols`, the checker also requires
+identical samples, addresses and names with lazy loading.
+
+```sh
+make bin/alias-sized bin/alias-zero
+SCENARIO=alias_binding tools/run.sh alias-sized alias-zero
 ```
 
 #### Mixed CFI in one executable
@@ -1828,8 +1843,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Give a zero-sized global function a weak alias at the same address.
-  Check the selected name and callers against a sized control.
 - Require actual deferred callchain records and check every `c_shlib`
   caller in separate DWARF, FP and deferred FP runs.
 - Cross three consecutive x86-64 frames without CFI and require a caller

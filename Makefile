@@ -71,6 +71,7 @@ FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
 EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long version pcrel datarel)
+FRAME_ALIASES := $(BIN)/alias-zero $(BIN)/alias-sized
 FRAME_LLD := $(addprefix $(BIN)/frame-lld-,near wide far)
 SAME_ADDRESS := $(addprefix $(BIN)/same-address-,a b debugframe-a debugframe-b)
 EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64 \
@@ -97,7 +98,7 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
-	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 
 all: $(ALL)
 
@@ -113,7 +114,7 @@ check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 corner-gc
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
 	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge) $(NONZERO_BASE) \
-	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(SAME_ADDRESS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
+	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
 # Flags by variant, without the program prefix.
@@ -292,6 +293,11 @@ $(MOLD_SPLIT) $(MOLD_SPLIT).dbg &: src/c/workload.c src/c/libwork.c src/c/work.h
 $(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug &: src/c/workload.c src/c/libwork.c src/c/work.h | $(BIN)
 	gcc -O2 -g $(NOCFI) -pthread -fuse-ld=mold -o $(MOLD_OBJCOPY) $(filter %.c,$^)
 	$(call split_debug,$(MOLD_OBJCOPY))
+
+$(BIN)/alias-zero: ALIAS_FLAGS := -Wa,--defsym,ZERO_SIZE=1
+$(FRAME_ALIASES): src/c/frame.s | $(BIN)
+	gcc -nostdlib -no-pie -Wa,--defsym,SPIN_ALIAS=1 $(ALIAS_FLAGS) \
+		-Wl,-Ttext=0x401000,--eh-frame-hdr -o $@ $<
 
 build/frame:
 	mkdir -p $@

@@ -118,6 +118,7 @@ if [ -n "$SCENARIO" ]; then
 			eh-hdr-control:mixed_cfi | eh-hdr-unsorted:mixed_cfi | \
 			eh-hdr-short:mixed_cfi | eh-hdr-long:mixed_cfi | \
 			eh-hdr-version:mixed_cfi | eh-hdr-pcrel:mixed_cfi | eh-hdr-datarel:mixed_cfi | \
+			alias-zero:alias_binding | alias-sized:alias_binding | \
 			frame-lld-near:frame_lld | frame-lld-wide:frame_lld | frame-lld-far:frame_lld | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
@@ -260,7 +261,7 @@ for p in "$@"; do
 		exec-replace-nohdr-before)
 			workload+=("$ROUNDS" "$PWD/bin/exec-replace-nohdr-after")
 			;;
-		second-rx-segment | second-rx-control | frame-lld-* | edge-riscv64-zcmp | \
+		second-rx-segment | second-rx-control | alias-* | frame-lld-* | edge-riscv64-zcmp | \
 		edge-riscv64-zcmp-wide | edge-riscv64-zcmt | edge-riscv32-cjal | edge-riscv64-zicfiss | \
 		edge-s390x | edge-s390x-frames | edge-loongarch64 | edge-ppc64le | edge-ppc64le-savegpr | \
 		edge-aarch64-sme) ;;
@@ -358,7 +359,7 @@ for p in "$@"; do
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | eh-hdr-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
+		eh-split-phdr-* | eh-omit-table | eh-hdr-* | alias-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")

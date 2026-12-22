@@ -79,7 +79,9 @@ STYLES = ("libunwind", "libdw")
 # (e.g. Go preemption) have no fixed hit count.
 BREAKPOINT_HITS = {"proepi": 8, "lazy_plt": 8, "entry_start": 1, "entry_start_next": 1}
 # Scenarios whose chain must match exactly, with no further caller allowed.
-EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "entry_start_next"})
+EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "entry_start_next", "alias_binding"})
+# Fixed .text interval from spin to _start, checked in check_cases.py.
+ALIAS_SPIN = range(0x401000, 0x401011)
 # Scenarios whose expected frames are inlined, so replays need inline expansion.
 INLINE_SCENARIOS = frozenset({"cpp_inlines"})
 # Landmark scenarios that must sample the leaf on at least two distinct TIDs.
@@ -229,6 +231,7 @@ SCENARIOS = {
     "sized_aug": ("spin", "sized_aug_inner", "sized_aug_outer", "main"),
     "lazy_plt": ("nocfi_lazy_plt_stub", "call_with_zero_rbp", "scenario_lazy_plt", "main"),
     "exec_after": ("exec_leaf", "exec_mid", "exec_outer", "main"),
+    "alias_binding": ("spin", "middle", "_start"),
     "frame_lld": ("spin", "middle", "_start"),
     "jit_fp": ("spin", "[unknown]", "scenario_jit_fp", "main"),
     "jit_nofp": ("spin", "[unknown]"),
@@ -381,12 +384,14 @@ def warn_lost(data, stderr, seen=None):
 
 def perf_script(
     perf, data, style=None, *, keep_ip=False, symfs=None, buildid_dir=None, no_inline=False,
-    seen_losses=None,
+    seen_losses=None, lazy_symbols=False,
 ):
     cmd = [perf]
     if buildid_dir:
         cmd.extend(["--buildid-dir", buildid_dir])
     cmd.extend(["script", "--ns"])
+    if lazy_symbols:
+        cmd.append("--lazy-load-symbols")
     if no_inline:
         cmd.append("--no-inline")
     if symfs:
@@ -505,6 +510,13 @@ def classify(lu, dw):
         if lu[i] != dw[i]:
             return "diverge", i
     return ("libunwind shorter" if len(lu) < len(dw) else "libdw shorter"), n
+
+
+def scenario_sample_keys(scenario, sampled, leaf):
+    # The symbol itself is under test for aliases, including unknown names.
+    if scenario == "alias_binding":
+        return sorted(k for k, chain in sampled.items() if chain and chain[0][2] in ALIAS_SPIN)
+    return sorted(k for k, chain in sampled.items() if chain and chain[0][0] == leaf)
 
 
 def check_scenario(
@@ -834,6 +846,24 @@ def main():
         option = "--jit-runtime" if args.jit_runtime else "--python"
         ap.error(f"{option} requires two files in order: raw recording, injected recording")
 
+    check_lazy = False
+    if args.scenario == "alias_binding":
+        help_text = subprocess.run([args.perf, "script", "-h"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True).stdout
+        check_lazy = "--lazy-load-symbols" in help_text
+        if not check_lazy:
+            print("alias_binding: perf script lacks --lazy-load-symbols, skipping lazy replay", file=sys.stderr)
+
+    def replay(data, style=None):
+        opts = dict(symfs=args.symfs, buildid_dir=args.buildid_dir, no_inline=args.no_inline,
+                    keep_ip=args.scenario == "alias_binding", seen_losses=seen_losses)
+        samples, elapsed = perf_script(args.perf, data, style, **opts)
+        if check_lazy:
+            lazy, _ = perf_script(args.perf, data, style, lazy_symbols=True, **opts)
+            if lazy != samples:
+                raise RuntimeError(f"{style or 'sample IPs'}: lazy symbol loading changed samples")
+        return samples, elapsed
+
     rows = []
     jit_reports = []
     seen_losses = set()
@@ -844,15 +874,7 @@ def main():
         reports = {}
         for style in STYLES:
             try:
-                reports[style] = perf_script(
-                    args.perf,
-                    data,
-                    style,
-                    symfs=args.symfs,
-                    buildid_dir=args.buildid_dir,
-                    no_inline=args.no_inline,
-                    seen_losses=seen_losses,
-                )
+                reports[style] = replay(data, style)
             except RuntimeError as err:
                 if not (args.scenario or paired_jit):
                     sys.exit(str(err))
@@ -862,10 +884,7 @@ def main():
             jit_reports.append(reports)
         if args.scenario:
             try:
-                sampled, _ = perf_script(
-                    args.perf, data, symfs=args.symfs, buildid_dir=args.buildid_dir,
-                    no_inline=args.no_inline, seen_losses=seen_losses,
-                )
+                sampled, _ = replay(data)
             except RuntimeError as err:
                 print(f"{name}: {err}", file=sys.stderr)
                 checks_ok = False
@@ -886,9 +905,7 @@ def main():
         if args.scenario in SCENARIOS:
             chains = expected_chains(SCENARIOS[args.scenario])
             for idx_c, expected in enumerate(chains):
-                scenario_keys = sorted(
-                    key for key, chain in sampled.items() if chain and chain[0][0] == expected[0]
-                )
+                scenario_keys = scenario_sample_keys(args.scenario, sampled, expected[0])
                 label = f"{name} {expected[0]}" if len(chains) > 1 else name
                 for style, (samples, _) in reports.items():
                     style_expected = expected

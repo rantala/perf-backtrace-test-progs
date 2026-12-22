@@ -24,10 +24,46 @@ from compare import (
     landmark_function,
     parse,
     report_landmarks,
+    scenario_sample_keys,
 )
 
 
 class CompareTest(unittest.TestCase):
+    def test_alias_samples_are_selected_by_address(self):
+        sampled = {
+            1: [("spin", "app", 0x401000)],
+            2: [("weak_spin", "app", 0x40100a)],
+            3: [("[unknown]", "app", 0x401010)],
+            4: [("spin", "app", 0x401011)],
+        }
+        self.assertEqual(scenario_sample_keys("alias_binding", sampled, "spin"), [1, 2, 3])
+        self.assertEqual(scenario_sample_keys("frame_lld", sampled, "spin"), [1, 4])
+
+    def test_alias_lazy_replay_is_checked_or_reported_as_skipped(self):
+        stub = """#!/usr/bin/env python3
+import sys
+if "-h" in sys.argv:
+    sys.exit(HELP)
+leaf = "weak_spin" if "--lazy-load-symbols" in sys.argv else "spin"
+print(f"123 1.0:    401001 {leaf} (/app)")
+if "--hide-call-graph" not in sys.argv:
+    print("    40101f middle (/app)")
+    print("    401011 _start (/app)")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            perf = Path(tmp) / "perf"
+            cmd = [sys.executable, Path(__file__).with_name("compare.py"), "--perf", perf,
+                   "--scenario", "alias_binding", "alias.data"]
+            for help_text, status, message in (
+                ("", 0, "skipping lazy replay"),
+                ("--lazy-load-symbols", 1, "lazy symbol loading changed samples"),
+            ):
+                perf.write_text(stub.replace("HELP", repr(help_text)))
+                perf.chmod(0o755)
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+
     def test_newline_in_dso_preserves_the_frame_and_next_caller(self):
         for header in ("123 1.0:", "123 1.0:\n"):
             text = header + "    401000 plugin_run (/tmp/lib plugin\nname.so)\n    401010 main (prog)"
