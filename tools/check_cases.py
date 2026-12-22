@@ -615,6 +615,8 @@ def main():
         )
         check(entries == fdes, f"{binary}: index {entries} disagrees with FDEs {fdes}")
         build_id = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", binary], text=True))
+        if name == "near":
+            check(build_id and len(build_id[1]) == 40, f"{binary}: expected a 20-byte build ID")
         frame_ids.add(build_id[1] if build_id else None)
         check(subprocess.run([binary], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
     check(None not in frame_ids and len(frame_ids) == 3, f"frame-lld-*: expected distinct build IDs, got {frame_ids}")

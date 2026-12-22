@@ -306,7 +306,7 @@ $(BIN)/frame-lld-wide: TEXT_BASE := 0x401000
 $(BIN)/frame-lld-wide: EH_HDR_PAD := 24
 $(BIN)/frame-lld-far: TEXT_BASE := 0x100401000
 $(BIN)/frame-lld-near: build/frame/large.o src/c/frame.lds | $(BIN)
-	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
+	$(LD_LLD) --build-id=sha1 --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
 $(BIN)/frame-lld-wide: build/frame/large.o src/c/frame.lds tools/patch_eh_hdr.py | $(BIN)
 	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
 	python3 tools/patch_eh_hdr.py --mode wide $@

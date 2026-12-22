@@ -428,6 +428,8 @@ SCENARIO=dso_reuse tools/run.sh dso-reuse
 SCENARIO=cache_stress tools/run.sh cache-stress
 
 tools/run-stale-buildid.sh
+make bin/frame-lld-near
+tools/check_known_buildid.py
 tools/run-symfs.sh
 tools/run-entry-start.sh
 ```
@@ -463,6 +465,18 @@ alone as `[unknown]`. The cache holding A's files must recover the
 `c_shlib` chain for every sample recorded in `spin` and add callers to
 at least one such sample. If that control fails, the script fails and
 reports the stale cache as untested for that unwinder.
+
+`tools/check_known_buildid.py` records a copy of `frame-lld-near` without
+build IDs, including in the mmap records. It injects the ID once from
+disk and once with `perf inject --known-build-ids`. Only the full 20-byte
+ID has an entry in the private cache. With the executable hidden, both
+outputs must preserve the ID, sample keys and IPs. Both unwinders must
+recover `spin -> middle -> _start` for every IP in the original spin
+range. Set `PERF` for injection and replay and `RECORD_PERF` to record
+with a different binary. The checker verifies both replay backends before
+recording. It uses `--all-user` even for an `EVENT` override and defaults
+to `cpu-clock:u`. Set `KEEP_DATA=1` to retain the recordings and private
+cache under `DATA` (default `data`) after the check.
 
 `run-symfs.sh` records unstripped `.eh_frame` and `.debug_frame`-only
 `c_shlib` workloads, removes the live files, and replays each recording
@@ -1814,9 +1828,6 @@ and accesses past the valid stack dump or packed header fields.
 
 Further fixtures and tools that could be added.
 
-- Check that `perf inject --known-build-ids` preserves a full build ID.
-  Replay from an isolated cache with the executable hidden and compare
-  with IDs read from disk.
 - Give a zero-sized global function a weak alias at the same address.
   Check the selected name and callers against a sized control.
 - Require actual deferred callchain records and check every `c_shlib`
