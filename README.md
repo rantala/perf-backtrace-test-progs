@@ -270,6 +270,7 @@ individual case.
 | `fde-overlap` | two FDEs at the same start address with different lengths and an index pointing to the shorter record |
 | `fde-nested`, `fde-nested-control` | three hot loops in one frame, with or without a second indexed FDE covering the middle loop |
 | `exec-replace-{before,after}`, `exec-replace-nohdr-{before,after}` | indexed and `--no-eh-frame-hdr` PIE workloads that `execv()` into a second image under the same TID (leader or `--worker` pthread) |
+| `exec-self` | PIE that maps `/proc/self/exe` at `0x10000000` before `execl()`ing itself (`--direct` control) and prints exact caller addresses |
 | `second-rx-{segment,control}` | non-PIE workload with its hot leaf in a second distant RX `PT_LOAD` segment vs contiguous text control |
 | `cache-stress` | generated workload calling 300 distinct functions in round-robin order (`tools/gen_cache_stress.py`) to exceed 128-slot CFI caches |
 | `cfi-cycle` | robustness/negative CFI cases: self-referential CFA/RA cycle, unmapped return address, and FDE with no CFA rule (`missing_cfa`) |
@@ -412,8 +413,10 @@ trampoline frame after `spin`.
 #### Post-`exec`, second RX segment, stale build-IDs, and `_start` entry
 
 ```sh
-make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after
+make bin/exec-replace-before bin/exec-replace-after bin/exec-replace-nohdr-before bin/exec-replace-nohdr-after bin/exec-self
 SCENARIO=exec_after tools/run.sh exec-replace-before exec-replace-nohdr-before
+tools/run-exec-self.sh
+tools/run-exec-self.sh --direct
 
 make bin/second-rx-segment bin/second-rx-control bin/noncontig-dso bin/dso-reuse bin/cache-stress
 SCENARIO=second_rx tools/run.sh second-rx-control second-rx-segment
@@ -424,6 +427,13 @@ SCENARIO=cache_stress tools/run.sh cache-stress
 tools/run-stale-buildid.sh
 tools/run-entry-start.sh
 ```
+
+`exec-self` maps `/proc/self/exe` at `0x10000000` before `execl()`ing
+itself, so a leftover mapping sits below the post-exec PIE regardless of
+ASLR ordering. `tools/run-exec-self.sh` checks that both unwinders recover
+`exec_leaf -> exec_caller -> main` with the exact caller addresses printed
+by the workload. Pass `--direct` to run without the pre-exec mapping as a
+control.
 
 `noncontig-dso` places `noncontig_far_leaf` in a second executable `PT_LOAD`
 segment of `libnoncontig.so` at `vaddr = 0x200000` (with a smaller file

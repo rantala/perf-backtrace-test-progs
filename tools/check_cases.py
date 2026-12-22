@@ -1378,6 +1378,30 @@ def main():
     nohdr_secs = subprocess.check_output(["readelf", "-WS", args.bin / "exec-replace-nohdr-after"], text=True)
     check(".eh_frame_hdr" not in nohdr_secs, "exec-replace-nohdr-after: unexpected .eh_frame_hdr")
 
+    exec_self = args.bin / "exec-self"
+    exec_self_hdrs = subprocess.check_output(["readelf", "-hWS", exec_self], text=True)
+    check(
+        re.search(r"Type:\s+DYN ", exec_self_hdrs) and ".eh_frame_hdr" in exec_self_hdrs,
+        f"{exec_self}: expected ET_DYN PIE with .eh_frame_hdr",
+    )
+    check(
+        re.search(r"\bcallq?\s+[0-9a-f]+ <exec_leaf>", disassemble(exec_self, "exec_caller")),
+        f"{exec_self}: exec_caller must call exec_leaf",
+    )
+    for extra in ([], ["--direct"]):
+        res = subprocess.run([exec_self, *extra, "1"], capture_output=True, text=True, check=False)
+        parts = res.stdout.strip().split()
+        check(
+            res.returncode == 0
+            and len(parts) == 5
+            and parts[0].isdigit()
+            and int(parts[1], 16) > 0x10000000
+            and int(parts[2], 16) > int(parts[1], 16)
+            and int(parts[3], 16) > 0
+            and int(parts[4], 16) > 0,
+            f"{exec_self} {extra}: unexpected output {res.stdout!r} (rc={res.returncode}, err={res.stderr.strip()})",
+        )
+
     rx_phdrs = subprocess.check_output(["readelf", "-lW", args.bin / "second-rx-segment"], text=True)
     rx_loads = [line for line in rx_phdrs.splitlines() if "LOAD" in line and "R E" in line]
     check(len(rx_loads) >= 2, f"second-rx-segment: expected >=2 RX PT_LOAD segments, got {len(rx_loads)}")
