@@ -428,6 +428,7 @@ SCENARIO=dso_reuse tools/run.sh dso-reuse
 SCENARIO=cache_stress tools/run.sh cache-stress
 
 tools/run-stale-buildid.sh
+tools/run-symfs.sh
 tools/run-entry-start.sh
 ```
 
@@ -462,6 +463,15 @@ alone as `[unknown]`. The cache holding A's files must recover the
 `c_shlib` chain for every sample recorded in `spin` and add callers to
 at least one such sample. If that control fails, the script fails and
 reports the stale cache as untested for that unwinder.
+
+`run-symfs.sh` records unstripped `.eh_frame` and `.debug_frame`-only
+`c_shlib` workloads, removes the live files, and replays each recording
+against a fresh empty build-ID cache with hierarchical `--symfs DIR` and
+`--symfs DIR,flat`. It fails when `perf script` does not advertise
+`,flat`; set `SKIP_FLAT=1` to skip the flat replay explicitly. The `.eh_frame`
+variant requires full recovery from both unwinders; the `.debug_frame`
+variant requires full recovery from `libdw` and allows `libunwind` to
+stop early at `spin`.
 
 `run-entry-start.sh` stops `c-gcc-O2-static` at `_start` and at
 `_start+4`, in separate recordings with 256-byte and 65,528-byte stack
