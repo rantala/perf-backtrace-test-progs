@@ -2,10 +2,11 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
-from check_convert_callchain import check_converted_attrs, check_recording, compare_chains
+from check_convert_callchain import check_converted_attrs, check_recording, compare_chains, main
 from compare import UNPARSED
 
 
@@ -51,6 +52,23 @@ class CheckConvertCallchainTest(unittest.TestCase):
         inject_cmd = run.call_args.args[0]
         self.assertIn("--symfs", inject_cmd)
         self.assertIn("/tmp/symroot", inject_cmd)
+
+    @patch("builtins.print")
+    def test_main_fails_on_lost_samples(self, _print):
+        def run_case(add_loss):
+            def fake_check(_perf, _inject, data, **kwargs):
+                if add_loss:
+                    kwargs["seen_losses"].add((data, "lost 1"))
+                return True
+
+            with (
+                patch.object(sys, "argv", ["check_convert_callchain.py", "p.data"]),
+                patch("check_convert_callchain.check_recording", side_effect=fake_check),
+            ):
+                return main()
+
+        self.assertEqual(run_case(False), 0)
+        self.assertEqual(run_case(True), 1)
 
 
 if __name__ == "__main__":

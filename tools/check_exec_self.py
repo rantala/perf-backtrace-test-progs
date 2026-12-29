@@ -26,7 +26,8 @@ def read_expected(path):
 
 def check(perf, data, expected_path):
     pid, leaf_start, leaf_end, caller_ip, main_ip = read_expected(expected_path)
-    sampled, _ = perf_script(perf, data, keep_ip=True)
+    seen_losses = set()
+    sampled, _ = perf_script(perf, data, keep_ip=True, seen_losses=seen_losses)
     ok = True
     if count := count_unparsed(sampled):
         print(f"sample IPs: {count} <unparsed> frame(s)")
@@ -46,7 +47,7 @@ def check(perf, data, expected_path):
     want_caller = ("exec_caller", caller_ip)
     want_main = ("main", main_ip)
     for style in STYLES:
-        samples, _ = perf_script(perf, data, style, keep_ip=True, no_inline=True)
+        samples, _ = perf_script(perf, data, style, keep_ip=True, no_inline=True, seen_losses=seen_losses)
         if count := count_unparsed(samples):
             print(f"{style}: {count} <unparsed> frame(s)")
             ok = False
@@ -77,6 +78,9 @@ def check(perf, data, expected_path):
             print(f"  observed: {' < '.join(map(fmt, example)) or '<empty>'}")
         if matched != len(keys) or missing:
             ok = False
+    if seen_losses:
+        print("exec-self: perf reported lost samples or chunks during replay")
+        ok = False
     return ok
 
 

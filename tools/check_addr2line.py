@@ -20,6 +20,7 @@ from compare import (
     UNPARSED,
     UNPARSED_RE,
     check_unwind_stderr,
+    count_unparsed,
     perf_script,
     warn_lost,
 )
@@ -140,6 +141,9 @@ def parse_styles_arg(raw):
 
 
 def check_style(name, style, sampled, parsed):
+    if count := count_unparsed(sampled):
+        print(f"{name} addr2line.style={style}: {count} <unparsed> sample IP(s)")
+        return False
     leaf = EXPECTED_INLINES[0]
     keys = sorted(key for key, chain in sampled.items() if chain and chain[0][0] == leaf)
     if not keys:
@@ -230,6 +234,9 @@ def main():
                 ok &= check_style(name, a2l_style, sampled, parsed)
     except (OSError, ValueError, RuntimeError) as err:
         sys.exit(str(err))
+    if seen_losses:
+        print("addr2line: perf reported lost samples or chunks during replay")
+        ok = False
     return 0 if ok else 1
 
 

@@ -31,7 +31,7 @@ import re
 import subprocess
 import sys
 
-from compare import HEAD_RE, STYLES, fmt, perf_script
+from compare import HEAD_RE, STYLES, fmt, perf_script, warn_lost
 
 FLAGS = r"/[A-Z-]*/[X-]/[A-]/\d+/([A-Z_-]*)/[A-Z_-]+(?: |$)"
 ADDRESS_RE = re.compile(r"0x([0-9a-f]+)/0x([0-9a-f]+)" + FLAGS)
@@ -49,13 +49,14 @@ def function(symbol):
     return OFFSET_RE.sub("", symbol).removesuffix("@plt")
 
 
-def script_lines(perf, data, field):
+def script_lines(perf, data, field, *, seen_losses=None):
     cmd = [perf, "script", "--ns", "-i", data, "-F", f"tid,time,{field}"]
     # Symbolize like compare.perf_script, so branch and leaf names agree.
     env = dict(os.environ, DEBUGINFOD_URLS="", PERF_CONFIG=os.devnull)
     out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
     if out.returncode:
         raise RuntimeError(f"perf script ({field}) failed:\n{out.stderr[-2000:]}")
+    warn_lost(data, out.stderr, seen_losses)
     occurrences = collections.Counter()
     for line in out.stdout.splitlines():
         m = HEAD_RE.match(line)
@@ -65,12 +66,13 @@ def script_lines(perf, data, field):
             occurrences[key] += 1
 
 
-def branch_stacks(perf, data):
+def branch_stacks(perf, data, *, seen_losses=None):
     """Return each sample's branch entries, newest first, and the samples
     whose address and symbol entries could not be paired, as (key, brstack
     text, brstacksym text) with None for a sample missing from one output."""
-    addresses = dict(script_lines(perf, data, "brstack"))
-    names = dict(script_lines(perf, data, "brstacksym"))
+    kwargs = {"seen_losses": seen_losses} if seen_losses is not None else {}
+    addresses = dict(script_lines(perf, data, "brstack", **kwargs))
+    names = dict(script_lines(perf, data, "brstacksym", **kwargs))
     stacks = {}
     unpaired = []
     for key in sorted(addresses.keys() | names.keys()):
@@ -130,8 +132,9 @@ def check(chain, sites, indirect):
 
 
 def report(name, perf, data, examples):
-    stacks, unpaired = branch_stacks(perf, data)
-    sampled, _ = perf_script(perf, data)
+    seen_losses = set()
+    stacks, unpaired = branch_stacks(perf, data, seen_losses=seen_losses)
+    sampled, _ = perf_script(perf, data, seen_losses=seen_losses)
     if unpaired:
         # These samples have no reference, so the check fails. The paired
         # samples are still reported below.
@@ -159,7 +162,7 @@ def report(name, perf, data, examples):
         f"{depth:.1f} caller(s) on average"
     )
     for style in STYLES:
-        samples, _ = perf_script(perf, data, style, keep_ip=True)
+        samples, _ = perf_script(perf, data, style, keep_ip=True, seen_losses=seen_losses)
         results = collections.Counter()
         verified = total = 0
         mismatches = []
@@ -179,7 +182,9 @@ def report(name, perf, data, examples):
         for problem, site, chain in mismatches[:examples]:
             print(f"    frame {problem} is not the call at {site:#x}:")
             print(f"      {' < '.join(map(fmt, chain))}")
-    return not unpaired
+    if seen_losses:
+        print(f"{name}: perf reported lost samples or chunks during replay", file=sys.stderr)
+    return not unpaired and not seen_losses
 
 
 def main():

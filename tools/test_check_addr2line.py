@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
+import sys
 import unittest
 from unittest.mock import patch
 
-from check_addr2line import check_a2l_stderr, check_style, parse_srcline_script, parse_styles_arg
+from check_addr2line import check_a2l_stderr, check_style, main, parse_srcline_script, parse_styles_arg
+from compare import UNPARSED
 
 FULL_OUTPUT = """\
 123 1.000000001:
@@ -75,6 +77,27 @@ class CheckAddr2lineTest(unittest.TestCase):
         # Line number 0 must not count as a valid workload srcline.
         zero_lines = FULL_OUTPUT.replace("inlines.cpp:17", "inlines.cpp:0")
         self.assertFalse(check_style("inlines-cpp", "llvm", sampled, parse_srcline_script(zero_lines)))
+
+        # Unparsed sample IPs must fail instead of being silently dropped.
+        bad_sampled = {**sampled, ("125", "3.000000001", 0): [(UNPARSED, "garbage", 0x1000)]}
+        self.assertFalse(check_style("inlines-cpp", "llvm", bad_sampled, good))
+
+    @patch("builtins.print")
+    def test_main_fails_on_lost_samples(self, _print):
+        key = ("123", "1.000000001", 0)
+        sampled = {key: [("inline_leaf(unsigned long)", "/tmp/inlines-cpp", 0x5555000011F1)]}
+        good = parse_srcline_script(FULL_OUTPUT)
+
+        def fake_ps(_perf, data, **kwargs):
+            kwargs["seen_losses"].add((data, "lost 1"))
+            return sampled, 0.0
+
+        with (
+            patch.object(sys, "argv", ["check_addr2line.py", "--styles", "libdw", "inlines.data"]),
+            patch("check_addr2line.perf_script", side_effect=fake_ps),
+            patch("check_addr2line.run_style", return_value=good),
+        ):
+            self.assertEqual(main(), 1)
 
     def test_ignores_non_srcline_continuation_after_missing_srcline(self):
         key = ("123", "1.000000001", 0)

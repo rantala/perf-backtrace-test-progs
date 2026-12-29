@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
+import sys
 import unittest
 from unittest.mock import patch
 
-from check_unwind_fallback import check_fallback
+from check_unwind_fallback import check_fallback, main
 from compare import UNPARSED
 
 
@@ -50,6 +51,26 @@ class CheckUnwindFallbackTest(unittest.TestCase):
         self.assertFalse(check_fallback("p", "libunwind", "libdw", first, second, bad))
         self.assertFalse(check_fallback("p", "libunwind", "libdw", first, second, {k1: full}))
         self.assertFalse(check_fallback("p", "libunwind", "libdw", {}, {}, {}))
+
+    @patch("builtins.print")
+    def test_main_fails_on_lost_samples(self, _print):
+        k1 = ("1", "1.0", 0)
+        full = [("spin", "/tmp/p", 0x401000), ("main", "/tmp/p", 0x401100)]
+
+        def run_case(add_loss):
+            def fake_ps(_perf, data, _style, **kwargs):
+                if add_loss:
+                    kwargs["seen_losses"].add((data, "lost 1"))
+                return {k1: full}, 0.0
+
+            with (
+                patch.object(sys, "argv", ["check_unwind_fallback.py", "p.data"]),
+                patch("check_unwind_fallback.perf_script", side_effect=fake_ps),
+            ):
+                return main()
+
+        self.assertEqual(run_case(False), 0)
+        self.assertEqual(run_case(True), 1)
 
 
 if __name__ == "__main__":

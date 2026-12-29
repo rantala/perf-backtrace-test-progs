@@ -184,6 +184,9 @@ def main():
             )
     except (OSError, ValueError, RuntimeError) as err:
         sys.exit(str(err))
+    if seen_losses:
+        print("convert-callchain: perf reported lost samples or chunks during replay")
+        ok = False
     return 0 if ok else 1
 
 

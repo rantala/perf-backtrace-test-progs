@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 
 import io
+import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from check_branches import (
     function,
     reference,
     report,
+    script_lines,
 )
 from compare import parse
 
@@ -132,6 +134,48 @@ class CheckBranchesTest(unittest.TestCase):
                 self.assertEqual(report("prog", "perf", "prog.data", 1), expected)
             self.assertIn("libdw: agree 1,", out.getvalue())
             self.assertEqual("brstacksym: <no line>" in err.getvalue(), not expected)
+
+    def test_lost_samples_fail_report_and_script_lines(self):
+        lost_msg = "Processed 3 samples and lost 33.33%!\n"
+        res = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="1 2.0: 0x1/0x2/P/-/-/0/CALL/-\n", stderr=lost_msg
+        )
+        seen = set()
+        with (
+            patch("check_branches.subprocess.run", return_value=res),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            lines = list(script_lines("perf", "prog.data", "brstack", seen_losses=seen))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(seen)
+        self.assertIn("lost 33.33%", err.getvalue())
+
+        key = ("1", "2.0", 0)
+        stacks = {key: [call(0x1010, "mid", "leaf")]}
+        chain = [frame("leaf", 0x3000), frame("mid", 0x1014)]
+
+        def branches_with_loss(_perf, _data, *, seen_losses=None):
+            seen_losses.add(("lost", "1"))
+            return stacks, []
+
+        def script_with_loss(_perf, _data, style=None, **kwargs):
+            if style == "libdw":
+                kwargs["seen_losses"].add(("lost", "2"))
+            return {key: chain}, 0
+
+        for label, b_fn, s_fn in (
+            ("branch_stacks", branches_with_loss, lambda *_a, **_kw: ({key: chain}, 0)),
+            ("perf_script", lambda *_a, **_kw: (stacks, []), script_with_loss),
+        ):
+            with (
+                self.subTest(source=label),
+                patch("check_branches.branch_stacks", side_effect=b_fn),
+                patch("check_branches.perf_script", side_effect=s_fn),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertFalse(report("prog", "perf", "prog.data", 1))
+                self.assertIn("lost samples or chunks", err.getvalue())
 
     def test_symbols_with_slashes_and_spaces_parse(self):
         text = (

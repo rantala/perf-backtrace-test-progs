@@ -94,6 +94,15 @@ class CheckExecSelfTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no samples"):
                 check("perf", Path("perf.data"), path)
 
+            # Reported lost samples fail even when all replayed chains match.
+            def with_loss(_perf, _data, style=None, **kwargs):
+                if style == "libunwind":
+                    kwargs["seen_losses"].add(("lost", "1"))
+                return (sampled if style is None else good), 0
+
+            perf.side_effect = with_loss
+            self.assertFalse(check("perf", Path("perf.data"), path))
+
 
 if __name__ == "__main__":
     unittest.main()

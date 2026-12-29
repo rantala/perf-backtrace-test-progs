@@ -34,7 +34,8 @@ def check(perf, directory, prefix=None):
         raise ValueError("expected distinct worker PIDs and identical code ranges")
     start, end = ranges.pop()
     data = directory / "perf.data"
-    sampled, _ = perf_script(perf, data, keep_ip=True)
+    seen_losses = set()
+    sampled, _ = perf_script(perf, data, keep_ip=True, seen_losses=seen_losses)
     hits = {}
     intervals = []
     for pid, variant in pids.items():
@@ -51,7 +52,7 @@ def check(perf, directory, prefix=None):
 
     ok = True
     for style in (None, *STYLES):
-        samples = sampled if style is None else perf_script(perf, data, style)[0]
+        samples = sampled if style is None else perf_script(perf, data, style, seen_losses=seen_losses)[0]
         for pid, variant in pids.items():
             exe = f"{prefix}-{variant}"
             expected = [(f"spin_{variant}", exe)]
@@ -65,6 +66,9 @@ def check(perf, directory, prefix=None):
             total = len(hits[pid])
             print(f"{style or 'sample IP'} PID {pid}: {matched}/{total} matched {exe}")
             ok &= matched == total
+    if seen_losses:
+        print("same-address: perf reported lost samples or chunks during replay")
+        ok = False
     return ok
 
 

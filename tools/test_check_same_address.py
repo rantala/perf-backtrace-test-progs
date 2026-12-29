@@ -72,6 +72,15 @@ class CheckSameAddressTest(unittest.TestCase):
             perf.side_effect = [(sampled, 0), (broken, 0), (full, 0)]
             self.assertFalse(check("perf", directory))
 
+            # Reported lost samples fail even when all replayed chains match.
+            def with_loss(_perf, _data, style=None, **kwargs):
+                if style == "libdw":
+                    kwargs["seen_losses"].add(("lost", "1"))
+                return (sampled if style is None else full), 0
+
+            perf.side_effect = with_loss
+            self.assertFalse(check("perf", directory))
+
     @patch("builtins.print")
     @patch("check_same_address.perf_script")
     def test_rejects_mismatched_ranges_and_non_overlapping_samples(self, perf, _print):
