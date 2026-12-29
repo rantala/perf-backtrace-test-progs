@@ -14,6 +14,7 @@ from functools import cache
 from pathlib import Path
 
 from compare import ALIAS_SPIN
+from check_uprobe_offset import uprobe_pie_info
 
 
 def disassemble(binary, symbol):
@@ -335,6 +336,36 @@ def cie_block(raw_frames, lo, hi):
     return ""
 
 
+def check_uprobe_binary(up, want_bias, check, errors):
+    """Verify uprobe_target's nop10, entry CFI, .eh_frame_hdr, calls, PIE bias, and smoke runs."""
+    up = Path(up)
+    up_syms = function_ranges(up)
+    up_raw = subprocess.check_output(["objdump", "-d", "--disassemble=uprobe_target", up], text=True)
+    check(
+        re.search(r"<uprobe_target>:\n\s*[0-9a-f]+:\s+66 2e 0f 1f 84 00 00\s+cs nopw 0x0\(%rax,%rax,1\)\n"
+                  r"\s*[0-9a-f]+:\s+00 00 00\s*\n", up_raw),
+        f"{up}: uprobe_target must start with the 10-byte NOP 66 2e 0f 1f 84 00 00 00 00 00",
+    )
+    up_start = up_syms.get("uprobe_target", (0, 0))[0]
+    check(bool(up_start), f"{up}: missing uprobe_target symbol")
+    check(frame_columns(up, up_start) == {"CFA": "rsp+8", "ra": "c-8"},
+          f"{up}: uprobe_target entry row {frame_columns(up, up_start)}")
+    check(bool(section_bytes(up, ".eh_frame_hdr")[1]),
+          f"{up}: missing .eh_frame_hdr section")
+    for caller, callee in (("uprobe_mid", "spin"), ("uprobe_outer", "uprobe_mid"),
+                           ("uprobe_loop", "uprobe_target"), ("main", "uprobe_outer"), ("main", "uprobe_loop")):
+        check(re.search(rf"\bcallq?\s+[0-9a-f]+ <{callee}>", disassemble(up, caller)),
+              f"{up}: {caller} must call {callee}")
+    try:
+        up_info = uprobe_pie_info(up)
+        check(want_bias(up_info["bias"]), f"{up}: unexpected executable segment bias {up_info['bias']:#x}")
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+        errors.append(str(err))
+    for sc in ("uretprobe", "uprobe_entry"):
+        res = subprocess.run([up, "1", sc], capture_output=True, text=True)
+        check(res.returncode == 0, f"{up} {sc}: {res.stderr.strip()}")
+
+
 def check_overlap(binary, check):
     symbols = function_ranges(binary)
     start, _ = symbols["bridge"]
@@ -516,6 +547,8 @@ def main():
 
         workload = args.bin / f"c-{compiler}-O2"
         corner = args.bin / f"corner-{compiler}-O2"
+        workload_info = subprocess.check_output(["readelf", "--debug-dump=info", workload], text=True)
+        check("store_sink" not in workload_info, f"{workload}: unexpected store_sink inline helper in DWARF info")
         for binary, symbol in (
             (workload, "recurse"),
             (corner, "recurse"),
@@ -628,8 +661,50 @@ def main():
         in subprocess.check_output(["readelf", "-h", split_sstrip], text=True),
         f"{split_sstrip}: expected stripped section headers",
     )
+    split_ids = {}
     for b in (split_ctrl, split_sstrip):
+        notes = subprocess.run(["readelf", "-n", b], capture_output=True, text=True, check=True).stdout
+        bid = re.search(r"Build ID: ([0-9a-f]+)", notes)
+        split_ids[b.name] = bid[1] if bid else None
         check(subprocess.run([b, "1"], capture_output=True).returncode == 0, f"{b}: smoke run failed")
+    ctrl_bid = split_ids.get("eh-split-phdr-control")
+    sstrip_bid = split_ids.get("eh-split-phdr-sstrip")
+    check(
+        ctrl_bid is not None and sstrip_bid is not None
+        and sstrip_bid == ctrl_bid[:-2] + f"{int(ctrl_bid[-2:], 16) ^ 0x53:02x}",
+        f"eh-split-phdr-*: expected sstrip build ID = control ^ 0x53, got {split_ids}",
+    )
+
+    def exec_load_bytes(path):
+        wl = subprocess.check_output(["readelf", "-Wl", path], text=True)
+        segs = re.findall(
+            r"^\s*LOAD\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+0x[0-9a-fA-F]+\s+"
+            r"0x([0-9a-fA-F]+)\s+0x[0-9a-fA-F]+\s+R E\s+",
+            wl,
+            re.M,
+        )
+        raw = Path(path).read_bytes()
+        return [(int(va, 16), raw[int(off, 16) : int(off, 16) + int(fsz, 16)]) for off, va, fsz in segs]
+
+    check(
+        bool(exec_load_bytes(split_ctrl)) and exec_load_bytes(split_sstrip) == exec_load_bytes(split_ctrl),
+        f"{split_sstrip}: executable PT_LOAD segment differs from {split_ctrl}",
+    )
+    symmap_path = args.bin.resolve().parent / "build" / "frame" / "eh-split-phdr-sstrip.syms.json"
+    if not symmap_path.is_file():
+        symmap_path = Path(__file__).resolve().parent.parent / "build" / "frame" / "eh-split-phdr-sstrip.syms.json"
+    check(symmap_path.is_file(), f"missing {symmap_path}")
+    if symmap_path.is_file():
+        import json
+        symmap = json.loads(symmap_path.read_text(encoding="utf-8"))
+        ctrl_ranges = function_ranges(split_ctrl)
+        want_syms = {s: list(ctrl_ranges[s]) for s in ("leaf", "bridge", "outer", "main", "_start")}
+        check(
+            symmap.get("dso") == "eh-split-phdr-sstrip"
+            and symmap.get("build_id") == sstrip_bid
+            and symmap.get("symbols") == want_syms,
+            f"{symmap_path}: unexpected symbol map {symmap!r} (expected bid={sstrip_bid}, syms={want_syms})",
+        )
 
     omit = args.bin / "eh-omit-table"
     omit_secs = subprocess.check_output(["readelf", "-WS", omit], text=True)
@@ -662,7 +737,7 @@ def main():
 
     # The patched search tables differ from the control only in the entries
     # for leaf and bridge (the last two FDEs) or in fde_count.
-    hdr_names = ("control", "unsorted", "short", "long", "version", "pcrel", "datarel")
+    hdr_names = ("control", "unsorted", "short", "long", "version", "pcrel", "datarel", "tombstone")
     hdr_info = {name: eh_hdr_info(args.bin / f"eh-hdr-{name}") for name in hdr_names}
     hdr_tables = {name: eh_hdr_table(args.bin / f"eh-hdr-{name}") for name in hdr_names}
     hdr_syms = function_ranges(args.bin / "eh-hdr-control")
@@ -674,10 +749,16 @@ def main():
         f"eh-hdr-control: expected a full sorted table ending with leaf and bridge, got {ctrl_entries}",
     )
     swapped = ctrl_entries[:-2] + ctrl_entries[-1:] + ctrl_entries[-2:-1]
+    ctrl_hdr_va, _ = section_bytes(args.bin / "eh-hdr-control", ".eh_frame_hdr")
     for name, (count, entries, room), ok in (
         ("unsorted", hdr_tables["unsorted"], lambda c, e: c == ctrl_count and e == swapped),
         ("short", hdr_tables["short"], lambda c, e: c == ctrl_count - 1 and e == ctrl_entries[:-1]),
         ("long", hdr_tables["long"], lambda c, e: c == ctrl_count + 4 and c > ctrl_room and e == ctrl_entries),
+        (
+            "tombstone",
+            hdr_tables["tombstone"],
+            lambda c, e: c == ctrl_count and e == ctrl_entries[:-1] + [(ctrl_hdr_va + 0x7FFF_FFFF, ctrl_hdr_va)],
+        ),
     ):
         check(ok(count, entries), f"eh-hdr-{name}: unexpected fde_count {count} or table {entries}")
     # The other copies decode to the control's table and .eh_frame address,
@@ -695,6 +776,12 @@ def main():
             info == {**ctrl_info, field: want},
             f"eh-hdr-{name}: expected the control header with {field}={want:#x}, got {info}",
         )
+    tomb_info = hdr_info["tombstone"] or {}
+    tomb_fields = ("version", "ptr_enc", "table_enc", "eh_frame", "count", "room")
+    check(
+        {k: tomb_info.get(k) for k in tomb_fields} == {k: ctrl_info.get(k) for k in tomb_fields},
+        f"eh-hdr-tombstone: header metadata differs from eh-hdr-control: {tomb_info}",
+    )
     # The patcher must leave the records and code that a fallback scan reads
     # exactly as in the control.
     ctrl_sections = {sec: section_bytes(args.bin / "eh-hdr-control", sec) for sec in (".eh_frame", ".text")}
@@ -709,6 +796,53 @@ def main():
         hdr_ids.add(build_id[1] if build_id else None)
         check(subprocess.run([binary, "1"], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
     check(None not in hdr_ids and len(hdr_ids) == len(hdr_tables), f"eh-hdr-*: expected distinct build IDs, got {hdr_ids}")
+
+    # eh-tombstone-{control,far}: place a CFI-less FP bridge past hdr_va + i32::MAX
+    # so lookup hits the trailing (i32::MAX, 0) tombstone in eh-tombstone-far.
+    t_ctrl = args.bin / "eh-tombstone-control"
+    t_far = args.bin / "eh-tombstone-far"
+    t_syms = function_ranges(t_ctrl)
+    t_hdr_va, _ = section_bytes(t_ctrl, ".eh_frame_hdr")
+    t_bridge_lo, t_bridge_hi = t_syms["bridge"]
+    check(
+        t_bridge_lo >= 0x80500000 and t_bridge_lo > t_hdr_va + 0x7FFF_FFFF,
+        f"{t_ctrl}: bridge {t_bridge_lo:#x} must exceed 0x80500000 and {t_hdr_va + 0x7FFF_FFFF:#x}",
+    )
+    t_bridge_fdes = [
+        (lo, hi) for lo, hi, _, _ in frame_tables(t_ctrl)
+        if lo < t_bridge_hi and hi > t_bridge_lo
+    ]
+    check(not t_bridge_fdes, f"{t_ctrl}: unexpected FDE covering bridge: {t_bridge_fdes}")
+    t_bridge_asm = disassemble(t_ctrl, "bridge")
+    check(
+        re.search(r"\bpush\s+%rbp\b", t_bridge_asm) and re.search(r"\bmov\s+%rsp,%rbp\b", t_bridge_asm),
+        f"{t_ctrl}: bridge must establish a frame pointer",
+    )
+    t_ctrl_count, t_ctrl_entries, t_ctrl_room = eh_hdr_table(t_ctrl)
+    t_far_count, t_far_entries, t_far_room = eh_hdr_table(t_far)
+    t_locs = [loc for loc, _ in t_ctrl_entries[:-1]]
+    check(
+        t_ctrl_count == t_ctrl_room
+        and t_ctrl_entries == sorted(t_ctrl_entries)
+        and t_ctrl_entries[-1][0] == t_syms["tombstone_pad"][0]
+        and all(t_syms[s][0] in t_locs for s in ("main", "outer", "leaf")),
+        f"{t_ctrl}: unexpected .eh_frame_hdr layout {t_ctrl_entries}",
+    )
+    check(
+        t_far_count == t_ctrl_count
+        and t_far_room == t_ctrl_room
+        and t_far_entries == t_ctrl_entries[:-1] + [(t_hdr_va + 0x7FFF_FFFF, t_hdr_va)],
+        f"{t_far}: unexpected tombstone table {t_far_entries}",
+    )
+    for sec in (".eh_frame", ".text", ".far_text"):
+        ctrl_sec = section_bytes(t_ctrl, sec)
+        check(ctrl_sec[1] and section_bytes(t_far, sec) == ctrl_sec, f"{t_far}: {sec} differs from {t_ctrl}")
+    t_ids = set()
+    for b in (t_ctrl, t_far):
+        bid = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", b], text=True))
+        t_ids.add(bid[1] if bid else None)
+        check(subprocess.run([b, "1"], capture_output=True).returncode == 0, f"{b}: smoke run failed")
+    check(None not in t_ids and len(t_ids) == 2, f"eh-tombstone-*: expected distinct build IDs, got {t_ids}")
 
     # Keep the global symbol ahead of its weak alias in .symtab. A broken
     # size fixup gives the entire range to the last alias at that address.
@@ -730,11 +864,16 @@ def main():
     check(section_bytes(args.bin / "alias-zero", ".text") == section_bytes(args.bin / "alias-sized", ".text"),
           "alias variants differ in .text")
 
-    # frame-lld-{near,wide,far}: separate table width (sdata8) from a >4 GiB base.
+    # frame-lld-{near,id32,wide,far}: separate build-ID length and table width (sdata8) from a >4 GiB base.
     near_text = section_bytes(args.bin / "frame-lld-near", ".text")
+    near_eh = section_bytes(args.bin / "frame-lld-near", ".eh_frame")
+    near_hdr = section_bytes(args.bin / "frame-lld-near", ".eh_frame_hdr")
+    near_info = eh_hdr_info(args.bin / "frame-lld-near") or {}
+    id32_hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     frame_ids = set()
     for name, want_ptr, want_tbl, want_va in (
         ("near", 0x1B, 0x3B, 0x401000),
+        ("id32", 0x1B, 0x3B, 0x401000),
         ("wide", 0x1B, 0x3C, 0x401000),
         ("far", 0x1C, 0x3C, 0x100401000),
     ):
@@ -763,6 +902,20 @@ def main():
         )
         if name == "wide":
             check((text_va, text_bytes) == near_text, f"{binary}: .text differs from frame-lld-near")
+        if name == "id32":
+            check((text_va, text_bytes) == near_text, f"{binary}: .text differs from frame-lld-near")
+            check(
+                len(eh_bytes) == len(near_eh[1])
+                and frame_tables(binary) == frame_tables(args.bin / "frame-lld-near"),
+                f"{binary}: .eh_frame differs from frame-lld-near",
+            )
+            id32_hdr_bytes = section_bytes(binary, ".eh_frame_hdr")[1]
+            check(
+                len(id32_hdr_bytes) == len(near_hdr[1])
+                and [(loc, fde - eh_va) for loc, fde in entries]
+                == [(loc, fde - near_eh[0]) for loc, fde in near_info.get("entries", [])],
+                f"{binary}: .eh_frame_hdr entries differ from frame-lld-near",
+            )
         # Older llvm-readelf rejects sdata8 headers. Compare the decoded
         # index directly with the PCs and offsets of the actual FDEs.
         frames = subprocess.check_output(["readelf", "-wfN", binary], text=True)
@@ -776,9 +929,11 @@ def main():
         build_id = re.search(r"Build ID: ([0-9a-f]+)", subprocess.check_output(["readelf", "-n", binary], text=True))
         if name == "near":
             check(build_id and len(build_id[1]) == 40, f"{binary}: expected a 20-byte build ID")
+        elif name == "id32":
+            check(build_id and build_id[1] == id32_hex, f"{binary}: expected 32-byte build ID {id32_hex}, got {build_id[1] if build_id else None}")
         frame_ids.add(build_id[1] if build_id else None)
         check(subprocess.run([binary], capture_output=True).returncode == 0, f"{binary}: smoke run failed")
-    check(None not in frame_ids and len(frame_ids) == 3, f"frame-lld-*: expected distinct build IDs, got {frame_ids}")
+    check(None not in frame_ids and len(frame_ids) == 4, f"frame-lld-*: expected distinct build IDs, got {frame_ids}")
 
     # same-address-{a,b} and same-address-debugframe-{a,b}: identical hot range
     # with distinct frame sizes and distinct unwind tables.
@@ -1261,27 +1416,15 @@ def main():
         errors.append(f"{inl}: could not find call to _Z11inline_leafm inside _Z12inline_outerm")
     check(subprocess.run([inl, "1"], capture_output=True).returncode == 0, f"{inl}: smoke run failed")
 
-    # uprobe-workload: uprobe_target starts with the nop10 that x86-64 kernels
-    # can optimize, under an FDE whose first row is the entry state, and the
-    # uretprobe chain keeps each frame's call.
-    up = args.bin / "uprobe-workload"
-    up_syms = function_ranges(up)
-    up_raw = subprocess.check_output(["objdump", "-d", "--disassemble=uprobe_target", up], text=True)
-    check(
-        re.search(r"<uprobe_target>:\n\s*[0-9a-f]+:\s+66 2e 0f 1f 84 00 00\s+cs nopw 0x0\(%rax,%rax,1\)\n"
-                  r"\s*[0-9a-f]+:\s+00 00 00\s*\n", up_raw),
-        f"{up}: uprobe_target must start with the 10-byte NOP 66 2e 0f 1f 84 00 00 00 00 00",
-    )
-    up_start = up_syms.get("uprobe_target", (0, 0))[0]
-    check(frame_columns(up, up_start) == {"CFA": "rsp+8", "ra": "c-8"},
-          f"{up}: uprobe_target entry row {frame_columns(up, up_start)}")
-    for caller, callee in (("uprobe_mid", "spin"), ("uprobe_outer", "uprobe_mid"),
-                           ("uprobe_loop", "uprobe_target"), ("main", "uprobe_outer"), ("main", "uprobe_loop")):
-        check(re.search(rf"\bcallq?\s+[0-9a-f]+ <{callee}>", disassemble(up, caller)),
-              f"{up}: {caller} must call {callee}")
-    for sc in ("uretprobe", "uprobe_entry"):
-        res = subprocess.run([up, "1", sc], capture_output=True, text=True)
-        check(res.returncode == 0, f"{up} {sc}: {res.stderr.strip()}")
+    # uprobe-workload and uprobe-workload-lld: uprobe_target starts with the
+    # nop10 that x86-64 kernels can optimize, under an FDE whose first row is
+    # the entry state, and the uretprobe chain keeps each frame's call. With a
+    # 20 KiB read-only segment, GNU ld keeps bias 0 while lld shifts RX vaddr.
+    for up_name, want_bias in (
+        ("uprobe-workload", lambda b: b == 0),
+        ("uprobe-workload-lld", lambda b: b >= 0x1000 and b % 0x1000 == 0),
+    ):
+        check_uprobe_binary(args.bin / up_name, want_bias, check, errors)
 
     # apx-edge: the rules where spin's caller is unwound use %r16 (DWARF 130)
     # for the return address and as the CFA base. The program
@@ -1341,8 +1484,8 @@ def main():
         ("cfi-realign", None), ("cfi-realign-control", None), ("fp-chain", None), ("fp-chain-control", None),
         ("cfi-encoding-edge", None), ("cfi-reg-expr", None), ("cfi-cycle", None), ("fde-overlap", None),
         ("fde-nested", None), ("fallback-edge", None), ("sig-nested", None), ("noreturn-end", None),
-        ("apx-edge", None), ("shstk-edge", None), ("uprobe-workload", None), ("eh-hdr-control", None),
-        ("clone-after", None),
+        ("apx-edge", None), ("shstk-edge", None), ("uprobe-workload", None), ("uprobe-workload-lld", None),
+        ("eh-hdr-control", None), ("eh-tombstone-control", None), ("clone-after", None),
     ):
         binary = args.bin / name
         readelf_rows = readelf_frame_rows(
@@ -1589,6 +1732,37 @@ def main():
         side_frames = subprocess.check_output(["objdump", "-WFN", side_dbg], text=True)
         check("Contents of the .debug_frame section:" in side_frames,
               f"{side_dbg}: missing .debug_frame section")
+    bridge_ids = {}
+    for variant in ("eh", "both", "hole", "side"):
+        p = args.bin / f"cfi-debug-bridge-{variant}"
+        notes = subprocess.run(["readelf", "-n", p], capture_output=True, text=True, check=True).stdout
+        m_bid = re.search(r"Build ID: ([0-9a-f]+)", notes)
+        bridge_ids[variant] = m_bid[1] if m_bid else None
+    check(
+        None not in bridge_ids.values() and len(set(bridge_ids.values())) == 4,
+        f"cfi-debug-bridge-*: expected 4 distinct build IDs, got {bridge_ids}",
+    )
+    both_bid = bridge_ids.get("both")
+    if both_bid is not None:
+        for variant, mask in (("hole", 0x01), ("side", 0x02)):
+            want = both_bid[:-2] + f"{int(both_bid[-2:], 16) ^ mask:02x}"
+            check(
+                bridge_ids.get(variant) == want,
+                f"cfi-debug-bridge-{variant}: expected build ID {want}, got {bridge_ids.get(variant)}",
+            )
+    if side_dbg.is_file():
+        notes = subprocess.run(["readelf", "-n", side_dbg], capture_output=True, text=True, check=True).stdout
+        m_bid = re.search(r"Build ID: ([0-9a-f]+)", notes)
+        check(
+            m_bid is not None and m_bid[1] == bridge_ids["side"],
+            f"{side_dbg}: build ID {m_bid[1] if m_bid else None} != {bridge_ids['side']}",
+        )
+    omit_notes = subprocess.run(["readelf", "-n", omit], capture_output=True, text=True, check=True).stdout
+    m_omit_bid = re.search(r"Build ID: ([0-9a-f]+)", omit_notes)
+    check(
+        m_omit_bid is not None and m_omit_bid[1] != bridge_ids["eh"],
+        f"{omit}: expected build ID distinct from cfi-debug-bridge-eh, got {m_omit_bid[1] if m_omit_bid else None}",
+    )
 
     for prefix in ("exec-replace", "exec-replace-nohdr"):
         res = subprocess.run(
@@ -1887,19 +2061,18 @@ def main():
                 lframes.append((out[i], Path(m_loc[1]).name if m_loc else out[i + 1], m_loc[2] if m_loc else "0"))
             check(
                 len(lframes) == len(leaf_addrs)
-                and all(sym == "dwp_leaf" and fname == "gcc_unit.c" and int(line) > 0 for sym, fname, line in lframes),
+                and all(sym == "dwp_leaf" and fname == "gcc_unit.c" and 11 <= int(line) <= 18 for sym, fname, line in lframes),
                 f"{binary}: unexpected dwp_leaf symbolization {lframes}",
             )
             leaf_stacks[binary] = lframes
-    want_names = [
-        ("dwp_inline_inner", "clang_inline.h"),
-        ("dwp_inline_outer", "clang_inline.h"),
-        ("dwp_clang_caller", "clang_unit.c"),
+    want_frames = [
+        ("dwp_inline_inner", "clang_inline.h", "15"),
+        ("dwp_inline_outer", "clang_inline.h", "21"),
+        ("dwp_clang_caller", "clang_unit.c", "23"),
     ]
     for binary, frames in sym_stacks.items():
         check(
-            [(sym, fname) for sym, fname, _ in frames] == want_names
-            and all(int(line) > 0 for _, _, line in frames),
+            frames == want_frames,
             f"{binary}: unexpected inline symbolization {frames}",
         )
     if len(sym_stacks) == 2:
@@ -2162,4 +2335,5 @@ def main():
 
 
 if __name__ == "__main__":
+    os.environ["DEBUGINFOD_URLS"] = ""
     main()

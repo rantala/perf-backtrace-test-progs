@@ -10,7 +10,7 @@
  *   uprobe_entry: uprobe_target > uprobe_loop > main
  *                 Samples of a uprobe on uprobe_target's first instruction, a
  *                 10-byte NOP that x86-64 kernels can optimize into a call to
- *                 the uprobe trampoline (src/uprobe/target.S).
+ *                 the uprobe trampoline (src/uprobe/target.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +19,9 @@
 #define NOINLINE __attribute__((noinline, noipa))
 
 static volatile unsigned long sink;
+static const unsigned char uprobe_rodata[20480] = {
+	[0] = 1, [4096] = 2, [8192] = 3, [12288] = 4, [16384] = 5, [20479] = 6,
+};
 
 NOINLINE unsigned long spin(unsigned long n)
 {
@@ -64,6 +67,17 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Usage: %s [rounds [uretprobe|uprobe_entry]]\n", argv[0]);
 		return 2;
 	}
+	const unsigned char *ro = uprobe_rodata;
+	unsigned long ro_sum;
+
+	__asm__ volatile("" : "+r"(ro));
+	ro_sum = ro[0] + ro[4096] + ro[8192] + ro[12288] + ro[16384] + ro[20479];
+
+	if (ro_sum != 21) {
+		fprintf(stderr, "unexpected rodata sum %lu\n", ro_sum);
+		return 1;
+	}
+	sink = ro_sum;
 	for (int r = 0; r < rounds; r++)
 		got += ret ? uprobe_outer(20000000) : uprobe_loop(1000000);
 	if (got != (unsigned long)rounds * (ret ? 2 : 21)) {

@@ -123,8 +123,10 @@ if [ -n "$SCENARIO" ]; then
 			eh-hdr-control:mixed_cfi | eh-hdr-unsorted:mixed_cfi | \
 			eh-hdr-short:mixed_cfi | eh-hdr-long:mixed_cfi | \
 			eh-hdr-version:mixed_cfi | eh-hdr-pcrel:mixed_cfi | eh-hdr-datarel:mixed_cfi | \
+			eh-hdr-tombstone:mixed_cfi | eh-tombstone-control:mixed_cfi | \
+			eh-tombstone-far:mixed_cfi | eh-mold-empty-fde:mixed_cfi | \
 			alias-zero:alias_binding | alias-sized:alias_binding | \
-			frame-lld-near:frame_lld | frame-lld-wide:frame_lld | frame-lld-far:frame_lld | \
+			frame-lld-near:frame_lld | frame-lld-id32:frame_lld | frame-lld-wide:frame_lld | frame-lld-far:frame_lld | \
 			cfi-edge:stack_dump | cfi-edge:stack_dump_short | \
 			exec-replace-before:exec_after | exec-replace-nohdr-before:exec_after | \
 			second-rx-segment:second_rx | second-rx-control:second_rx | \
@@ -136,9 +138,13 @@ if [ -n "$SCENARIO" ]; then
 			dynamic-corner:newline_dso | dynamic-corner:plain_dso | cache-stress:cache_stress | \
 			cpp-*:coroutine_migrate | inlines-cpp:cpp_inlines | \
 			dwp-mixed:dwp_mixed | dwp-mixed-loose:dwp_mixed | plugin-lifecycle:plugin_lifecycle | \
+			compact-mold-control:compact_debug | compact-mold-compact:compact_debug | \
+			compact-mold-split:compact_debug | compact-mold-compact-split:compact_debug | \
 			haskell:ghc_stack | swift-async:swift_async | \
 			ocaml:ocaml_effect | ocaml:ocaml_callback | \
 			c-gcc-O2:c_signal | c-gcc-O2:c_pthread | c-gcc-O2:c_pthreads | c-gcc-O2:c_shlib | \
+			c-gcc-O2-xonly-mold:c_signal | c-gcc-O2-xonly-mold:c_pthread | \
+			c-gcc-O2-xonly-mold:c_pthreads | c-gcc-O2-xonly-mold:c_shlib | \
 			c-gcc-O2-fp:c_shlib | c-clang-O2-fp:c_shlib | \
 			c-gcc-O2-align8-buildid:c_shlib | c-gcc-O2-base-exe:c_shlib | c-gcc-O2-base-dso:c_shlib | \
 			c-gcc-O2-lld:c_shlib | \
@@ -189,7 +195,7 @@ if [ $# -eq 0 ]; then
 			bin/edge-riscv64-zcmp-wide | bin/edge-riscv64-zcmt | bin/edge-riscv32-cjal | \
 			bin/edge-riscv64-zicfiss | \
 			bin/edge-s390x | bin/edge-s390x-frames | bin/edge-loongarch64 | bin/edge-ppc64le | bin/edge-ppc64le-* | \
-			bin/apx-edge | bin/shstk-edge | bin/uprobe-workload | bin/edge-armhf-* | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | \
+			bin/apx-edge | bin/shstk-edge | bin/uprobe-workload | bin/uprobe-workload-* | bin/edge-armhf-* | bin/edge-x32 | bin/edge-aarch64-* | bin/scale-* | \
 			bin/dwfl-sources | bin/dwflst-sample) ;;
 			*)
 				machine=$(elf_machine "$f")
@@ -205,6 +211,10 @@ if [ $# -eq 0 ]; then
 	done
 	if [ "$foreign" -gt 0 ]; then
 		echo "Skipping $foreign program(s) built for another architecture" >&2
+	fi
+	if [ "$#" -eq 0 ]; then
+		echo "No eligible programs found in bin/" >&2
+		exit 2
 	fi
 fi
 
@@ -229,6 +239,17 @@ if [ -n "$LOADER" ]; then
 	fi
 fi
 suffix=${SCENARIO:+.$SCENARIO}${LOADER:+.ldso}${BRANCHES:+.branches}${TAG:+.$TAG}
+for p in "$@"; do
+	if [ "$p" = eh-split-phdr-sstrip ]; then
+		symmap=build/frame/eh-split-phdr-sstrip.syms.json
+		if [ ! -f "$symmap" ]; then
+			echo "Missing $symmap; build with make bin/eh-split-phdr-sstrip" >&2
+			exit 2
+		fi
+		compare_args+=(--symbol-map "$symmap")
+		break
+	fi
+done
 if [ -n "$BRANCHES" ]; then
 	record_args+=(-j "$BRANCH_FILTER")
 fi
@@ -283,7 +304,7 @@ for p in "$@"; do
 	event_args=(-e "$EVENT" -F "$FREQ")
 	prog_record_args=()
 	case $p in
-		dwp-mixed | dwp-mixed-loose) prog_record_args+=(--no-buildid-cache) ;;
+		dwp-mixed | dwp-mixed-loose | compact-mold-*) prog_record_args+=(--no-buildid-cache) ;;
 	esac
 	case $p in
 		namespace-hops) event_args+=(-k mono) ;;
@@ -371,7 +392,7 @@ for p in "$@"; do
 		haskell | swift-async | pac-aarch64-* | plugin-lifecycle | cfi-bridge-* | cfi-debug-bridge-* | \
 		cfi-register-* | cfi-realign | cfi-realign-control | fp-chain | fp-chain-control | fp-stride-* | fp-altstack | fp-altstack-control | \
 		fde-overlap | fde-zero-range | \
-		eh-split-phdr-* | eh-omit-table | eh-hdr-* | alias-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | dwp-mixed | dwp-mixed-loose | \
+		eh-split-phdr-* | eh-omit-table | eh-hdr-* | eh-tombstone-* | eh-mold-empty-fde | alias-* | frame-lld-* | cfi-dwarf64 | noreturn-end | inlines-cpp | dwp-mixed | dwp-mixed-loose | compact-mold-* | \
 		cfi-setloc-debugframe | cfi-sized-aug | exec-replace-* | second-rx-* | noncontig-dso | dso-reuse | cache-stress) ;;
 		*)
 			[ -z "$SCENARIO" ] || workload+=("$SCENARIO")
@@ -388,7 +409,7 @@ dwp_data=()
 for p in "$@"; do
 	all_data+=("$DATA/$p$suffix.data")
 	case $p in
-		dwp-mixed | dwp-mixed-loose) dwp_data+=("$DATA/$p$suffix.data") ;;
+		dwp-mixed | dwp-mixed-loose | compact-mold-*) dwp_data+=("$DATA/$p$suffix.data") ;;
 		*) other_data+=("$DATA/$p$suffix.data") ;;
 	esac
 done

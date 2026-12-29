@@ -12,8 +12,9 @@ pcrel:    re-encode the table entries as DW_EH_PE_pcrel | DW_EH_PE_sdata4
 datarel:  re-encode eh_frame_ptr as DW_EH_PE_datarel | DW_EH_PE_sdata4
 wide:     re-encode the table entries as DW_EH_PE_datarel | DW_EH_PE_sdata8
 far:      fill the reserved 64-bit index in frame-lld-far from its FDEs
+tombstone: replace the last table entry with mold's (i32::MAX, 0) tombstone
 
-All modes except omit also change the last byte of the GNU build ID, so that perf's
+All modes change the last byte of the GNU build ID, so that perf's
 build-ID cache cannot confuse a patched copy with the original binary.
 """
 
@@ -31,7 +32,21 @@ DW_EH_PE_UDATA4 = 0x03
 DW_EH_PE_PCREL_SDATA4 = 0x1B
 DW_EH_PE_DATAREL_SDATA4 = 0x3B
 DW_EH_PE_DATAREL_SDATA8 = 0x3C
-MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel", "wide", "far")
+MODES = ("omit", "unsorted", "short", "long", "version", "pcrel", "datarel", "wide", "far", "tombstone")
+# Keep explicit historical XOR masks so older cached recordings cannot collide
+# with a different variant when new modes are added.
+BUILD_ID_MASKS = {
+    "unsorted": 1,
+    "short": 2,
+    "long": 3,
+    "version": 4,
+    "pcrel": 5,
+    "datarel": 6,
+    "wide": 7,
+    "far": 8,
+    "omit": 9,
+    "tombstone": 10,
+}
 LONG_EXTRA = 4
 PTR_ENC_SIZES = {
     0x00: 8,  # DW_EH_PE_absptr (64-bit ELF)
@@ -55,7 +70,10 @@ def find_section(readelf_sections, name):
 
 
 def retag_build_id(data, offset, size, mode):
-    """Return data with the last build ID byte of the note at offset XORed with the mode index."""
+    """Return data with the last build ID byte of the note at offset XORed with the mode's mask."""
+    mask = BUILD_ID_MASKS.get(mode)
+    if mask is None:
+        raise ValueError(f"unknown mode {mode}")
     if size < 16 or offset + size > len(data):
         raise ValueError(f"invalid .note.gnu.build-id range {offset:#x}+{size:#x}")
     namesz, descsz, ntype = (int.from_bytes(data[offset + i : offset + i + 4], "little") for i in (0, 4, 8))
@@ -63,7 +81,7 @@ def retag_build_id(data, offset, size, mode):
     if ntype != 3 or data[offset + 12 : offset + 12 + namesz] != b"GNU\x00" or descsz == 0 or desc + descsz > offset + size:
         raise ValueError("malformed GNU build ID note")
     out = bytearray(data)
-    out[desc + descsz - 1] ^= MODES.index(mode)
+    out[desc + descsz - 1] ^= mask
     return bytes(out)
 
 
@@ -161,6 +179,10 @@ def patch_bytes(data, offset, size, mode="omit"):
         for idx, value in enumerate(values):
             pos = table_off + 8 * idx
             out[pos : pos + 8] = value.to_bytes(8, "little", signed=True)
+    elif mode == "tombstone":
+        last = table_off + 8 * (count - 1)
+        out[last : last + 4] = (0x7FFF_FFFF).to_bytes(4, "little", signed=True)
+        out[last + 4 : last + 8] = (0).to_bytes(4, "little", signed=True)
     else:
         count += -1 if mode == "short" else LONG_EXTRA
         out[count_off:table_off] = count.to_bytes(4, "little")
@@ -210,11 +232,10 @@ def main():
             patched = data[:offset] + header + data[offset + size:]
         else:
             patched = patch_bytes(data, offset, size, args.mode)
-        if args.mode != "omit":
-            note = find_section(secs, ".note.gnu.build-id")
-            if not note:
-                raise ValueError("no .note.gnu.build-id to retag")
-            patched = retag_build_id(patched, *note, args.mode)
+        note = find_section(secs, ".note.gnu.build-id")
+        if not note:
+            raise ValueError("no .note.gnu.build-id to retag")
+        patched = retag_build_id(patched, *note, args.mode)
         fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
         try:
             with os.fdopen(fd, "wb") as fp:

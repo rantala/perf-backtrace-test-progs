@@ -7,7 +7,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from check_known_buildid import main, recorded_id, recorded_ips, require_unwinders, run
+from check_known_buildid import (
+    DEFAULT_BINARIES,
+    main,
+    parse_args,
+    read_build_id,
+    recorded_id,
+    recorded_ips,
+    require_unwinders,
+    resolve_cli_argv,
+    run,
+)
 from compare import UNPARSED
 
 
@@ -28,22 +38,51 @@ class KnownBuildIdTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, DATA=tmp, KEEP_DATA=""):
             root = Path(tmp)
             run.return_value = True
-            self.assertTrue(main())
+            self.assertTrue(main([]))
+            self.assertEqual(run.call_args.args[2], list(DEFAULT_BINARIES))
             self.assertEqual(list(root.iterdir()), [])
             run.side_effect = ValueError("failed replay")
             with self.assertRaisesRegex(ValueError, "failed replay"):
-                main()
+                main([])
             self.assertEqual(list(root.iterdir()), [])
             run.side_effect = None
             os.environ["KEEP_DATA"] = "1"
             with patch("builtins.print"):
-                main()
+                main(["--binary", "bin/custom"])
+            self.assertEqual(run.call_args.args[2], ["bin/custom"])
             self.assertEqual(list(root.iterdir()), [run.call_args.args[1]])
+
+    def test_parse_args_defaults_and_override(self):
+        self.assertEqual(parse_args([]).binaries, list(DEFAULT_BINARIES))
+        self.assertEqual(
+            parse_args(["--binary", "a", "--binary", "b"]).binaries,
+            ["a", "b"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            self.assertEqual(resolve_cli_argv([], cwd), [])
+            self.assertEqual(
+                resolve_cli_argv(["--binary", "./custom", "--binary=/abs/bin", "--binary=rel/b"], cwd),
+                ["--binary", str((cwd / "custom").resolve()), "--binary=/abs/bin", f"--binary={(cwd / 'rel/b').resolve()}"],
+            )
+
+    @patch("check_known_buildid.subprocess.check_output")
+    def test_read_build_id_accepts_20_and_32_bytes(self, output):
+        id20 = "0123456789abcdef" * 2 + "01234567"
+        id32 = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        for bid in (id20, id32):
+            output.return_value = f"    Build ID: {bid}\n"
+            self.assertEqual(read_build_id("exe"), bid)
+        for bad in ("    Build ID: 0123\n", f"    Build ID: {id20}a\n", "no note\n"):
+            output.return_value = bad
+            with self.assertRaises(ValueError):
+                read_build_id("exe")
 
     def test_exact_path_and_id(self):
         path = "/data/my workload"
         prefix = "11223344556677889900"
-        for bid in ("", prefix, prefix + "aabbccddeeff12345678"):
+        id32 = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        for bid in ("", prefix, prefix + "aabbccddeeff12345678", id32):
             output = f"{bid:40} {path}\n{prefix} {path}.old\n"
             self.assertEqual(recorded_id(output, path), bid)
         for output in ("", f"  {path}\n  {path}\n"):
@@ -87,7 +126,7 @@ class KnownBuildIdTest(unittest.TestCase):
         def run_case(styled_second, *, add_loss=False):
             with tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
-                exe = str(directory / "workload")
+                exe = str(directory / "00-frame-lld-near" / "workload")
                 _copy.side_effect = fake_copy
                 check_output.side_effect = [
                     f"    Build ID: {bid}\n",
@@ -104,8 +143,33 @@ class KnownBuildIdTest(unittest.TestCase):
                     return styled_second if style == "libdw" else good_styled, 0.0
 
                 with patch("check_known_buildid.perf_script", side_effect=fake_script):
-                    return run("perf", directory)
+                    return run("perf", directory, ("bin/frame-lld-near",))
 
         self.assertTrue(run_case(good_styled))
         self.assertFalse(run_case(good_styled, add_loss=True))
         self.assertFalse(run_case(unparsed_styled))
+
+        # Two distinct binaries sharing the same basename and ID prefix stay isolated.
+        bid1 = "00" + "11" * 19
+        bid2 = "00" + "22" * 19
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            exe0 = str(directory / "00-workload" / "workload")
+            exe1 = str(directory / "01-workload" / "workload")
+            _copy.side_effect = fake_copy
+            check_output.side_effect = [
+                f"    Build ID: {bid1}\n",
+                f"{'':40} {exe0}\n",
+                f"{bid1} {exe0}\n",
+                f"{bid1} {exe0}\n",
+                f"    Build ID: {bid2}\n",
+                f"{'':40} {exe1}\n",
+                f"{bid2} {exe1}\n",
+                f"{bid2} {exe1}\n",
+            ]
+
+            def fake_script_pair(_perf, _data, style=None, **_kwargs):
+                return (raw_samples if style is None else good_styled), 0.0
+
+            with patch("check_known_buildid.perf_script", side_effect=fake_script_pair):
+                self.assertTrue(run("perf", directory, ("/a/workload", "/b/workload")))

@@ -69,9 +69,9 @@ if data == "none":
 if (data == "missing_ref" and not rust) or (data == "missing_dw" and libdw):
     sys.exit(0)
 count = 3 if data == "extra_dw" and libdw else 2
-if data in ("entry", "entry_bogus"):
+if data in ("entry", "entry_bogus", "entry_loss", "entry_dw_loss"):
     count = 1
-if data == "loss":
+if data == "loss" or data == "entry_loss" or (data == "entry_dw_loss" and libdw):
     print("Processed 3 samples and lost 33.33%!", file=sys.stderr)
 for i in range(count):
     if i and data == "missing" and not raw:
@@ -237,6 +237,14 @@ echo "libunwind-x86_64.so.11 => $(dirname "$0")/ref/libunwind-x86_64.so.11 (0x12
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stderr.count("loss: Processed 3 samples and lost 33.33%!"), 1)
 
+        for data in ("entry_loss", "entry_dw_loss"):
+            for bench in ((), ("--bench",)):
+                with self.subTest(data=data, bench=bench):
+                    res = self.replay(data, extra=("--with-libdw", "--scenario", "entry_start", *bench))
+                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                    self.assertEqual(res.stderr.count(f"{data}: Processed 3 samples and lost 33.33%!"), 1)
+                    self.assertIn("reported lost samples or chunks", res.stdout)
+
     def test_inline_scenario_replays_with_inline_expansion(self):
         result = self.replay("inline", extra=("--with-libdw", "--scenario", "cpp_inlines"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -310,6 +318,109 @@ echo "libunwind-arm.so.11 => $first/libunwind-arm.so.11 (0x5678)"
         )
         self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
         self.assertIn("reference perf", res2.stdout)
+
+    def test_scenario_checks_share_compare_py_rules(self):
+        # Replace the stub perf with a targeted scenario fixture emitter.
+        self.script(
+            "perf",
+            r"""#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv
+sub_idx = 3 if len(args) > 2 and args[1] == "--buildid-dir" else 1
+sub = args[sub_idx]
+if sub == "version":
+    print("libunwind: [ on  ]")
+    print("libdw-dwarf-unwind: [ on  ]")
+    sys.exit(0)
+data = args[args.index("-i") + 1]
+if sub == "evlist":
+    print("IP|REGS_USER|STACK_USER")
+    sys.exit(0)
+assert sub == "script"
+raw = "--hide-call-graph" in args
+rust = Path(os.environ["LD_LIBRARY_PATH"].split(":")[0]).name == "rust"
+libdw = "--unwind-style=libdw" in args
+if data == "alias_weak":
+    rows = [
+        ("123", "1.0", [("401001", "spin", "/exe"), ("40101f", "middle", "/exe"), ("401011", "_start", "/exe")]),
+        ("123", "2.0", [("40100a", "weak_spin", "/exe"), ("40101f", "middle", "/exe"), ("401011", "_start", "/exe")]),
+    ]
+elif data == "alias_ok":
+    rows = [
+        ("123", "1.0", [("401001", "spin", "/exe"), ("40101f", "middle", "/exe"), ("401011", "_start", "/exe")]),
+        ("123", "2.0", [("40100a", "spin", "/exe"), ("40101f", "middle", "/exe"), ("401011", "_start", "/exe")]),
+    ]
+elif data == "jit_fp_bad":
+    rows = [("123", "1.0", [("401000", "spin", "/exe"), ("deadbeef", "[unknown]", "[unknown]"), ("401010", "scenario_jit_fp", "/exe"), ("401020", "main", "/exe")])]
+elif data == "jit_fp_ok":
+    rows = [("123", "1.0", [("401000", "spin", "/exe"), ("7f000000100b", "[unknown]", "/tmp/perf-123.map"), ("401010", "scenario_jit_fp", "/exe"), ("401020", "main", "/exe")])]
+elif data == "jit_nofp_bad":
+    rows = [("123", "1.0", [("401000", "spin", "/exe"), ("deadbeef", "[unknown]", "[unknown]")])]
+elif data == "jit_nofp_ok":
+    rows = [("123", "1.0", [("401000", "spin", "/exe"), ("7f000000100b", "[unknown]", "/tmp/perf-123.map")])]
+elif data == "pthreads_one":
+    rows = [
+        ("100", "1.0", [("401000", "spin", "/exe"), ("401010", "thread_fn", "/exe")]),
+        ("100", "2.0", [("401000", "spin", "/exe"), ("401010", "thread_fn", "/exe")]),
+    ]
+elif data == "pthreads_two":
+    rows = [
+        ("100", "1.0", [("401000", "spin", "/exe"), ("401010", "thread_fn", "/exe")]),
+        ("200", "2.0", [("401000", "spin", "/exe"), ("401010", "thread_fn", "/exe")]),
+    ]
+elif data == "cache_skip":
+    rows = [("123", "1.0", [("401000", "stress_leaf", "/exe"), ("401020", "stress_dispatch", "/exe"), ("401030", "main", "/exe")])]
+elif data == "cache_ok":
+    rows = [("123", "1.0", [("401000", "stress_leaf", "/exe"), ("401010", "stress_fn_0042", "/exe"), ("401020", "stress_dispatch", "/exe"), ("401030", "main", "/exe")])]
+elif data == "stack_over_ok":
+    rows = [("123", "1.0", [("401000", "spin", "/exe")])]
+elif data == "stack_over_bad":
+    rows = [("123", "1.0", [("401000", "spin", "/exe"), ("401010", "cfi_expr_stack_over", "/exe"), ("401020", "bogus", "/exe")])]
+elif data == "stack_over_empty_ref":
+    rows = [("123", "1.0", [] if not raw and not rust and not libdw else [("401000", "spin", "/exe")])]
+elif data == "stack_over_missing_ref":
+    rows = [] if not raw and not rust and not libdw else [("123", "1.0", [("401000", "spin", "/exe")])]
+else:
+    raise AssertionError(data)
+for tid, ts, frames in rows:
+    print(f"{tid} {ts}:")
+    for ip, sym, dso in (frames[:1] if raw else frames):
+        print(f"    {ip} {sym} ({dso})")
+""",
+        )
+        cases = (
+            ("alias_weak", "alias_binding", 1, "1/2 chains matched"),
+            ("alias_ok", "alias_binding", 0, "2/2 chains matched"),
+            ("jit_fp_bad", "jit_fp", 1, "0/1 chains matched"),
+            ("jit_fp_ok", "jit_fp", 0, "1/1 chains matched"),
+            ("jit_nofp_bad", "jit_nofp", 1, "0/1 chains matched"),
+            ("jit_nofp_ok", "jit_nofp", 0, "1/1 chains matched"),
+            ("pthreads_one", "c_pthreads", 1, "expected samples from at least 2 worker TIDs"),
+            ("pthreads_two", "c_pthreads", 0, "2 worker TID(s) sampled"),
+            ("cache_skip", "cache_stress", 1, "stress_fn_* 0/1"),
+            ("cache_ok", "cache_stress", 0, "stress_fn_* 1/1"),
+            ("stack_over_ok", "stack_over", 0, "1/1 samples stopped cleanly"),
+            ("stack_over_bad", "stack_over", 1, "0/1 samples stopped cleanly"),
+        )
+        for data, scenario, want_rc, want_text in cases:
+            with self.subTest(data=data, scenario=scenario):
+                res = self.replay(data, extra=("--scenario", scenario))
+                self.assertEqual(res.returncode, want_rc, res.stdout + res.stderr)
+                self.assertIn(want_text, res.stdout)
+        for data, want_rc, want_text in (
+            ("stack_over_empty_ref", 0, "C: 0/1 samples stopped cleanly (1 empty)"),
+            ("stack_over_missing_ref", 1, "missing 1 sample(s) from C output"),
+        ):
+            with self.subTest(data=data):
+                res = self.replay(
+                    data,
+                    extra=("--with-libdw", "--allow-rust-libdw-matches", "--scenario", "stack_over"),
+                )
+                self.assertEqual(res.returncode, want_rc, res.stdout + res.stderr)
+                self.assertIn(want_text, res.stdout)
 
 
 if __name__ == "__main__":

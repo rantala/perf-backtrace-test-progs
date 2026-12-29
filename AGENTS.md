@@ -62,7 +62,7 @@ index the far addresses in `frame-lld-far`, and llvm-readelf 21 rejects
 the wide index even when a newer linker produced it. Exercise both the
 fallback and native paths when changing such a fixture.
 
-Targets for optional toolchains (`check-cross-<arch>`, `check-runtimes`,
+Targets for optional toolchains (`check-cross-<arch>`, `check-mold`, `check-runtimes`,
 `check-host-edges`, `check-upx`, `check-dwfl*`) and anything that records
 with perf need tools or permissions that may be missing locally. Run them
 when the change touches that area and they are available. Otherwise say

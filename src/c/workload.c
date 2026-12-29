@@ -26,6 +26,9 @@
 static volatile unsigned long sink;
 static unsigned long iters = 2000000;
 
+#define STORE_SINK(v) __atomic_store_n(&sink, (v), __ATOMIC_RELAXED)
+#define LOAD_SINK()   __atomic_load_n(&sink, __ATOMIC_RELAXED)
+
 NOINLINE unsigned long spin(unsigned long n)
 {
 	unsigned long s = 0;
@@ -36,7 +39,7 @@ NOINLINE unsigned long spin(unsigned long n)
 #endif
 	for (unsigned long i = 0; i < n; i++)
 		s += i ^ (s >> 3);
-	sink = s;
+	STORE_SINK(s);
 	return s;
 }
 
@@ -55,7 +58,7 @@ NOINLINE unsigned long recurse(int depth, unsigned long n)
 
 NOINLINE void scenario_recursion(void)
 {
-	sink = recurse(20, iters);
+	STORE_SINK(recurse(20, iters));
 }
 
 static NOINLINE int cmp_spin(const void *a, const void *b)
@@ -80,18 +83,18 @@ static NOINLINE unsigned long shlib_cb(unsigned long n)
 
 NOINLINE void scenario_shlib(void)
 {
-	sink = lib_outer(shlib_cb, iters);
+	STORE_SINK(lib_outer(shlib_cb, iters));
 }
 
 static NOINLINE void sig_handler(int sig)
 {
-	sink = spin(iters) + (unsigned long)sig;
+	STORE_SINK(spin(iters) + (unsigned long)sig);
 }
 
 NOINLINE void scenario_signal(void)
 {
 	raise(SIGUSR1);
-	sink++;
+	STORE_SINK(LOAD_SINK() + 1);
 }
 
 NOINLINE unsigned long alloca_frame(size_t sz, unsigned long n)
@@ -104,7 +107,7 @@ NOINLINE unsigned long alloca_frame(size_t sz, unsigned long n)
 
 NOINLINE void scenario_alloca(void)
 {
-	sink = alloca_frame(512 + (sink & 255), iters);
+	STORE_SINK(alloca_frame(512 + (LOAD_SINK() & 255), iters));
 }
 
 struct pthread_worker_arg {
@@ -133,7 +136,7 @@ static NOINLINE void *thread_fn(void *arg)
 	if (wa)
 		wa->result = sum;
 	else
-		sink = sum;
+		STORE_SINK(sum);
 	return NULL;
 }
 
@@ -176,7 +179,7 @@ NOINLINE void scenario_pthreads(int rounds)
 		pthread_join(threads[i], NULL);
 		total += args[i].result;
 	}
-	sink = total;
+	STORE_SINK(total);
 	pthread_barrier_destroy(&barrier);
 }
 

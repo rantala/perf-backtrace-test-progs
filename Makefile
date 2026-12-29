@@ -76,12 +76,17 @@ FP_CHAINS := $(BIN)/fp-chain $(BIN)/fp-chain-control
 FP_STRIDES := $(addprefix $(BIN)/fp-stride-,limit over control)
 FP_ALTSTACK := $(BIN)/fp-altstack $(BIN)/fp-altstack-control
 FDE_CASES := $(addprefix $(BIN)/fde-,overlap nested nested-control nested-nohdr-inner nested-nohdr-outer zero-range)
-EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long version pcrel datarel)
+EH_HDR_PATCHED := $(addprefix $(BIN)/eh-hdr-,unsorted short long version pcrel datarel tombstone)
+EH_TOMBSTONE_CASES := $(BIN)/eh-tombstone-control $(BIN)/eh-tombstone-far
 FRAME_ALIASES := $(BIN)/alias-zero $(BIN)/alias-sized
-FRAME_LLD := $(addprefix $(BIN)/frame-lld-,near wide far)
+FRAME_LLD := $(addprefix $(BIN)/frame-lld-,near id32 wide far)
 SAME_ADDRESS := $(addprefix $(BIN)/same-address-,a b debugframe-a debugframe-b)
 EH_CONTAINER_CASES := $(addprefix $(BIN)/,eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table cfi-dwarf64 \
-	eh-hdr-control) $(EH_HDR_PATCHED)
+	eh-hdr-control) $(EH_HDR_PATCHED) $(EH_TOMBSTONE_CASES)
+UPROBE_CASES := $(BIN)/uprobe-workload $(BIN)/uprobe-workload-lld
+COMPACT_MOLD := $(addprefix $(BIN)/compact-mold-,control compact split compact-split)
+MOLD_CASES := $(COMPACT_MOLD) $(BIN)/compact-mold-split.dbg $(BIN)/compact-mold-compact-split.dbg \
+	$(BIN)/uprobe-workload-mold $(BIN)/c-gcc-O2-xonly-mold $(BIN)/eh-mold-empty-fde
 EXEC_REPLACE := $(addprefix $(BIN)/exec-replace-,before after nohdr-before nohdr-after)
 SECOND_RX := $(addprefix $(BIN)/second-rx-,segment control)
 UNWIND_CORNERS := $(addprefix $(BIN)/,cfi-register-swap cfi-register-stack namespace-hops ffi-callback)
@@ -101,7 +106,8 @@ TOOLCHAIN_CASES := $(addprefix $(BIN)/,c-gcc-O2-debugframe-zlib-gnu \
 	frame-sframe-mixed frame-sframe-only \
 	cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-pcrel-sleb cfi-reg-expr noreturn-end inlines-cpp cfi-cycle cfi-setloc-debugframe cfi-sized-aug \
 	fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self \
-	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge splitstack-gcc-control splitstack-gcc clone-after jitmove) \
+	libgcc-unwind ifunc-lazy apx-edge shstk-edge splitstack-gcc-control splitstack-gcc clone-after jitmove) \
+	$(UPROBE_CASES) $(MOLD_CASES) \
 	$(SECTIONLESS) $(SSTRIP_CASES) $(STATIC_HDR) $(MOLD_SPLIT) $(MOLD_SPLIT).dbg \
 	$(MOLD_OBJCOPY) $(MOLD_OBJCOPY).debug $(ICF) $(CFI_MIXED) $(NONZERO_BASE) $(CFI_BRIDGES) \
 	$(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
@@ -119,7 +125,7 @@ check-m32-cases: m32-cases
 check-cases: $(UNWIND_CORNERS) $(addprefix $(BIN)/,c-gcc-O2 c-clang-O2 c-gcc-O2-fp c-clang-O2-fp corner-gcc-O2 corner-clang-O2 \
 	c-gcc-O2-align8-buildid cfi-cycle cfi-edge cfi-edge-debugframe cfi-expr-edge cfi-expr-edge-split cfi-encoding-edge cfi-pcrel-sleb cfi-reg-expr noreturn-end inlines-cpp cfi-setloc-debugframe \
 	cfi-sized-aug fallback-edge dynamic-corner noncontig-dso dso-reuse sig-nested cache-stress exec-self cpp-gcc-O2 cpp-clang-O2 nofile \
-	libgcc-unwind ifunc-lazy uprobe-workload apx-edge shstk-edge clone-after jitmove) $(NONZERO_BASE) \
+	libgcc-unwind ifunc-lazy apx-edge shstk-edge clone-after jitmove) $(UPROBE_CASES) $(NONZERO_BASE) \
 	$(CFI_BRIDGES) $(CFI_DEBUG_BRIDGES) $(DWP_MIXED) $(FDE_CASES) $(EH_CONTAINER_CASES) $(FRAME_LLD) $(FRAME_ALIASES) $(SAME_ADDRESS) $(REALIGN_CASES) $(FP_CHAINS) $(FP_STRIDES) $(FP_ALTSTACK) $(EXEC_REPLACE) $(SECOND_RX)
 	python3 tools/check_cases.py $(BIN)
 
@@ -134,7 +140,6 @@ LDFLAGS-gcc-O2-nopie           := -no-pie
 CFLAGS-gcc-O2-debugframe       := -O2 -g $(NOCFI)
 # .debug_frame only in a separate file found through .gnu_debuglink
 CFLAGS-gcc-O2-debugframe-split := -O2 -g $(NOCFI)
-SPLIT-gcc-O2-debugframe-split  := 1
 # .debug_frame in a SHF_COMPRESSED (zlib) section
 CFLAGS-gcc-O2-debugframe-gz    := -O2 -g -gz $(NOCFI)
 CFLAGS-gcc-O2-fp-nocfi         := -O2 -g0 $(FP) $(NOCFI)
@@ -173,7 +178,6 @@ CFLAGS-clang-O2-m32  = -O2 -g $(M32)
 CFLAGS-gcc-O2-fp-m32 = -O2 -g $(FP) $(M32)
 CFLAGS-gcc-O2-debugframe-m32       = $(CFLAGS-gcc-O2-debugframe) $(M32)
 CFLAGS-gcc-O2-debugframe-split-m32 = $(CFLAGS-gcc-O2-debugframe-split) $(M32)
-SPLIT-gcc-O2-debugframe-split-m32  := 1
 CFLAGS-gcc-O2-debugframe-gz-m32    = $(CFLAGS-gcc-O2-debugframe-gz) $(M32)
 
 cc = $(if $(filter musl-O2,$(1)),$(MUSL_CC),$(if $(filter clang-%,$(1)),clang,gcc))
@@ -221,12 +225,24 @@ $(BIN)/c-gcc-O2-align8-buildid: src/c/workload.c src/c/work.h src/c/align8_build
 	gcc -O2 -g -Wl,--build-id=none -pthread -o $@ src/c/workload.c src/c/align8_buildid.S \
 		-L$(BIN) -l:libwork-gcc-O2-align8-buildid.so -Wl,-rpath,'$$ORIGIN'
 
+define split_c_rules
+$$(BIN)/libwork-$(1).so $$(BIN)/libwork-$(1).so.debug &: src/c/libwork.c src/c/work.h | $$(BIN)
+	$$(call cc,$(1)) $$(CFLAGS-$(1)) $$(LDFLAGS-$(1)) -fPIC -shared -Wl,-soname,libwork-$(1).so -o $$(BIN)/libwork-$(1).so $$<
+	$$(call split_debug,$$(BIN)/libwork-$(1).so)
+
+$$(BIN)/c-$(1) $$(BIN)/c-$(1).debug &: src/c/workload.c src/c/work.h $$(BIN)/libwork-$(1).so $$(BIN)/libwork-$(1).so.debug
+	$$(call cc,$(1)) $$(CFLAGS-$(1)) $$(LDFLAGS-$(1)) -pthread -o $$(BIN)/c-$(1) $$< \
+		-L$$(BIN) -l:libwork-$(1).so -Wl,-rpath,'$$$$ORIGIN'
+	$$(call split_debug,$$(BIN)/c-$(1))
+endef
+
+$(foreach v,gcc-O2-debugframe-split gcc-O2-debugframe-split-m32,$(eval $(call split_c_rules,$(v))))
+
 $(BIN)/libwork-%.so: src/c/libwork.c src/c/work.h | $(BIN)
 	$(call cc,$*) $(CFLAGS-$*) $(LDFLAGS-$*) -fPIC -shared -Wl,-soname,libwork-$*.so -o $@ $<
 	$(if $(COMPRESS-$*),$(COMPRESS-$*) $@)
 	$(if $(POST-$*),$(POST-$*) $@)
 	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
-	$(if $(SPLIT-$*),$(call split_debug,$@))
 
 $(BIN)/c-gcc-O2-fp: CFLAGS-gcc-O2-fp += -DSPIN_FRAME_POINTER
 $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
@@ -235,7 +251,6 @@ $(BIN)/c-%: src/c/workload.c src/c/work.h $(BIN)/libwork-%.so
 	$(if $(COMPRESS-$*),$(COMPRESS-$*) $@)
 	$(if $(POST-$*),$(POST-$*) $@)
 	$(if $(MINIDEBUG-$*),$(call add_minidebuginfo,$@))
-	$(if $(SPLIT-$*),$(call split_debug,$@))
 
 $(CFI_MIXED): src/c/workload.c src/c/work.h | $(BIN)
 	gcc $(WORKLOAD_CFLAGS) -pthread -o $@ $< \
@@ -315,12 +330,15 @@ build/frame/large.o: src/c/frame.s | build/frame
 
 $(BIN)/frame-lld-near: TEXT_BASE := 0x401000
 $(BIN)/frame-lld-near: EH_HDR_PAD := 0
+ID32_HEX := 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 $(BIN)/frame-lld-wide: TEXT_BASE := 0x401000
 # src/c/frame.s has 3 FDEs; widening each (start, fde) pair from sdata4 to sdata8 adds 3 * 8 bytes.
 $(BIN)/frame-lld-wide: EH_HDR_PAD := 24
 $(BIN)/frame-lld-far: TEXT_BASE := 0x100401000
 $(BIN)/frame-lld-near: build/frame/large.o src/c/frame.lds | $(BIN)
 	$(LD_LLD) --build-id=sha1 --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
+$(BIN)/frame-lld-id32: build/frame/large.o src/c/frame.lds | $(BIN)
+	$(LD_LLD) --build-id=0x$(ID32_HEX) --eh-frame-hdr --defsym=text_base=0x401000 --defsym=eh_hdr_pad=0 -T src/c/frame.lds -o $@ $<
 $(BIN)/frame-lld-wide: build/frame/large.o src/c/frame.lds tools/patch_eh_hdr.py | $(BIN)
 	$(LD_LLD) --build-id --eh-frame-hdr --defsym=text_base=$(TEXT_BASE) --defsym=eh_hdr_pad=$(EH_HDR_PAD) -T src/c/frame.lds -o $@ $<
 	python3 tools/patch_eh_hdr.py --mode wide $@
@@ -402,16 +420,19 @@ build/frame/dbg-bridge-debug.o: src/cfi/bridge.c | build/frame
 	gcc -O2 -g -fomit-frame-pointer $(NOCFI) -c -o $@ $<
 
 $(BIN)/cfi-debug-bridge-eh: build/frame/dbg-driver.o build/frame/dbg-leaf.o build/frame/dbg-bridge-eh.o | $(BIN)
-	gcc -o $@ $^
+	gcc -Wl,--build-id=sha1 -o $@ $^
 
 $(BIN)/cfi-debug-bridge-both: build/frame/dbg-driver.o build/frame/dbg-leaf.o build/frame/dbg-bridge-debug.o | $(BIN)
-	gcc -o $@ $^
+	gcc -Wl,--build-id=sha1 -o $@ $^
 
-$(BIN)/cfi-debug-bridge-hole: $(BIN)/cfi-debug-bridge-both | $(BIN)
-	$(OBJCOPY) --remove-section .debug_frame $< $@
+$(BIN)/cfi-debug-bridge-hole: $(BIN)/cfi-debug-bridge-both tools/retag_build_id.py | $(BIN)
+	cp $< $@
+	python3 tools/retag_build_id.py --xor 0x01 $@
+	$(OBJCOPY) --remove-section .debug_frame $@
 
-$(BIN)/cfi-debug-bridge-side $(BIN)/cfi-debug-bridge-side.debug &: $(BIN)/cfi-debug-bridge-both | $(BIN)
+$(BIN)/cfi-debug-bridge-side $(BIN)/cfi-debug-bridge-side.debug &: $(BIN)/cfi-debug-bridge-both tools/retag_build_id.py | $(BIN)
 	cp $< $(BIN)/cfi-debug-bridge-side
+	python3 tools/retag_build_id.py --xor 0x02 $(BIN)/cfi-debug-bridge-side
 	$(call split_debug,$(BIN)/cfi-debug-bridge-side)
 
 $(BIN)/libsetloc.so: src/cfi/setloc_dso.S | $(BIN)
@@ -528,14 +549,16 @@ $(BIN)/fde-zero-range: src/cfi/driver.c src/cfi/leaf.c src/cfi/zero_range.S | $(
 
 $(BIN)/eh-split-phdr-control: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c | $(BIN)
 	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=bfd \
-		-Wl,--section-start=.eh_frame=0x500000 -o $@ $^
+		-Wl,--build-id=sha1,--section-start=.eh_frame=0x500000 -o $@ $^
 
-$(BIN)/eh-split-phdr-sstrip: $(BIN)/eh-split-phdr-control tools/sstrip.py | $(BIN)
-	cp $< $@
-	python3 tools/sstrip.py -z $@
+$(BIN)/eh-split-phdr-sstrip build/frame/eh-split-phdr-sstrip.syms.json &: $(BIN)/eh-split-phdr-control tools/retag_build_id.py tools/sstrip.py | $(BIN) build/frame
+	cp $< $(BIN)/eh-split-phdr-sstrip
+	python3 tools/retag_build_id.py --xor 0x53 $(BIN)/eh-split-phdr-sstrip
+	python3 tools/sstrip.py -z --write-symmap build/frame/eh-split-phdr-sstrip.syms.json \
+		--symbols leaf,bridge,outer,main,_start $(BIN)/eh-split-phdr-sstrip
 
 $(BIN)/eh-omit-table: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c tools/patch_eh_hdr.py | $(BIN)
-	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $(filter %.c,$^)
+	gcc -O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables -Wl,--build-id -o $@ $(filter %.c,$^)
 	python3 tools/patch_eh_hdr.py $@
 
 # A non-PIE mixed_cfi program with its .eh_frame_hdr table left intact or
@@ -550,6 +573,27 @@ $(BIN)/eh-hdr-control: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c | $(BIN)
 $(EH_HDR_PATCHED): $(BIN)/eh-hdr-%: $(BIN)/eh-hdr-control tools/patch_eh_hdr.py | $(BIN)
 	cp $< $@
 	python3 tools/patch_eh_hdr.py --mode $* $@
+
+build/frame/tombstone-driver.o: src/cfi/driver.c | build/frame
+	gcc -O2 -g -mcmodel=large -fno-pie -fomit-frame-pointer -fasynchronous-unwind-tables -c -o $@ $<
+
+build/frame/tombstone-leaf.o: src/cfi/leaf.c | build/frame
+	gcc -O2 -g -fno-pie -fomit-frame-pointer -fasynchronous-unwind-tables -c -o $@ $<
+
+build/frame/tombstone-bridge.o: src/cfi/bridge.c | build/frame
+	gcc -O2 -g0 -mcmodel=large -fno-pie $(FP) $(NOCFI) -c -o $@ $<
+	$(OBJCOPY) --rename-section .text=.far_text $@
+
+build/frame/tombstone-pad.o: src/cfi/tombstone_pad.S | build/frame
+	gcc -c -o $@ $<
+
+$(BIN)/eh-tombstone-control: build/frame/tombstone-driver.o build/frame/tombstone-leaf.o \
+		build/frame/tombstone-bridge.o build/frame/tombstone-pad.o | $(BIN)
+	gcc -no-pie -Wl,--build-id,--section-start=.far_text=0x80500000 -o $@ $^
+
+$(BIN)/eh-tombstone-far: $(BIN)/eh-tombstone-control tools/patch_eh_hdr.py | $(BIN)
+	cp $< $@
+	python3 tools/patch_eh_hdr.py --mode tombstone $@
 
 $(BIN)/cfi-dwarf64: src/cfi/driver.c src/cfi/leaf.c src/cfi/dwarf64.S | $(BIN)
 	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -o $@ $^
@@ -571,8 +615,45 @@ $(BIN)/apx-edge: src/x86/apx_main.c src/x86/apx.S | $(BIN)
 $(BIN)/shstk-edge: src/x86/shstk_main.c src/x86/shstk.S | $(BIN)
 	gcc -O2 -g -fcf-protection=full -fomit-frame-pointer -Wl,-z,cet-report=error -o $@ $^
 
-$(BIN)/uprobe-workload: src/uprobe/workload.c src/uprobe/target.S | $(BIN)
-	gcc -O2 -g -fno-optimize-sibling-calls -o $@ $^
+build/uprobe/target.o: src/uprobe/target.c | $(BIN)
+	mkdir -p build/uprobe
+	gcc -O2 -g -fPIE -fcf-protection=none -Wno-unused-parameter -c -o $@ $<
+
+$(BIN)/uprobe-workload: UPROBE_LINKER := bfd
+$(BIN)/uprobe-workload-lld: UPROBE_LINKER := lld
+$(BIN)/uprobe-workload-mold: UPROBE_LINKER := mold
+$(UPROBE_CASES) $(BIN)/uprobe-workload-mold: src/uprobe/workload.c build/uprobe/target.o | $(BIN)
+	gcc -O2 -g -fPIE -pie -fno-optimize-sibling-calls -fuse-ld=$(UPROBE_LINKER) -o $@ $^
+
+build/compact/main_v5.o: src/compact/main.c src/compact/inline_chain.h | $(BIN)
+	mkdir -p build/compact
+	gcc -O2 -g -gdwarf-5 -fno-pie -ffunction-sections -fno-optimize-sibling-calls -c -o $@ $<
+
+build/compact/unit_v4.o: src/compact/unit_v4.c src/compact/inline_chain.h | $(BIN)
+	mkdir -p build/compact
+	gcc -O2 -g -gdwarf-4 -fno-pie -ffunction-sections -fno-optimize-sibling-calls -c -o $@ $<
+
+$(BIN)/compact-mold-control: build/compact/main_v5.o build/compact/unit_v4.o | $(BIN)
+	gcc -fno-pie -no-pie -fuse-ld=mold -Wl,--gc-sections,--build-id=sha1 -o $@ $^
+
+$(BIN)/compact-mold-compact: build/compact/main_v5.o build/compact/unit_v4.o | $(BIN)
+	gcc -fno-pie -no-pie -fuse-ld=mold -Wl,--gc-sections,--build-id=md5,--compact-debug -o $@ $^
+
+$(BIN)/compact-mold-split $(BIN)/compact-mold-split.dbg &: build/compact/main_v5.o build/compact/unit_v4.o | $(BIN)
+	gcc -fno-pie -no-pie -fuse-ld=mold -Wl,--gc-sections,--build-id=sha256,--separate-debug-file,--no-detach -o $(BIN)/compact-mold-split $^
+
+$(BIN)/compact-mold-compact-split $(BIN)/compact-mold-compact-split.dbg &: build/compact/main_v5.o build/compact/unit_v4.o | $(BIN)
+	gcc -fno-pie -no-pie -fuse-ld=mold -Wl,--gc-sections,--build-id=sha1,--compact-debug,--separate-debug-file,--no-detach -o $(BIN)/compact-mold-compact-split $^
+
+$(BIN)/c-gcc-O2-xonly-mold: src/c/workload.c src/c/work.h $(BIN)/libwork-gcc-O2-mold.so | $(BIN)
+	gcc -O2 -g -pthread -fuse-ld=mold -Wl,--execute-only,--build-id=fast -o $@ $< \
+		-L$(BIN) -l:libwork-gcc-O2-mold.so -Wl,-rpath,'$$ORIGIN'
+
+$(BIN)/eh-mold-empty-fde: src/cfi/driver.c src/cfi/leaf.c src/cfi/bridge.c src/cfi/empty_cold.S | $(BIN)
+	gcc -O2 -g -no-pie -fomit-frame-pointer -fasynchronous-unwind-tables -fuse-ld=mold -Wl,--build-id=fast -o $@ $^
+
+check-mold: $(BIN)/uprobe-workload $(MOLD_CASES)
+	python3 tools/check_mold.py $(BIN)
 
 $(BIN)/ifunc-lazy: src/ifunc/workload.c $(BIN)/libifunc-impl.so $(BIN)/libifunc-user.so
 	gcc -O2 -g -o $@ $< -L$(BIN) -l:libifunc-impl.so -Wl,-rpath,'$$ORIGIN'
@@ -852,14 +933,21 @@ define cross_rules
 CROSS_TARGETS-$(1) := $$(addprefix $$(BIN)/c-$(1)-,$$(if $$(CROSS_VARIANTS-$(1)),$$(CROSS_VARIANTS-$(1)),$$(CROSS_VARIANTS-common))) \
 	$$(if $$(filter $(1),aarch64 armhf riscv64),$$(BIN)/edge-$(1))
 
+$$(BIN)/libwork-$(1)-O2-debugframe-split.so $$(BIN)/libwork-$(1)-O2-debugframe-split.so.debug &: src/c/libwork.c src/c/work.h | $$(BIN)
+	$$(CROSS_CC-$(1)) $$(CROSS_CFLAGS-O2-debugframe-split) $$(CROSS_LDFLAGS-O2-debugframe-split) -fPIC -shared -Wl,-soname,libwork-$(1)-O2-debugframe-split.so -o $$(BIN)/libwork-$(1)-O2-debugframe-split.so $$<
+	$$(call split_debug,$$(BIN)/libwork-$(1)-O2-debugframe-split.so,$$(CROSS_OBJCOPY-$(1)))
+
+$$(BIN)/c-$(1)-O2-debugframe-split $$(BIN)/c-$(1)-O2-debugframe-split.debug &: src/c/workload.c src/c/work.h $$(BIN)/libwork-$(1)-O2-debugframe-split.so $$(BIN)/libwork-$(1)-O2-debugframe-split.so.debug
+	$$(CROSS_CC-$(1)) $$(CROSS_CFLAGS-O2-debugframe-split) $$(CROSS_LDFLAGS-O2-debugframe-split) -pthread -o $$(BIN)/c-$(1)-O2-debugframe-split $$< \
+		-L$$(BIN) -l:libwork-$(1)-O2-debugframe-split.so -Wl,-rpath,'$$$$ORIGIN'
+	$$(call split_debug,$$(BIN)/c-$(1)-O2-debugframe-split,$$(CROSS_OBJCOPY-$(1)))
+
 $$(BIN)/libwork-$(1)-%.so: src/c/libwork.c src/c/work.h | $$(BIN)
 	$$(CROSS_CC-$(1)) $$(CROSS_CFLAGS-$$*) $$(CROSS_LDFLAGS-$$*) -fPIC -shared -Wl,-soname,libwork-$(1)-$$*.so -o $$@ $$<
-	$$(if $$(filter O2-debugframe-split,$$*),$$(call split_debug,$$@,$$(CROSS_OBJCOPY-$(1))))
 
 $$(BIN)/c-$(1)-%: src/c/workload.c src/c/work.h $$(BIN)/libwork-$(1)-%.so
 	$$(CROSS_CC-$(1)) $$(CROSS_CFLAGS-$$*) $$(CROSS_LDFLAGS-$$*) -pthread -o $$@ $$< \
 		-L$$(BIN) -l:libwork-$(1)-$$*.so -Wl,-rpath,'$$$$ORIGIN'
-	$$(if $$(filter O2-debugframe-split,$$*),$$(call split_debug,$$@,$$(CROSS_OBJCOPY-$(1))))
 
 cross-$(1): $$(CROSS_TARGETS-$(1))
 
@@ -985,7 +1073,7 @@ check-more-edges: $(BIN)/edge-armhf-exidx $(BIN)/edge-armhf-interwork $(BIN)/edg
 clean:
 	rm -rf $(BIN) build
 
-.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases \
+.PHONY: all toolchain-cases m32-cases check-m32-cases same-address check-cases check-mold \
 	check-arch-edges check-host-edges check-more-edges check-bolt check-dwfl-sources check-dwflst-sample check-dwflst-boundary clean \
 	$(addprefix cross-,$(CROSS_ARCHES)) $(addprefix check-cross-,$(CROSS_ARCHES))
 .SECONDARY:

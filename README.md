@@ -112,7 +112,7 @@ kinds of check:
   expected callers, in order, in both backends.
 - Landmarks: the report counts how many samples reach each expected
   caller in order, allowing other frames in between. `c_pthreads`, `cache_stress`,
-  `coroutine_migrate`, `cpp_inlines`, `dwp_mixed`, `ffi_sysv`, `ffi_win64`,
+  `compact_debug`, `coroutine_migrate`, `cpp_inlines`, `dwp_mixed`, `ffi_sysv`, `ffi_win64`,
   `fp_altstack`, `ifunc_eager`, `ifunc_lazy`, `newline_dso`, `plain_dso`,
   `plugin_lifecycle`, `second_rx`, `shstk_signal`, `sig_nested`,
   `vdso_syscall`, `x86_sa_restorer` and `x86_sa_restorer_adj` fail when a
@@ -146,6 +146,7 @@ permissions, the ELF and CFI property each fixture exists for.
 | `check-m32-cases` | i386 (`tools/check_m32.py`) |
 | `check-arch-edges`, `check-more-edges` | standalone s390x, LoongArch, ppc64le, armhf, x32 and AArch64 binaries, and the x86-64 `cfi-jump` |
 | `check-cross-<arch>` | cross-compiled C workloads (`tools/check_cross.py`) |
+| `check-mold` | optional mold-linked `--compact-debug`, `--separate-debug-file`, PIE uprobe bias, `--execute-only`, and empty-FDE `.eh_frame_hdr` tombstones (`tools/check_mold.py`); requires `mold` >= 3.1 for `--compact-debug` and is not run in GitHub Actions CI (Ubuntu 26.04 ships `mold` 2.40.4) |
 | `check-host-edges`, `check-runtimes`, `check-upx`, `check-dwfl-sources`, `check-dwflst-*` | optional cases that need extra tools or run on the host |
 
 On pushes and pull requests, GitHub Actions runs `check-cases`,
@@ -250,6 +251,8 @@ individual case.
 | `c-gcc-O2-stripped`, `c-gcc-O2-minidebuginfo` | `strip --strip-all` (no `.symtab`, `.eh_frame` intact) and stripped with embedded XZ `.gnu_debugdata` MiniDebugInfo |
 | `c-gcc-O2-align8-buildid` | C workload and shared library with an 8-byte aligned `.note.gnu.build-id` section (`src/c/align8_buildid.S`) |
 | `c-gcc-O2-debugframe-mold-{split,objcopy}` | same mold-linked workload with `.debug_frame` in a native `.dbg` file or an objcopy `.debug` file |
+| `c-gcc-O2-xonly-mold` | mold-linked PIE with `--execute-only` (`PF_X`-only `PT_LOAD`), CFI-less `.plt`, local zero-sized `$plt` symbols, and a 32-byte `--build-id=fast` note |
+| `compact-mold-{control,compact,split,compact-split}` | mixed DWARF 4 and DWARF 5 workload with dead functions under `--gc-sections`, linked with mold with and without `--compact-debug` and `--separate-debug-file` |
 | `c-gcc-O2-no-eh-frame-hdr` | dynamic PIE and shared library with `.eh_frame` and no index |
 | `c-gcc-O2-cfi-{exe,dso}` | frame pointers in both objects, with CFI for workload code only in the executable (`exe`) or only in `libwork` (`dso`) |
 | `c-gcc-O2-base-{exe,dso}` | position-independent program (lld `--image-base`) or `libwork` (GNU ld `-Ttext-segment`) whose first `PT_LOAD` is at `0x10000000` or `0x20000000` instead of 0 |
@@ -260,7 +263,7 @@ individual case.
 | `corner-gcc-O2-stackclash` | `corner.c` built with `-fstack-clash-protection` (stack probing loops in large frames) |
 | `c-clang-O2-fp` | frame pointers in the executable and shared library, including the hot leaf, for deferred callchains |
 | `alias-zero`, `alias-sized` | a global function and a weak alias at the same address, without and with explicit sizes |
-| `frame-lld-{near,wide,far}` | identical fixed-length assembly workload with 32-bit `.eh_frame_hdr` entries, 64-bit table entries at a near address, or 64-bit header and table entries past 4 GiB |
+| `frame-lld-{near,id32,wide,far}` | identical fixed-length assembly workload with a 20-byte SHA-1 ID, a 32-byte build ID, 64-bit table entries at a near address, or 64-bit header and table entries past 4 GiB |
 | `frame-sframe-{mixed,only}` | the same assembly workload with SFrame and DWARF CFI, or SFrame alone |
 | `cfi-edge`, `cfi-edge-debugframe` | hand-crafted x86-64 CFI edge cases in `.eh_frame` or `.debug_frame`: `.cfi_signal_frame` at function offset 0, `DW_CFA_register` (`%rip` in `%rbx`), nested `DW_CFA_remember_state`/`DW_CFA_restore_state`, `DW_CFA_def_cfa_expression`/`DW_CFA_expression`/`DW_CFA_val_expression`, `DW_CFA_val_offset`/`DW_CFA_val_offset_sf`, `DW_OP_deref_size` widths 3 and 5, `DW_CFA_def_cfa_register` after a CFA expression, 8-deep state stack with 32 explicit register rules, and hot prologue/epilogue transitions |
 | `cfi-setloc-debugframe` | PIE executable and `.debug_frame`-only `libsetloc.so` using `DW_CFA_set_loc` with an absolute address past the call site |
@@ -287,7 +290,9 @@ individual case.
 | `dynamic-corner` | anonymous `mmap` JIT stubs (with and without FP), unlinked `(deleted)` `dlopen` DSO, `dlmopen(LM_ID_NEWLM)`, two simultaneously mapped copies of `libplugin.so`, and the `newline_dso` and `plain_dso` filename cases |
 | `splitstack-gcc`, `splitstack-gcc-control` | recursion with segmented or contiguous stacks, with a count of stack address discontinuities |
 | `icf-clang-{control,gold,lld,mold}` | two callers of `spin()` with distinct addresses in the control and identical code folding in the linker variants |
-| `eh-hdr-{control,unsorted,short,long}` | non-PIE `mixed_cfi` program with an intact `.eh_frame_hdr` table, or with the table patched to be unsorted, to leave out the last FDE, or to count entries past its end |
+| `eh-hdr-{control,unsorted,short,long,version,pcrel,datarel,tombstone}` | non-PIE `mixed_cfi` program with an intact `.eh_frame_hdr` table, or patched to be unsorted, omit the last FDE, claim entries past its end, set version 2, re-encode entries as `pcrel` or `eh_frame_ptr` as `datarel`, or replace the last entry with a `(i32::MAX, 0)` tombstone |
+| `eh-tombstone-{control,far}` | non-PIE `mixed_cfi` program with a CFI-less frame-pointer `bridge` mapped past `hdr_va + 0x7fffffff` and a trailing `tombstone_pad` FDE patched to `(i32::MAX, 0)` |
+| `eh-mold-empty-fde` | mold-linked `mixed_cfi` program with zero-length cold FDEs emitting trailing `(i32::MAX, 0)` entries in `.eh_frame_hdr` and a 32-byte `--build-id=fast` note |
 | `libgcc-unwind` | samples inside libgcc's `_Unwind_Backtrace` and in the phase 1 search of `_Unwind_RaiseException` |
 | `ifunc-lazy` | GNU IFUNC resolver run by the dynamic loader's lazy binding trampoline or, as the control, inside `dlopen(RTLD_NOW)` |
 
@@ -438,7 +443,7 @@ SCENARIO=dso_reuse tools/run.sh dso-reuse
 SCENARIO=cache_stress tools/run.sh cache-stress
 
 tools/run-stale-buildid.sh
-make bin/frame-lld-near
+make bin/frame-lld-near bin/frame-lld-id32
 tools/check_known_buildid.py
 tools/run-symfs.sh
 tools/run-entry-start.sh
@@ -476,15 +481,17 @@ alone as `[unknown]`. The cache holding A's files must recover the
 at least one such sample. If that control fails, the script fails and
 reports the stale cache as untested for that unwinder.
 
-`tools/check_known_buildid.py` records a copy of `frame-lld-near` without
-build IDs, including in the mmap records. It injects the ID once from
-disk and once with `perf inject --known-build-ids`. Only the full 20-byte
-ID has an entry in the private cache. With the executable hidden, both
-outputs must preserve the ID, sample keys and IPs. Both unwinders must
-recover `spin -> middle -> _start` for every IP in the original spin
-range. Set `PERF` for injection and replay and `RECORD_PERF` to record
-with a different binary. The checker verifies both replay backends before
-recording. It uses `--all-user` even for an `EVENT` override and defaults
+`tools/check_known_buildid.py` records copies of `frame-lld-near` (20-byte
+SHA-1 ID) and `frame-lld-id32` (32-byte ID) without build IDs, including
+in the mmap records (pass `--binary` to override). It injects each ID
+once from disk and once with `perf inject --known-build-ids`. Only the
+full build ID has an entry in the private cache. With the executable
+hidden, both outputs must preserve the ID, sample keys and IPs. Both
+unwinders must recover `spin -> middle -> _start` for every IP in the
+original spin range. Set `PERF` for injection and replay and
+`RECORD_PERF` to record with a different binary. The checker verifies
+both replay backends before recording. It uses `--all-user` even for an
+`EVENT` override and defaults
 to `cpu-clock:u`. Set `KEEP_DATA=1` to retain the recordings and private
 cache under `DATA` (default `data`) after the check.
 
@@ -650,18 +657,28 @@ to isolate table-container edge cases found in `libdw` and `libunwind`:
   separate `PT_LOAD` segment (`vaddr - offset` differs from `.eh_frame_hdr`).
   Stripping section headers (`sstrip`) forces lookup through `PT_GNU_EH_FRAME`
   where unwinders that assume a shared `PT_LOAD` bias compute the wrong file
-  offset.
+  offset. `tools/run.sh` passes the pre-strip address map
+  (`build/frame/eh-split-phdr-sstrip.syms.json`), verified against the
+  recorded build ID, so `compare.py` can identify the stripped workload frames
+  by IP while the unwinders read only the stripped executable.
 - `eh-omit-table` patches `.eh_frame_hdr` (`tools/patch_eh_hdr.py`) with
   `DW_EH_PE_omit` (`0xff`) for both FDE count and table encoding, requiring a
   fallback from the header to a linear `.eh_frame` scan.
-- `eh-hdr-unsorted`, `eh-hdr-short` and `eh-hdr-long` patch the search table
-  of `eh-hdr-control` (`tools/patch_eh_hdr.py --mode`). `leaf` and `bridge`
-  are the last two table entries. `unsorted` swaps them, `short` decrements
-  `fde_count` so that `bridge` is not in the table, and `long` adds four to
-  `fde_count`, so the table claims entries past the end of the section. The
-  `.eh_frame` records are intact, so an unwinder can still recover every
-  frame by checking each table result against the FDE and scanning
-  `.eh_frame`.
+- `eh-hdr-unsorted`, `eh-hdr-short`, `eh-hdr-long` and `eh-hdr-tombstone`
+  patch the search table of `eh-hdr-control` (`tools/patch_eh_hdr.py --mode`).
+  `leaf` and `bridge` are the last two table entries. `unsorted` swaps them,
+  `short` decrements `fde_count` so that `bridge` is not in the table, `long`
+  adds four to `fde_count` so the table claims entries past the end of the
+  section, and `tombstone` replaces the last entry with mold's `(i32::MAX, 0)`
+  tombstone pointing at `.eh_frame_hdr` byte 0. The `.eh_frame` records are
+  intact, so an unwinder can still recover every frame by checking each table
+  result against the FDE and scanning `.eh_frame`.
+- `eh-tombstone-control` and `eh-tombstone-far` place a CFI-less
+  frame-pointer `bridge` past `hdr_va + 0x7fffffff` with a trailing
+  `tombstone_pad` FDE overwritten to `(i32::MAX, 0)` in `eh-tombstone-far`,
+  so lookup for `bridge` matches the tombstone entry directly.
+  `eh-mold-empty-fde` links zero-length cold FDEs with mold to emit the same
+  `(i32::MAX, 0)` entries natively.
 - `eh-hdr-version`, `eh-hdr-pcrel` and `eh-hdr-datarel` patch only the
   header of `eh-hdr-control`. `version` sets the version byte to 2, which
   an unwinder must not interpret, so it has to scan `.eh_frame` instead.
@@ -691,12 +708,14 @@ to isolate table-container edge cases found in `libdw` and `libunwind`:
 make bin/eh-split-phdr-control bin/eh-split-phdr-sstrip \
     bin/eh-omit-table bin/fde-zero-range bin/cfi-dwarf64 \
     bin/eh-hdr-control bin/eh-hdr-unsorted bin/eh-hdr-short bin/eh-hdr-long \
+    bin/eh-hdr-tombstone bin/eh-tombstone-control bin/eh-tombstone-far \
     bin/eh-hdr-version bin/eh-hdr-pcrel bin/eh-hdr-datarel \
-    bin/frame-lld-near bin/frame-lld-wide bin/frame-lld-far
-SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-omit-table fde-zero-range cfi-dwarf64
-SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long
+    bin/frame-lld-near bin/frame-lld-id32 bin/frame-lld-wide bin/frame-lld-far
+SCENARIO=mixed_cfi tools/run.sh eh-split-phdr-control eh-split-phdr-sstrip eh-omit-table fde-zero-range cfi-dwarf64
+SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-unsorted eh-hdr-short eh-hdr-long eh-hdr-tombstone
+SCENARIO=mixed_cfi tools/run.sh eh-tombstone-control eh-tombstone-far
 SCENARIO=mixed_cfi tools/run.sh eh-hdr-control eh-hdr-version eh-hdr-pcrel eh-hdr-datarel
-SCENARIO=frame_lld tools/run.sh frame-lld-near frame-lld-wide frame-lld-far
+SCENARIO=frame_lld tools/run.sh frame-lld-near frame-lld-id32 frame-lld-wide frame-lld-far
 ```
 
 #### Clang CFI (`cfi-jump`)
@@ -890,6 +909,29 @@ make check-dwflst-boundary   # strict: fails with OOB-READ on unpatched elfutils
 bin/dwfl-sources --delay-ms 30 -- bin/cfi-bridge-fp 50
 bin/dwfl-sources --delay-ms 30 -- bin/cfi-debug-bridge-both 50
 bin/dwflst-sample --delay-ms 30 --boundary-check --strict -- bin/cfi-bridge-control 50
+```
+
+- `compact-mold-{control,compact,split,compact-split}` links mixed DWARF 4
+  and DWARF 5 units with dead functions under mold `--gc-sections`, with
+  and without `--compact-debug` and `--separate-debug-file`.
+  `make check-mold` is a manual/optional target (requiring `mold` >= 3.1
+  for `--compact-debug`, not run in GitHub Actions CI) that checks
+  `.gnu_debuglink` CRC32, `NOBITS` placeholders,
+  removed dead DIEs, DWARF line compaction (`DW_LNS_advance_pc` from 0),
+  and `llvm-symbolizer` equivalence, alongside `uprobe-workload-mold`,
+  `c-gcc-O2-xonly-mold`, and `eh-mold-empty-fde`.
+  `tools/run-compact-debug.sh` records all four variants with an isolated
+  empty build-ID directory and runs `tools/check_compact_debug.py` to
+  check non-inline unwind parity and compare all seven inline callers and
+  source lines (`SCENARIO=compact_debug`) across `addr2line.style`
+  backends (`libdw`, `llvm`, `addr2line`).
+
+```sh
+make check-mold
+SCENARIO=compact_debug tools/run.sh compact-mold-control compact-mold-compact compact-mold-split compact-mold-compact-split
+tools/run-compact-debug.sh
+SCENARIO=c_shlib tools/run.sh c-gcc-O2-xonly-mold
+SCENARIO=mixed_cfi tools/run.sh eh-mold-empty-fde
 ```
 
 #### Return address at the stack-dump limit
@@ -1126,10 +1168,24 @@ report counts recovery of the handler, the target, its caller, and
 
 ### uprobes and uretprobes
 
-`tools/run-uprobe.sh` attaches uprobes to `bin/uprobe-workload` with
-`perf probe`, which needs root, records two scenarios and removes the
-probes again. `PROBE_PERF` selects the perf command used for the probes,
-for example `PROBE_PERF="sudo $PERF"`.
+`uprobe-workload` (GNU ld), `uprobe-workload-lld`, and
+`uprobe-workload-mold` are PIEs with a 20 KiB read-only segment. GNU ld
+maps `.text` with zero `p_vaddr - p_offset` bias, whereas lld and mold
+shift the executable segment by a page boundary. `tools/check_uprobe_offset.py`
+checks the segment bias, verifies the 10-byte NOP lies at the biased file
+offset (and not at the raw `st_value`), and compares unprivileged
+`perf probe -D` definitions against the expected file offsets.
+
+`tools/run-uprobe.sh` accepts optional program names (defaulting to
+`uprobe-workload`, plus `uprobe-workload-lld` and `uprobe-workload-mold`
+when built), runs `tools/check_uprobe_offset.py` when both the control
+and a biased PIE are selected, attaches uprobes with `perf probe` (which
+needs root), records two scenarios, verifies probe event counts and
+symbols with `tools/check_uprobe_events.py` (`ROUNDS` return events on
+`uprobe_outer` for `uretprobe`, and `20 * ROUNDS` entry events on
+`uprobe_target` for `uprobe_entry`), and removes the probes again.
+`PROBE_PERF` selects the perf command used for the probes, for example
+`PROBE_PERF="sudo $PERF"`.
 
 - `uretprobe` samples `cycles:u` while a uretprobe on `uprobe_mid` is
   pending. The kernel has replaced `uprobe_mid`'s return address on the
@@ -1142,12 +1198,16 @@ for example `PROBE_PERF="sudo $PERF"`.
   hit. The scenario expects `uprobe_target → uprobe_loop → main`.
 
 ```sh
-make bin/uprobe-workload
+make bin/uprobe-workload bin/uprobe-workload-lld bin/uprobe-workload-mold
+python3 tools/check_uprobe_offset.py --perf "$PERF" \
+    bin/uprobe-workload bin/uprobe-workload-lld bin/uprobe-workload-mold
 PROBE_PERF="sudo $PERF" tools/run-uprobe.sh
 ```
 
-`make check-cases` checks the NOP, the entry CFI row and the calls, and
-runs both scenarios without probes.
+`make check-cases` checks the NOP, entry CFI row, calls and segment bias
+for `uprobe-workload` and `uprobe-workload-lld`, and runs both scenarios
+without probes. `make check-mold` repeats those checks for
+`uprobe-workload-mold`.
 
 ### APX registers and CET shadow stacks
 
@@ -1881,7 +1941,8 @@ Alternatively, pass `--reference-perf PATH` instead of `--ref-lib` to compare
 against a separate perf binary or target runner. The tool checks library paths
 with `ldd` and rejects comparisons that load the same library twice. Both runs
 select `--unwind-style=libunwind` and disable debuginfod. They disable inline
-expansion too, except for `cpp_inlines`, whose landmarks are inlined frames.
+expansion too, except for `cpp_inlines`, `dwp_mixed` and `compact_debug`, whose
+landmarks are inlined frames.
 Use `--symfs DIR` to replay against a saved filesystem, `--buildid-dir DIR` or
 `--no-buildid-cache` to isolate `PERF_BUILDID_DIR`, `--report` to also diff
 `perf report --stdio`, `--bench` to print wall/CPU time and peak RSS, and
@@ -1892,8 +1953,8 @@ Pass `--with-libdw` to classify every Rust/C difference against `libdw`
 when testing fixtures where the Rust build intentionally fixes a pinned C
 libunwind bug. This exception allows a short or empty C chain when Rust
 matches libdw. Every replay must still contain the same sample keys as
-the recorded IPs. Pass `--scenario NAME` to check expected chains on every
-replay.
+the recorded IPs. Pass `--scenario NAME` to check expected exact, landmark
+or bounded-stop chains on every replay.
 
 The comparison checks the full user-space IP, symbol and DSO for every
 frame, including named callers. A separate `--hide-call-graph` pass counts
@@ -1939,12 +2000,8 @@ Further fixtures and tools that could be added.
   caller exactly once across the extra PLT push. Compare with eager binding.
 - Compare unwind rows on both successor paths after BOLT splits a
   function with `remember_state` at entry and CFI after a branch.
-- Compare uprobe offsets in PIEs linked with mold and GNU ld. Use a
-  large read-only segment and check the executable segment bias.
 - Check LoongArch FDE coverage after partial linking and garbage
   collection. Compare live and discarded functions with a direct link.
-- Compare inline source locations and callers with and without mold’s
-  combined `--compact-debug` and `--separate-debug-file` options.
 - Run the branch check with the Intel LBR call stack
   (`BRANCH_FILTER=stack,u`) and the precise-sampling comparison with PEBS
   (`cycles:upp`).

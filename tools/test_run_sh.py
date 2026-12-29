@@ -213,17 +213,20 @@ class RunShTest(unittest.TestCase):
 
         self.log.unlink()
         compare_log.unlink()
-        out = self.run_sh("prog", "dwp-mixed", COMPARE_LOG=str(compare_log))
+        shutil.copy(prog, self.root / "bin" / "compact-mold-compact-split")
+        out = self.run_sh("prog", "dwp-mixed", "compact-mold-compact-split", COMPARE_LOG=str(compare_log))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         recs = self.records()
-        self.assertEqual(len(recs), 2)
+        self.assertEqual(len(recs), 3)
         self.assertNotIn("--no-buildid-cache", recs[0])
         self.assertIn("--no-buildid-cache", recs[1])
+        self.assertIn("--no-buildid-cache", recs[2])
         cmp_calls = [json.loads(line) for line in compare_log.read_text().splitlines()]
         self.assertEqual(len(cmp_calls), 2)
         self.assertIn("data/prog.data", cmp_calls[0])
         self.assertNotIn("--buildid-dir", cmp_calls[0])
         self.assertIn("data/dwp-mixed.data", cmp_calls[1])
+        self.assertIn("data/compact-mold-compact-split.data", cmp_calls[1])
         self.assertIn("--buildid-dir", cmp_calls[1])
 
     def test_default_discovery_skips_foreign_architecture_programs(self):
@@ -233,6 +236,49 @@ class RunShTest(unittest.TestCase):
         self.assertIn("bin/prog", recorded)
         self.assertNotIn("bin/foreign-prog", recorded)
         self.assertIn("Skipping 1 program(s) built for another architecture", out.stderr)
+
+    def test_default_discovery_fails_when_no_eligible_programs_exist(self):
+        foreign = (self.root / "bin" / "foreign-prog").read_bytes()
+        for path in (self.root / "bin").iterdir():
+            path.unlink()
+        out = self.run_sh()
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn("No eligible programs found in bin/", out.stderr)
+        self.assertEqual(self.records(), [])
+
+        (self.root / "bin" / "libfoo.so").touch()
+        (self.root / "bin" / "foreign-prog").write_bytes(foreign)
+        out = self.run_sh()
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn("No eligible programs found in bin/", out.stderr)
+        self.assertIn("Skipping 1 program(s) built for another architecture", out.stderr)
+        self.assertEqual(self.records(), [])
+
+    def test_eh_split_phdr_sstrip_passes_symbol_map(self):
+        prog = self.root / "bin" / "prog"
+        shutil.copy(prog, self.root / "bin" / "eh-split-phdr-sstrip")
+        compare_log = self.root / "compare.log"
+        compare_stub = self.root / "tools" / "compare.py"
+        compare_stub.unlink()
+        compare_stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "with open(os.environ['COMPARE_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
+        compare_stub.chmod(0o755)
+        missing = self.run_sh("eh-split-phdr-sstrip", SCENARIO="mixed_cfi", COMPARE_LOG=str(compare_log))
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("eh-split-phdr-sstrip.syms.json", missing.stderr)
+
+        symmap = self.root / "build" / "frame" / "eh-split-phdr-sstrip.syms.json"
+        symmap.parent.mkdir(parents=True)
+        symmap.write_text("{}\n")
+        ok = self.run_sh("eh-split-phdr-sstrip", SCENARIO="mixed_cfi", COMPARE_LOG=str(compare_log))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        cmp_args = json.loads(compare_log.read_text().splitlines()[-1])
+        idx = cmp_args.index("--symbol-map")
+        self.assertEqual(cmp_args[idx + 1], "build/frame/eh-split-phdr-sstrip.syms.json")
 
 
 if __name__ == "__main__":

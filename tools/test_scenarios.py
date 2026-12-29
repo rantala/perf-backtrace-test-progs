@@ -65,8 +65,18 @@ class ScenarioTablesTest(unittest.TestCase):
         self.assertLessEqual(set(compare.KNOWN_DIVERGENCES), all_scenarios)
         self.assertLessEqual(compare.EXACT_SCENARIOS, all_scenarios)
         self.assertLessEqual(compare.INLINE_SCENARIOS, all_scenarios)
+        self.assertLessEqual(compare.REQUIRED_LANDMARK_SCENARIOS, landmark)
+        self.assertLessEqual(compare.MULTI_THREAD_SCENARIOS, landmark)
+        self.assertLessEqual(set(compare.ANON_FRAME_POSITIONS), exact)
         self.assertLessEqual(set(compare.EMPTY_CHAIN_DIVERGENCES), bounded)
         self.assertLessEqual(set(compare.BOUNDED_STOP_MIN_FRAMES), bounded)
+
+    def test_readme_lists_all_required_landmark_scenarios(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        match = re.search(r"^- Landmarks:.*?fail when a", readme, re.M | re.S)
+        self.assertIsNotNone(match, "Landmarks bullet not found in README.md")
+        listed = set(re.findall(r"`([a-z0-9_]+)`", match.group(0)))
+        self.assertEqual(listed, compare.REQUIRED_LANDMARK_SCENARIOS)
 
     def test_run_sh_scenarios_exist_in_compare_tables(self):
         self.assertLessEqual(run_sh_scenarios() - RUN_SH_ONLY, tables())

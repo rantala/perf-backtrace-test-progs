@@ -43,6 +43,12 @@ class PatchEhHdrTest(unittest.TestCase):
         self.assertEqual(int.from_bytes(long[8:12], "little"), 3 + LONG_EXTRA)
         self.assertEqual(long[12:], table)
 
+        tombstone = patch_bytes(hdr, 0, size, "tombstone")
+        self.assertEqual(int.from_bytes(tombstone[8:12], "little"), 3)
+        self.assertEqual(tombstone[12:28], table[:16])
+        self.assertEqual(int.from_bytes(tombstone[28:32], "little", signed=True), 0x7FFF_FFFF)
+        self.assertEqual(int.from_bytes(tombstone[32:36], "little", signed=True), 0)
+
     def test_header_encoding_modes(self):
         entries = [(0x10, 0x100), (0x20, 0x200)]
         table = b"".join(
@@ -128,10 +134,29 @@ class PatchEhHdrTest(unittest.TestCase):
         desc = bytes(range(1, 21))
         note = (4).to_bytes(4, "little") + (20).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"GNU\x00" + desc
         buf = b"\xaa" * 4 + note
-        ids = {retag_build_id(buf, 4, len(note), mode)[-20:] for mode in MODES[1:]}
-        self.assertEqual(len(ids), len(MODES) - 1)
-        self.assertNotIn(desc, ids)
-        self.assertEqual(retag_build_id(buf, 4, len(note), "unsorted")[:-1], buf[:-1])
+        expected_masks = {
+            "unsorted": 1,
+            "short": 2,
+            "long": 3,
+            "version": 4,
+            "pcrel": 5,
+            "datarel": 6,
+            "wide": 7,
+            "far": 8,
+            "omit": 9,
+            "tombstone": 10,
+        }
+        self.assertEqual(set(expected_masks), set(MODES))
+        ids = {}
+        for mode, mask in expected_masks.items():
+            retagged = retag_build_id(buf, 4, len(note), mode)
+            self.assertEqual(retagged[:-1], buf[:-1])
+            self.assertEqual(retagged[-1], desc[-1] ^ mask)
+            ids[mode] = retagged[-20:]
+        self.assertEqual(len(set(ids.values())), len(MODES))
+        self.assertNotIn(desc, ids.values())
+        with self.assertRaises(ValueError):
+            retag_build_id(buf, 4, len(note), "bogus")
         with self.assertRaises(ValueError):
             retag_build_id(buf[:-1] + b"\x00" * 0, 4, len(note) - 5, "short")
 

@@ -16,23 +16,23 @@ import time
 from pathlib import Path
 
 from compare import (
+    BOUNDED_STOP_MIN_FRAMES,
+    BOUNDED_STOP_SCENARIOS,
     EXACT_SCENARIOS,
     INLINE_SCENARIOS,
     LANDMARK_SCENARIOS,
     SCENARIOS,
-    check_breakpoints,
-    check_scenario,
+    check_scenario_reports,
     expected_chains,
     fmt,
     parse,
-    report_landmarks,
     warn_lost,
 )
 
 ARCHES = ("x86_64", "x86", "arm", "aarch64", "riscv", "s390x", "loongarch64")
 
 
-def run(cmd, env, *, measure=False, loss_data=None):
+def run(cmd, env, *, measure=False, loss_data=None, seen_losses=None):
     if not measure:
         result = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if result.returncode:
@@ -40,7 +40,7 @@ def run(cmd, env, *, measure=False, loss_data=None):
                 f"{cmd[0]} exited with {result.returncode}: {result.stderr[-2000:]}"
             )
         if loss_data is not None:
-            warn_lost(loss_data, result.stderr)
+            warn_lost(loss_data, result.stderr, seen_losses)
         return result.stdout, None
 
     start = time.monotonic()
@@ -59,6 +59,8 @@ def run(cmd, env, *, measure=False, loss_data=None):
     proc.returncode = rc
     if rc:
         raise RuntimeError(f"{cmd[0]} exited with {rc}: {stderr[-2000:]}")
+    if loss_data is not None:
+        warn_lost(loss_data, stderr, seen_losses)
     metrics = {
         "wall_s": elapsed,
         "cpu_s": rusage.ru_utime + rusage.ru_stime,
@@ -134,6 +136,7 @@ def replay(
     measure=False,
     buildid_dir=None,
     inline=False,
+    seen_losses=None,
 ):
     cmd = perf_cmd(perf, buildid_dir, "script", "--ns")
     if not inline:
@@ -143,8 +146,9 @@ def replay(
         cmd.extend(["--symfs", symfs])
     cmd.append("--hide-call-graph" if raw else f"--unwind-style={style}")
     try:
-        # The raw replay runs once per recording, before the timed runs.
-        out, metrics = run(cmd, env, measure=measure, loss_data=data if raw else None)
+        out, metrics = run(
+            cmd, env, measure=measure, loss_data=data, seen_losses=seen_losses
+        )
         return parse(out, keep_ip=True, strict=True), metrics
     except (ValueError, RuntimeError) as err:
         raise RuntimeError(f"{label}: {err}") from err
@@ -267,41 +271,17 @@ def compare(
 
 def check_recording_scenario(data, scenario, raw, rust, ref, libdw, *, allow_rust_libdw_matches):
     name = os.path.basename(data).removesuffix(".data")
-    providers = [("Rust", rust), ("C", ref)]
+    reports = {"Rust": (rust, 0.0), "C": (ref, 0.0)}
     if libdw is not None:
-        providers.append(("libdw", libdw))
-    ok = check_breakpoints(name, scenario, raw)
-    if scenario in SCENARIOS:
-        chains = expected_chains(SCENARIOS[scenario])
-        for expected in chains:
-            keys = sorted(
-                key for key, chain in raw.items() if chain and chain[0][0] == expected[0]
-            )
-            label = f"{name} {expected[0]}" if len(chains) > 1 else name
-            for provider, samples in providers:
-                passed = check_scenario(
-                    label,
-                    provider,
-                    samples,
-                    keys,
-                    expected,
-                    exact=scenario in EXACT_SCENARIOS,
-                )
-                if not passed and not (allow_rust_libdw_matches and provider == "C"):
-                    ok = False
-    elif scenario in LANDMARK_SCENARIOS:
-        for expected in expected_chains(LANDMARK_SCENARIOS[scenario]):
-            for provider, samples in providers:
-                passed = report_landmarks(
-                    name,
-                    {provider: (samples, 0.0)},
-                    raw,
-                    expected,
-                    required=not (allow_rust_libdw_matches and provider == "C"),
-                )
-                if not passed:
-                    ok = False
-    return ok
+        reports["libdw"] = (libdw, 0.0)
+    return check_scenario_reports(
+        name,
+        scenario,
+        raw,
+        reports,
+        optional_providers=("C",) if allow_rust_libdw_matches else (),
+        require_all_landmarks=scenario != "proepi",
+    )
 
 
 def compare_reports(data, rust_lines, ref_lines, examples):
@@ -373,7 +353,7 @@ def main():
     )
     parser.add_argument(
         "--scenario",
-        choices=(*SCENARIOS, *LANDMARK_SCENARIOS),
+        choices=(*SCENARIOS, *LANDMARK_SCENARIOS, *BOUNDED_STOP_SCENARIOS),
         help="verify expected scenario chains on each replay",
     )
     parser.add_argument(
@@ -396,8 +376,15 @@ def main():
         parser.error("--allow-rust-libdw-matches requires --with-libdw")
     # A scenario that expects only the leaf must not demand recovered callers.
     require_callers = not (
-        args.scenario in EXACT_SCENARIOS
-        and all(len(chain) == 1 for chain in expected_chains(SCENARIOS[args.scenario]))
+        (
+            args.scenario in EXACT_SCENARIOS
+            and all(len(chain) == 1 for chain in expected_chains(SCENARIOS[args.scenario]))
+        )
+        or (
+            args.scenario in BOUNDED_STOP_SCENARIOS
+            and BOUNDED_STOP_MIN_FRAMES.get(args.scenario, 1) == 1
+        )
+        or args.scenario == "proepi"
     )
     inline = args.scenario in INLINE_SCENARIOS
 
@@ -458,6 +445,7 @@ def main():
 
         ok = True
         for data in args.data:
+            seen_losses = set()
             try:
                 events, _ = run([perf, "evlist", "-v", "-i", data], rust_env)
                 if not any(
@@ -476,6 +464,7 @@ def main():
                     raw=True,
                     buildid_dir=buildid_dir,
                     inline=inline,
+                    seen_losses=seen_losses,
                 )
                 rust, rust_bench = replay(
                     perf,
@@ -486,6 +475,7 @@ def main():
                     measure=args.bench,
                     buildid_dir=buildid_dir,
                     inline=inline,
+                    seen_losses=seen_losses,
                 )
                 ref, ref_bench = replay(
                     ref_perf,
@@ -496,6 +486,7 @@ def main():
                     measure=args.bench,
                     buildid_dir=buildid_dir,
                     inline=inline,
+                    seen_losses=seen_losses,
                 )
                 libdw = None
                 dw_bench = None
@@ -510,6 +501,7 @@ def main():
                         measure=args.bench,
                         buildid_dir=buildid_dir,
                         inline=inline,
+                        seen_losses=seen_losses,
                     )
                 bench = (
                     {"Rust": rust_bench, "C": ref_bench, "libdw": dw_bench}
@@ -537,6 +529,9 @@ def main():
                         libdw,
                         allow_rust_libdw_matches=args.allow_rust_libdw_matches,
                     )
+                    if seen_losses:
+                        print(f"{data}: perf reported lost samples or chunks during replay")
+                        ok = False
                 if args.report:
                     rust_rep = perf_report_text(
                         perf, data, rust_env, args.symfs, "Rust", buildid_dir=buildid_dir

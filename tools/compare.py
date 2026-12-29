@@ -64,6 +64,8 @@ CANCEL_FRAME_RE = re.compile(
     r"throw_worker)\([^)]*\)(?: \[clone [^]]+\])?$"
 )
 PYTHON_FRAME_RE = re.compile(r"^py::(py_spin|py_callback|py_outer):")
+STRESS_FN_RE = re.compile(r"^stress_fn_\d{4,}$")
+STRESS_FN_LANDMARK = "stress_fn_*"
 KERNEL_START = 0xFFFF800000000000
 VSYSCALL_START = 0xFFFFFFFFFF600000
 VSYSCALL_END = 0xFFFFFFFFFF601000
@@ -83,9 +85,35 @@ EXACT_SCENARIOS = frozenset({"stack_dump_short", "outermost", "entry_start", "en
 # Fixed .text interval from spin to _start, checked in check_cases.py.
 ALIAS_SPIN = range(0x401000, 0x401011)
 # Scenarios whose expected frames are inlined, so replays need inline expansion.
-INLINE_SCENARIOS = frozenset({"cpp_inlines", "dwp_mixed"})
+INLINE_SCENARIOS = frozenset({"cpp_inlines", "dwp_mixed", "compact_debug"})
 # Landmark scenarios that must sample the leaf on at least two distinct TIDs.
 MULTI_THREAD_SCENARIOS = frozenset({"c_pthreads"})
+# Landmark scenarios that fail when a backend misses the last landmark.
+# proepi is deliberately report-only for caller recovery: neither backend
+# currently recovers call_with_zero_rbp at the prologue/epilogue sites, and
+# its gate is the exact breakpoint hit count in check_breakpoints().
+REQUIRED_LANDMARK_SCENARIOS = frozenset({
+    "plugin_lifecycle",
+    "coroutine_migrate",
+    "ffi_win64",
+    "ffi_sysv",
+    "second_rx",
+    "sig_nested",
+    "fp_altstack",
+    "cpp_inlines",
+    "dwp_mixed",
+    "compact_debug",
+    "cache_stress",
+    "newline_dso",
+    "plain_dso",
+    "ifunc_lazy",
+    "ifunc_eager",
+    "shstk_signal",
+    "x86_sa_restorer",
+    "x86_sa_restorer_adj",
+    "vdso_syscall",
+    "c_pthreads",
+})
 SCENARIOS = {
     "signal_entry": (
         "spin",
@@ -275,6 +303,15 @@ LANDMARK_SCENARIOS = {
         "dwp_clang_caller",
         "main",
     ),
+    "compact_debug": (
+        "compact_leaf",
+        "compact_v4_inner",
+        "compact_v4_outer",
+        "compact_v4_caller",
+        "compact_main_inner",
+        "compact_main_outer",
+        "main",
+    ),
     "sa_restorer": ("spin", "sa_sig_handler", "nocfi_rt_sigreturn", "scenario_sa_restorer", "main"),
     "x86_sa_restorer": (
         ("x86_rt_spin", "x86_rt_sig_handler", "x86_rt_sigreturn_tramp", "scenario_sa_restorer", "main"),
@@ -292,7 +329,7 @@ LANDMARK_SCENARIOS = {
     "vsyscall": ("[unknown]", "call_vsyscall_zero_rbp", "scenario_vsyscall", "main"),
     "newline_dso": PLUGIN_CHAIN,
     "plain_dso": PLUGIN_CHAIN,
-    "cache_stress": ("stress_leaf", "stress_dispatch", "main"),
+    "cache_stress": ("stress_leaf", STRESS_FN_LANDMARK, "stress_dispatch", "main"),
     "ffi_win64": ("ffi_spin", "ffi_handler", "ms_host", "matrix_outer", "main"),
     "ffi_sysv": ("ffi_spin", "ffi_handler", "sysv_host", "matrix_outer", "main"),
     "ghc_stack": ("ghcSpin", "ghcInner", "ghcOuter"),
@@ -603,6 +640,10 @@ def landmark_function(frame):
     )
     if not match and os.path.basename(dso).startswith("jitted-"):
         match = PYTHON_FRAME_RE.match(symbol)
+    if not match and STRESS_FN_RE.match(symbol):
+        return STRESS_FN_LANDMARK
+    if not match and symbol == STRESS_FN_LANDMARK:
+        return None
     return match[1] if match else symbol
 
 
@@ -625,7 +666,9 @@ def check_breakpoints(name, scenario, sampled):
     return ok
 
 
-def report_landmarks(name, reports, sampled, expected, *, required=False):
+def report_landmarks(
+    name, reports, sampled, expected, *, required=False, optional_providers=(),
+):
     leaf, *landmarks = expected
     keys = {
         key
@@ -640,26 +683,261 @@ def report_landmarks(name, reports, sampled, expected, *, required=False):
     ok = True
     for style, (samples, _) in reports.items():
         reached = [0] * len(landmarks)
+        matched_leaf = 0
+        missing = 0
         roots = 0
         for key in keys:
-            frames = samples.get(key, ())
+            if key not in samples:
+                missing += 1
+                continue
+            frames = samples[key]
             chain = map(landmark_function, frames)
             if next(chain, None) != leaf:
                 continue
+            matched_leaf += 1
             roots += complete(frames)
             for index, landmark in enumerate(landmarks):
                 names = landmark if isinstance(landmark, tuple) else (landmark,)
                 if not any(function in names for function in chain):
                     break
                 reached[index] += 1
-        counts = ", ".join(
-            f"{'/'.join(landmark) if isinstance(landmark, tuple) else landmark} {count}/{len(keys)}"
-            for landmark, count in zip(landmarks, reached)
-        )
+        if landmarks:
+            counts = ", ".join(
+                f"{'/'.join(landmark) if isinstance(landmark, tuple) else landmark} {count}/{len(keys)}"
+                for landmark, count in zip(landmarks, reached)
+            )
+        else:
+            counts = f"leaf {matched_leaf}/{len(keys)}"
         print(f"  {style}: {counts}, stack root {roots}/{len(keys)}")
-        if required and reached[-1] != len(keys):
+        if required and missing:
+            print(f"  {style}: missing {missing} sample(s)")
+            ok = False
+        if required and style not in optional_providers and (reached[-1] if landmarks else matched_leaf) != len(keys):
             ok = False
     return ok
+
+
+MMAP2_BUILDID_RE = re.compile(
+    r"PERF_RECORD_MMAP2\s+\S+:\s+\[[^\]]*<([0-9a-fA-F]+)>[^\]]*\]:\s+\S+\s+(.+)$"
+)
+
+
+def load_symbol_map(path):
+    """Load a pre-strip JSON symbol map generated by tools/sstrip.py --write-symmap."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: symbol map must be a JSON object")
+    dso = raw.get("dso")
+    bid = raw.get("build_id")
+    syms_raw = raw.get("symbols")
+    if not isinstance(dso, str) or not dso:
+        raise ValueError(f"{path}: symbol map missing dso name")
+    if not isinstance(bid, str) or not re.fullmatch(r"[0-9a-fA-F]{16,}", bid) or len(bid) % 2 != 0:
+        raise ValueError(f"{path}: symbol map has invalid build_id {bid!r}")
+    if not isinstance(syms_raw, dict) or not syms_raw:
+        raise ValueError(f"{path}: symbol map missing symbols")
+    symbols = {}
+    for sym, bounds in syms_raw.items():
+        if (
+            not isinstance(sym, str)
+            or not sym
+            or not isinstance(bounds, list)
+            or len(bounds) != 2
+            or not all(isinstance(v, int) and not isinstance(v, bool) for v in bounds)
+            or not (0 < bounds[0] < bounds[1])
+        ):
+            raise ValueError(f"{path}: invalid symbol range for {sym!r}: {bounds!r}")
+        symbols[sym] = (bounds[0], bounds[1])
+    ordered = sorted((lo, hi, sym) for sym, (lo, hi) in symbols.items())
+    for (prev_lo, prev_hi, prev_sym), (cur_lo, cur_hi, cur_sym) in zip(ordered, ordered[1:]):
+        if prev_hi > cur_lo:
+            raise ValueError(
+                f"{path}: overlapping symbol ranges for {prev_sym!r} [{prev_lo:#x}, {prev_hi:#x}) "
+                f"and {cur_sym!r} [{cur_lo:#x}, {cur_hi:#x})"
+            )
+    return {"dso": dso, "build_id": bid.lower(), "symbols": symbols}
+
+
+def recorded_build_id_for_dso(perf, data, dso_name):
+    """Return a build ID for dso_name strictly from recorded perf.data metadata."""
+    env = dict(os.environ, LC_ALL="C", DEBUGINFOD_URLS="", PERF_CONFIG=os.devnull)
+    cmd = [perf, "script", "-D", "-i", str(data)]
+    mmap_ids = set()
+    with tempfile.TemporaryFile() as stderr_f:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr_f, env=env) as proc:
+            for raw_line in proc.stdout:
+                if b"PERF_RECORD_MMAP2" not in raw_line:
+                    continue
+                match = MMAP2_BUILDID_RE.search(raw_line.decode("utf-8", errors="replace").rstrip("\r\n"))
+                if match:
+                    path = match[2].strip()
+                    if path == dso_name or os.path.basename(path) == dso_name:
+                        mmap_ids.add(match[1].lower())
+        if proc.returncode:
+            stderr_f.seek(0)
+            err_text = stderr_f.read().decode("utf-8", errors="replace")[-2000:]
+            raise RuntimeError(f"perf script -D failed ({proc.returncode}):\n{err_text}")
+    if mmap_ids:
+        if len(mmap_ids) != 1:
+            raise ValueError(f"{data}: multiple recorded MMAP2 build IDs for {dso_name}: {sorted(mmap_ids)}")
+        return next(iter(mmap_ids))
+
+    header = subprocess.check_output(
+        [perf, "report", "--header-only", "-I", "-i", str(data)], env=env, text=True,
+    )
+    if re.search(r"^# missing features:.*\bBUILD_ID\b", header, re.M):
+        raise ValueError(f"{data}: no recorded build ID for {dso_name}")
+
+    out = subprocess.check_output([perf, "buildid-list", "-i", str(data)], env=env, text=True)
+    ids = []
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and (parts[1] == dso_name or os.path.basename(parts[1]) == dso_name):
+            ids.append(parts[0].lower())
+    if len(ids) != 1 or not ids[0]:
+        raise ValueError(f"{data}: expected one recorded build ID for {dso_name}, found {ids!r}")
+    return ids[0]
+
+
+def apply_symbol_maps(samples, symbol_maps, *, keep_ip=False):
+    """Resolve [unknown] frames matching a pre-strip symbol map."""
+    if not symbol_maps:
+        return samples
+    by_dso = {m["dso"]: m["symbols"] for m in symbol_maps}
+    for chain in samples.values():
+        for i, (sym, dso, ip) in enumerate(chain):
+            if sym != "[unknown]" or ip is None:
+                continue
+            table = by_dso.get(os.path.basename(dso))
+            if not table:
+                continue
+            for name, (lo, hi) in table.items():
+                if lo <= ip < hi:
+                    chain[i] = (name, dso, ip if keep_ip else None)
+                    break
+    return samples
+
+
+def check_scenario_reports(
+    name,
+    scenario,
+    sampled,
+    reports,
+    *,
+    expect_current=False,
+    allow_libunwind_prefix=False,
+    optional_providers=(),
+    require_all_landmarks=False,
+):
+    """Validate breakpoint, exact, landmark, and bounded-stop scenarios across replays.
+
+    optional_providers excuses chain-recovery failures, never missing sample keys.
+    """
+    checks_ok = True
+    if scenario in BREAKPOINT_HITS:
+        checks_ok &= check_breakpoints(name, scenario, sampled)
+        for style, (samples, _) in reports.items():
+            if sampled.keys() != samples.keys():
+                missing = len(sampled.keys() - samples.keys())
+                extra = len(samples.keys() - sampled.keys())
+                print(f"{name} {style}: {missing} missing, {extra} extra breakpoint samples")
+                checks_ok = False
+    if scenario in SCENARIOS:
+        chains = expected_chains(SCENARIOS[scenario])
+        for idx_c, expected in enumerate(chains):
+            scenario_keys = scenario_sample_keys(scenario, sampled, expected[0])
+            label = f"{name} {expected[0]}" if len(chains) > 1 else name
+            for style, (samples, _) in reports.items():
+                style_expected = expected
+                style_exact = scenario in EXACT_SCENARIOS
+                if expect_current:
+                    override = KNOWN_DIVERGENCES.get(scenario, {}).get(style)
+                    if isinstance(override, dict):
+                        override = override.get(expected[0])
+                    elif override is not None and override and isinstance(override[0], tuple):
+                        # Tuple-of-tuples: one expected chain per
+                        # scenario chain, in SCENARIOS order.
+                        override = override[idx_c] if idx_c < len(override) else None
+                    if override is not None:
+                        style_exact = True
+                        style_expected = override
+                passed = check_scenario(
+                    label, style, samples, scenario_keys, style_expected,
+                    exact=style_exact, leaf=expected[0],
+                    allow_prefix=allow_libunwind_prefix and style == "libunwind",
+                    anon_positions=ANON_FRAME_POSITIONS.get(scenario, ()),
+                )
+                missing = any(key not in samples for key in scenario_keys)
+                if missing or (not passed and style not in optional_providers):
+                    checks_ok = False
+    if scenario in LANDMARK_SCENARIOS:
+        required = require_all_landmarks or scenario in REQUIRED_LANDMARK_SCENARIOS
+        for expected in expected_chains(LANDMARK_SCENARIOS[scenario]):
+            if not report_landmarks(
+                name, reports, sampled, expected,
+                required=required, optional_providers=optional_providers,
+            ):
+                checks_ok = False
+            if scenario in MULTI_THREAD_SCENARIOS:
+                tids = {
+                    key[0] for key, chain in sampled.items()
+                    if chain and landmark_function(chain[0]) == expected[0]
+                }
+                print(f"{name}: {len(tids)} worker TID(s) sampled")
+                if len(tids) < 2:
+                    print(f"{name}: expected samples from at least 2 worker TIDs")
+                    checks_ok = False
+    if scenario in BOUNDED_STOP_SCENARIOS:
+        allowed_spec = BOUNDED_STOP_SCENARIOS[scenario]
+        leaf_spec = allowed_spec[0]
+        leaf_names = leaf_spec if isinstance(leaf_spec, tuple) else (leaf_spec,)
+        leaf_label = "/".join(leaf_names)
+        scenario_keys = sorted(
+            key for key, chain in sampled.items() if chain and chain[0][0] in leaf_names
+        )
+        for style, (samples, _) in reports.items():
+            if not scenario_keys:
+                print(f"{name} {style}: no samples in {leaf_label}")
+                checks_ok = False
+                continue
+            allow_empty = (
+                scenario in EMPTY_CHAIN_DIVERGENCES and expect_current and style == "libunwind"
+            )
+            require_min = BOUNDED_STOP_MIN_FRAMES.get(scenario, 1)
+            bounded = 0
+            empty_cnt = 0
+            missing = 0
+            bad = None
+            for key in scenario_keys:
+                if key not in samples:
+                    missing += 1
+                    continue
+                syms = tuple(frame[0] for frame in samples[key])
+                if not syms:
+                    empty_cnt += 1
+                matches = (not syms and allow_empty) or (
+                    require_min <= len(syms) <= len(allowed_spec)
+                    and all(
+                        (sym in exp if isinstance(exp, tuple) else sym == exp)
+                        for sym, exp in zip(syms, allowed_spec)
+                    )
+                )
+                if matches:
+                    bounded += 1
+                elif bad is None:
+                    bad = syms
+            extra = f" ({empty_cnt} empty)" if empty_cnt else ""
+            print(f"{name} {style}: {bounded}/{len(scenario_keys)} samples stopped cleanly{extra}")
+            if missing:
+                print(f"  missing {missing} sample(s) from {style} output")
+                checks_ok = False
+            if bad is not None:
+                fmt_spec = " < ".join("/".join(e) if isinstance(e, tuple) else e for e in allowed_spec)
+                print(f"  allowed prefix: {fmt_spec}")
+                print(f"  observed: {' < '.join(bad) or '<empty>'}")
+                if style not in optional_providers:
+                    checks_ok = False
+    return checks_ok
 
 
 def jit_function(frame, pattern):
@@ -854,6 +1132,10 @@ def main():
         "--depth-tolerance", type=float, metavar="FRAMES",
         help="also check for a drop in mean depth beyond this many frames",
     )
+    ap.add_argument(
+        "--symbol-map", action="append", default=[], type=Path,
+        help="pre-strip JSON symbol map verified against the recorded build ID",
+    )
     ap.add_argument("data", nargs="+", help="perf.data files")
     args = ap.parse_args()
     if args.allow_libunwind_prefix and args.scenario != "c_shlib":
@@ -869,6 +1151,16 @@ def main():
     if paired_jit and len(args.data) != 2:
         option = "--jit-runtime" if args.jit_runtime else "--python"
         ap.error(f"{option} requires two files in order: raw recording, injected recording")
+
+    try:
+        symbol_maps = [(path, load_symbol_map(path)) for path in args.symbol_map]
+    except (OSError, ValueError) as err:
+        ap.error(str(err))
+    seen_map_dsos = set()
+    for path, sym_map in symbol_maps:
+        if sym_map["dso"] in seen_map_dsos:
+            ap.error(f"duplicate --symbol-map for {sym_map['dso']}: {path}")
+        seen_map_dsos.add(sym_map["dso"])
 
     check_lazy = False
     if args.scenario == "alias_binding":
@@ -891,6 +1183,7 @@ def main():
     rows = []
     jit_reports = []
     seen_losses = set()
+    activated_maps = set()
     checks_ok = True
     for data in args.data:
         losses_before = len(seen_losses)
@@ -918,129 +1211,50 @@ def main():
             if count := count_unparsed(sampled):
                 print(f"{name} sample IPs: {count} <unparsed> frame(s)")
                 checks_ok = False
-            if args.scenario in BREAKPOINT_HITS:
-                checks_ok &= check_breakpoints(name, args.scenario, sampled)
-                for style, (samples, _) in reports.items():
-                    if sampled.keys() != samples.keys():
-                        missing = len(sampled.keys() - samples.keys())
-                        extra = len(samples.keys() - sampled.keys())
-                        print(f"{name} {style}: {missing} missing, {extra} extra breakpoint samples")
-                        checks_ok = False
-        if args.scenario in SCENARIOS:
-            chains = expected_chains(SCENARIOS[args.scenario])
-            for idx_c, expected in enumerate(chains):
-                scenario_keys = scenario_sample_keys(args.scenario, sampled, expected[0])
-                label = f"{name} {expected[0]}" if len(chains) > 1 else name
-                for style, (samples, _) in reports.items():
-                    style_expected = expected
-                    style_exact = args.scenario in EXACT_SCENARIOS
-                    if args.expect_current:
-                        override = KNOWN_DIVERGENCES.get(args.scenario, {}).get(style)
-                        if isinstance(override, dict):
-                            override = override.get(expected[0])
-                        elif override is not None and override and isinstance(override[0], tuple):
-                            # Tuple-of-tuples: one expected chain per
-                            # scenario chain, in SCENARIOS order.
-                            override = override[idx_c] if idx_c < len(override) else None
-                        if override is not None:
-                            style_exact = True
-                            style_expected = override
-                    if not check_scenario(
-                        label, style, samples, scenario_keys, style_expected,
-                        exact=style_exact, leaf=expected[0],
-                        allow_prefix=args.allow_libunwind_prefix and style == "libunwind",
-                        anon_positions=ANON_FRAME_POSITIONS.get(args.scenario, ()),
-                    ):
-                        checks_ok = False
-        if args.scenario in LANDMARK_SCENARIOS:
-            for expected in expected_chains(LANDMARK_SCENARIOS[args.scenario]):
-                # proepi is deliberately report-only for caller recovery:
-                # neither backend currently recovers call_with_zero_rbp at
-                # the prologue/epilogue sites, and its gate is the exact
-                # breakpoint hit count in check_breakpoints(). The other
-                # scenarios listed here fail when the last landmark is not
-                # reached by every qualifying sample.
-                if not report_landmarks(
-                    name, reports, sampled, expected,
-                    required=args.scenario in (
-                        "plugin_lifecycle",
-                        "coroutine_migrate",
-                        "ffi_win64",
-                        "ffi_sysv",
-                        "second_rx",
-                        "sig_nested",
-                        "fp_altstack",
-                        "cpp_inlines",
-                        "dwp_mixed",
-                        "cache_stress",
-                        "newline_dso",
-                        "plain_dso",
-                        "ifunc_lazy",
-                        "ifunc_eager",
-                        "shstk_signal",
-                        "x86_sa_restorer",
-                        "x86_sa_restorer_adj",
-                        "vdso_syscall",
-                        "c_pthreads",
-                    ),
-                ):
-                    checks_ok = False
-                if args.scenario in MULTI_THREAD_SCENARIOS:
-                    tids = {
-                        key[0] for key, chain in sampled.items()
-                        if chain and chain[0][0] == expected[0]
-                    }
-                    print(f"{name}: {len(tids)} worker TID(s) sampled")
-                    if len(tids) < 2:
-                        print(f"{name}: expected samples from at least 2 worker TIDs")
-                        checks_ok = False
-        if args.scenario in BOUNDED_STOP_SCENARIOS:
-            allowed_spec = BOUNDED_STOP_SCENARIOS[args.scenario]
-            leaf_sym = allowed_spec[0]
-            scenario_keys = sorted(
-                key for key, chain in sampled.items() if chain and chain[0][0] == leaf_sym
-            )
-            for style, (samples, _) in reports.items():
-                if not scenario_keys:
-                    print(f"{name} {style}: no samples in {leaf_sym}")
+        if symbol_maps:
+            seen_dsos = {
+                os.path.basename(frame[1])
+                for s_map in (
+                    ([sampled] if args.scenario else [])
+                    + [samples for samples, _ in reports.values()]
+                )
+                for chain in s_map.values()
+                for frame in chain
+            }
+            active_maps = [m for _, m in symbol_maps if m["dso"] in seen_dsos]
+            verified_maps = []
+            for sym_map in active_maps:
+                activated_maps.add(sym_map["dso"])
+                try:
+                    rec_bid = recorded_build_id_for_dso(args.perf, data, sym_map["dso"])
+                except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
+                    print(f"{name}: {err}", file=sys.stderr)
                     checks_ok = False
                     continue
-                allow_empty = (
-                    args.scenario in EMPTY_CHAIN_DIVERGENCES and args.expect_current and style == "libunwind"
-                )
-                require_min = BOUNDED_STOP_MIN_FRAMES.get(args.scenario, 1)
-                bounded = 0
-                empty_cnt = 0
-                missing = 0
-                bad = None
-                for key in scenario_keys:
-                    if key not in samples:
-                        missing += 1
-                        continue
-                    syms = tuple(frame[0] for frame in samples[key])
-                    if not syms:
-                        empty_cnt += 1
-                    matches = (not syms and allow_empty) or (
-                        require_min <= len(syms) <= len(allowed_spec)
-                        and all(
-                            (sym in exp if isinstance(exp, tuple) else sym == exp)
-                            for sym, exp in zip(syms, allowed_spec)
-                        )
+                if rec_bid != sym_map["build_id"]:
+                    print(
+                        f"{name}: recorded build ID {rec_bid} for {sym_map['dso']} "
+                        f"!= symbol map {sym_map['build_id']}",
+                        file=sys.stderr,
                     )
-                    if matches:
-                        bounded += 1
-                    elif bad is None:
-                        bad = syms
-                extra = f" ({empty_cnt} empty)" if empty_cnt else ""
-                print(f"{name} {style}: {bounded}/{len(scenario_keys)} samples stopped cleanly{extra}")
-                if missing:
-                    print(f"  missing {missing} sample(s) from {style} output")
                     checks_ok = False
-                if bad is not None:
-                    fmt_spec = " < ".join("/".join(e) if isinstance(e, tuple) else e for e in allowed_spec)
-                    print(f"  allowed prefix: {fmt_spec}")
-                    print(f"  observed: {' < '.join(bad) or '<empty>'}")
-                    checks_ok = False
+                    continue
+                verified_maps.append(sym_map)
+            if verified_maps:
+                keep_ip = args.scenario == "alias_binding"
+                if args.scenario:
+                    apply_symbol_maps(sampled, verified_maps, keep_ip=keep_ip)
+                for samples, _ in reports.values():
+                    apply_symbol_maps(samples, verified_maps, keep_ip=keep_ip)
+        if args.scenario:
+            checks_ok &= check_scenario_reports(
+                name,
+                args.scenario,
+                sampled,
+                reports,
+                expect_current=args.expect_current,
+                allow_libunwind_prefix=args.allow_libunwind_prefix,
+            )
         if args.scenario and len(seen_losses) > losses_before:
             print(f"{name}: perf reported lost samples or chunks during replay")
             checks_ok = False
@@ -1138,6 +1352,13 @@ def main():
             for name, reports in zip(("Python raw", "Python injected"), jit_reports):
                 if not report_landmarks(name, reports, sampled, expected):
                     checks_ok = False
+    for path, sym_map in symbol_maps:
+        if sym_map["dso"] not in activated_maps:
+            print(
+                f"symbol map {path} ({sym_map['dso']}): never matched any recording",
+                file=sys.stderr,
+            )
+            checks_ok = False
     if not rows:
         sys.exit(1)
 

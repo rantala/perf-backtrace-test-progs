@@ -2,18 +2,21 @@
 # Copyright (c) 2026 Tommi Rantala <tt.rantala@gmail.com>
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from compare import (
     ANON_FRAME_POSITIONS,
     IFUNC_RESOLVER,
     SCENARIOS,
     UNPARSED,
+    apply_symbol_maps,
     baseline_summary,
     check_baseline,
     check_scenario,
@@ -22,6 +25,7 @@ from compare import (
     complete,
     fmt,
     landmark_function,
+    load_symbol_map,
     parse,
     report_landmarks,
     scenario_sample_keys,
@@ -518,6 +522,143 @@ if libunwind or "crash.data" in sys.argv or "both.data" in sys.argv:
             "123 1.234:\n    401000 spin (/tmp/corner)\n    7f0000 __start_context (/lib/libc.so.6)\n"
         )[("123", "1.234", 0)]
         self.assertTrue(complete(frames))
+
+    def test_inline_spin_body_fails_x86_sa_restorer_adj_landmark(self):
+        expected = ("x86_adj_rt_spin", "x86_adj_rt_sig_handler", "x86_adj_rt_sigreturn_tramp",
+                    "scenario_sa_restorer_adj", "main")
+        raw = {("1", "1.0", 0): [("x86_adj_rt_spin", "edge-m32", 0x1000)]}
+        expanded = {("1", "1.0", 0): [
+            ("spin_body (inlined)", "edge-m32", 0x1000),
+            *[(sym, "edge-m32", 0x1010) for sym in expected],
+        ]}
+        no_inline = {("1", "1.0", 0): [(sym, "edge-m32", 0x1010) for sym in expected]}
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse(report_landmarks("edge-m32", {"libdw": (expanded, 0.0)}, raw, expected, required=True))
+            self.assertTrue(report_landmarks("edge-m32", {"libdw": (no_inline, 0.0)}, raw, expected, required=True))
+
+    def test_symbol_map_resolves_stripped_frames_and_verifies_build_id(self):
+        bid = "aa" * 20
+        with tempfile.TemporaryDirectory() as tmp:
+            symmap_path = Path(tmp) / "sstrip.syms.json"
+            symmap_path.write_text(json.dumps({
+                "dso": "eh-split-phdr-sstrip",
+                "build_id": bid,
+                "symbols": {
+                    "leaf": [0x401240, 0x401286],
+                    "bridge": [0x4011E0, 0x401210],
+                    "outer": [0x401210, 0x401240],
+                    "main": [0x401080, 0x401120],
+                },
+            }), encoding="utf-8")
+            sym_map = load_symbol_map(symmap_path)
+            samples = {("1", "1.0", 0): [
+                ("[unknown]", "/bin/eh-split-phdr-sstrip", 0x401250),
+                ("[unknown]", "/bin/eh-split-phdr-sstrip", 0x4011F0),
+                ("[unknown]", "/bin/eh-split-phdr-sstrip", 0x401220),
+                ("[unknown]", "/bin/eh-split-phdr-sstrip", 0x4010A0),
+            ]}
+            apply_symbol_maps(samples, [sym_map])
+            self.assertEqual(
+                [frame[0] for frame in samples[("1", "1.0", 0)]],
+                ["leaf", "bridge", "outer", "main"],
+            )
+
+            perf = Path(tmp) / "perf"
+            perf.write_text(f"""#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:3] == ['script', '-D']:
+    print(f"1 0x418 [0x98]: PERF_RECORD_MMAP2 1/1: [0x400000(0x2000) @ 0 <{{os.environ['REC_BID']}}>]: r-xp /bin/eh-split-phdr-sstrip")
+    sys.exit(0)
+if '--hide-call-graph' in sys.argv:
+    print("1 1.0:    401250 [unknown] (/bin/eh-split-phdr-sstrip)")
+else:
+    print("1 1.0:")
+    print("    401250 [unknown] (/bin/eh-split-phdr-sstrip)")
+    print("    4011f0 [unknown] (/bin/eh-split-phdr-sstrip)")
+    print("    401220 [unknown] (/bin/eh-split-phdr-sstrip)")
+    print("    4010a0 [unknown] (/bin/eh-split-phdr-sstrip)")
+""")
+            perf.chmod(0o755)
+            cmd = [
+                sys.executable, str(Path(__file__).with_name("compare.py")),
+                "--perf", str(perf), "--symbol-map", str(symmap_path),
+                "--scenario", "mixed_cfi", "eh-split-phdr-sstrip.data",
+            ]
+            ok = subprocess.run(cmd, env={**os.environ, "REC_BID": bid}, capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("libunwind: 1/1 chains matched", ok.stdout)
+            bad = subprocess.run(cmd, env={**os.environ, "REC_BID": "bb" * 20}, capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("!= symbol map", bad.stderr)
+
+            # Reject short/odd build IDs and overlapping symbol ranges; allow 8-byte IDs and adjacent ranges.
+            for label, payload, want_err in (
+                ("short_2", {"dso": "x", "build_id": "ab", "symbols": {"a": [1, 2]}}, "invalid build_id"),
+                ("short_14", {"dso": "x", "build_id": "a" * 14, "symbols": {"a": [1, 2]}}, "invalid build_id"),
+                ("odd_len", {"dso": "x", "build_id": "a" * 17, "symbols": {"a": [1, 2]}}, "invalid build_id"),
+                (
+                    "overlap",
+                    {"dso": "x", "build_id": "a" * 16, "symbols": {"a": [0x100, 0x120], "b": [0x11f, 0x130]}},
+                    "overlapping symbol ranges",
+                ),
+            ):
+                with self.subTest(bad_map=label):
+                    bad_map = Path(tmp) / f"{label}.json"
+                    bad_map.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, want_err):
+                        load_symbol_map(bad_map)
+            adj_map = Path(tmp) / "adj.json"
+            adj_map.write_text(json.dumps({
+                "dso": "other-dso",
+                "build_id": "c" * 16,
+                "symbols": {"a": [0x100, 0x120], "b": [0x120, 0x140]},
+            }), encoding="utf-8")
+            self.assertEqual(load_symbol_map(adj_map)["build_id"], "c" * 16)
+
+            # Duplicate --symbol-map for the same DSO is rejected.
+            dup_cmd = [
+                sys.executable, str(Path(__file__).with_name("compare.py")),
+                "--perf", str(perf), "--symbol-map", str(symmap_path),
+                "--symbol-map", str(symmap_path), "eh-split-phdr-sstrip.data",
+            ]
+            dup = subprocess.run(dup_cmd, env={**os.environ, "REC_BID": bid}, capture_output=True, text=True)
+            self.assertEqual(dup.returncode, 2, dup.stdout + dup.stderr)
+            self.assertIn("duplicate --symbol-map", dup.stderr)
+
+            # Never-activated --symbol-map fails even in non-scenario report-only mode.
+            unused_cmd = [
+                sys.executable, str(Path(__file__).with_name("compare.py")),
+                "--perf", str(perf), "--symbol-map", str(adj_map),
+                "eh-split-phdr-sstrip.data",
+            ]
+            unused = subprocess.run(unused_cmd, env={**os.environ, "REC_BID": bid}, capture_output=True, text=True)
+            self.assertEqual(unused.returncode, 1, unused.stdout + unused.stderr)
+            self.assertIn("never matched any recording", unused.stderr)
+
+            # Activating on only one of multiple recordings succeeds.
+            multi_perf = Path(tmp) / "multi_perf"
+            multi_perf.write_text(f"""#!/usr/bin/env python3
+import os, sys
+data = sys.argv[sys.argv.index('-i') + 1]
+if sys.argv[1:3] == ['script', '-D']:
+    print(f"1 0x418 [0x98]: PERF_RECORD_MMAP2 1/1: [0x400000(0x2000) @ 0 <{bid}>]: r-xp /bin/eh-split-phdr-sstrip")
+    sys.exit(0)
+print("1 1.0:")
+if 'control' in data:
+    print("    401250 leaf (/bin/eh-split-phdr-control)")
+else:
+    print("    401250 [unknown] (/bin/eh-split-phdr-sstrip)")
+""")
+            multi_perf.chmod(0o755)
+            multi = subprocess.run(
+                [
+                    sys.executable, str(Path(__file__).with_name("compare.py")),
+                    "--perf", str(multi_perf), "--symbol-map", str(symmap_path),
+                    "eh-split-phdr-control.data", "eh-split-phdr-sstrip.data",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(multi.returncode, 0, multi.stdout + multi.stderr)
 
 
 class BaselineTest(unittest.TestCase):
@@ -1067,6 +1208,97 @@ print('Processed 24 samples and lost 70.83%!', file=sys.stderr)
                 res = subprocess.run(base, capture_output=True, text=True)
                 self.assertEqual(res.returncode, want_rc, res.stdout + res.stderr)
                 self.assertIn(want_text, res.stdout)
+
+    def test_cache_stress_requires_generated_wrapper(self):
+        cases = (
+            (("stress_leaf", "stress_fn_0042", "stress_dispatch", "main"), 0, "stress_fn_* 1/1"),
+            (("stress_leaf", "stress_dispatch", "main"), 1, "stress_fn_* 0/1"),
+            (("stress_leaf", "stress_fn", "stress_dispatch", "main"), 1, "stress_fn_* 0/1"),
+            (("stress_leaf", "stress_fn_*", "stress_dispatch", "main"), 1, "stress_fn_* 0/1"),
+            (("stress_leaf", "stress_dispatch", "stress_fn_0042", "main"), 1, "stress_dispatch 0/1"),
+        )
+        sampled = "123 1.0:    401000 stress_leaf (/tmp/cache-stress)"
+        for frames, want_rc, want_text in cases:
+            with self.subTest(frames=frames):
+                chain = "123 1.0:\n" + "".join(
+                    f"    {0x401000 + 0x10 * i:x} {fn} (/tmp/cache-stress)\n"
+                    for i, fn in enumerate(frames)
+                )
+                res = self.replay_scenario("cache_stress", sampled, chain, chain)
+                self.assertEqual(res.returncode, want_rc, res.stdout + res.stderr)
+                self.assertIn(want_text, res.stdout)
+
+    def test_single_frame_landmark_and_tuple_bounded_stop_leaf(self):
+        import compare
+
+        key = ("123", "1.0", 0)
+        sampled = {key: [("leaf", "/tmp/prog", 0x401000)]}
+        full = {key: [("leaf", "/tmp/prog", 0x401000)]}
+        empty = {key: []}
+        with patch("builtins.print"):
+            self.assertTrue(
+                compare.report_landmarks(
+                    "one", {"libunwind": (full, 0.0), "libdw": (full, 0.0)}, sampled, ("leaf",), required=True
+                )
+            )
+            self.assertFalse(
+                compare.report_landmarks(
+                    "one", {"libunwind": (full, 0.0), "libdw": (empty, 0.0)}, sampled, ("leaf",), required=True
+                )
+            )
+            alt_sampled = {key: [("leaf_b", "/tmp/prog", 0x401000)]}
+            alt_ok = {key: [("leaf_b", "/tmp/prog", 0x401000), ("caller", "/tmp/prog", 0x401100)]}
+            alt_bad = {key: [("leaf_b", "/tmp/prog", 0x401000), ("wrong", "/tmp/prog", 0x401200)]}
+            with patch.dict(
+                compare.BOUNDED_STOP_SCENARIOS,
+                {"tuple_leaf_probe": (("leaf_a", "leaf_b"), "caller")},
+            ):
+                self.assertTrue(
+                    compare.check_scenario_reports(
+                        "t", "tuple_leaf_probe", alt_sampled,
+                        {"libunwind": (alt_ok, 0.0), "libdw": (alt_ok, 0.0)},
+                    )
+                )
+                self.assertFalse(
+                    compare.check_scenario_reports(
+                        "t", "tuple_leaf_probe", alt_sampled,
+                        {"libunwind": (alt_ok, 0.0), "libdw": (alt_bad, 0.0)},
+                    )
+                )
+
+    def test_optional_providers_never_excuse_missing_samples(self):
+        import compare
+
+        key = ("123", "1.0", 0)
+        compact_chain = ("compact_leaf", "compact_v4_inner", "compact_v4_outer",
+                         "compact_v4_caller", "compact_main_inner", "compact_main_outer", "main")
+        cases = (
+            ("reg_ra", ("spin", "cfi_reg_ra", "main"), ("spin",)),
+            ("compact_debug", compact_chain, ("compact_leaf",)),
+            ("entry_start", ("_start",), ("_start", "bogus")),
+            ("stack_over", ("spin",), ()),
+        )
+        for scenario, ok_syms, c_bad_syms in cases:
+            sampled = {key: [(ok_syms[0], "/tmp/prog", 0x401000)]}
+            ok_rep = {key: [(sym, "/tmp/prog", 0x401000 + i * 0x10) for i, sym in enumerate(ok_syms)]}
+            c_bad = {key: [(sym, "/tmp/prog", 0x401000 + i * 0x10) for i, sym in enumerate(c_bad_syms)]}
+            with self.subTest(scenario=scenario), patch("builtins.print"):
+                self.assertTrue(
+                    compare.check_scenario_reports(
+                        "t", scenario, sampled,
+                        {"Rust": (ok_rep, 0.0), "C": (c_bad, 0.0), "libdw": (ok_rep, 0.0)},
+                        optional_providers=("C",),
+                        require_all_landmarks=True,
+                    )
+                )
+                self.assertFalse(
+                    compare.check_scenario_reports(
+                        "t", scenario, sampled,
+                        {"Rust": (ok_rep, 0.0), "C": ({}, 0.0), "libdw": (ok_rep, 0.0)},
+                        optional_providers=("C",),
+                        require_all_landmarks=True,
+                    )
+                )
 
 
 if __name__ == "__main__":
